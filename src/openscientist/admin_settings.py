@@ -42,6 +42,8 @@ class AdminSettingsValues:
     updated_at: datetime
     updated_by: UUID | None
     show_job_costs: bool = True
+    include_prereleases: bool = False
+    update_feedback_wait_hours: float = 24.0
 
 
 def _inf_or_none(value: float) -> float | None:
@@ -143,6 +145,8 @@ async def current_admin_settings() -> AdminSettingsValues:
             updated_at=row.updated_at,
             updated_by=row.updated_by,
             show_job_costs=row.show_job_costs,
+            include_prereleases=row.include_prereleases,
+            update_feedback_wait_hours=row.update_feedback_wait_hours,
         )
 
 

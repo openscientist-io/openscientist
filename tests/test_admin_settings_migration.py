@@ -291,3 +291,36 @@ async def test_cost_visibility_migration_defaults_existing_rows_to_visible(
 
     async with test_engine.connect() as connection:
         await connection.run_sync(run)
+
+
+@pytest.mark.asyncio
+async def test_update_settings_migration_defaults_and_bounds(test_engine: AsyncEngine) -> None:
+    migration = _migration(_MIGRATION.with_name("2026-12-02_1200_update_settings.py"))
+
+    def run(connection: Connection) -> None:
+        transaction = connection.begin()
+        try:
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.downgrade()
+                _insert_row(connection)
+                migration.upgrade()
+                row = connection.execute(
+                    text(
+                        "SELECT include_prereleases, update_feedback_wait_hours FROM admin_settings"
+                    )
+                ).one()
+                assert tuple(row) == (False, 24.0)
+                savepoint = connection.begin_nested()
+                with pytest.raises(IntegrityError, match="ck_admin_settings_update_feedback"):
+                    connection.execute(
+                        text("UPDATE admin_settings SET update_feedback_wait_hours = 0")
+                    )
+                savepoint.rollback()
+                migration.downgrade()
+                columns = _table_columns(connection, "admin_settings") or set()
+                assert {"include_prereleases", "update_feedback_wait_hours"}.isdisjoint(columns)
+        finally:
+            transaction.rollback()
+
+    async with test_engine.connect() as connection:
+        await connection.run_sync(run)

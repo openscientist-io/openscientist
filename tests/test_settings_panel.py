@@ -185,6 +185,35 @@ async def test_cost_visibility_persists_with_history(
 
 
 @pytest.mark.asyncio
+async def test_the_updates_tab_saves_its_two_settings_alone(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = User(email="updates-admin@example.com", name="Admin")
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    await _write_row(db_session)
+    _admin(monkeypatch, db_session, user)
+    _floor(monkeypatch, False)
+    before = await _row(db_session)
+    agent_cpu = before.agent_cpu
+
+    success, _ = await settings_panel.save_admin_settings(
+        AdminAccess(), {"include_prereleases": True, "update_feedback_wait_hours": 6.0}
+    )
+
+    assert success
+    db_session.expire_all()
+    row = await _row(db_session)
+    assert (row.include_prereleases, row.update_feedback_wait_hours) == (True, 6.0)
+    assert row.agent_cpu == agent_cpu
+    assert sorted(await _change_pairs(db_session)) == [
+        ("Feedback wait before an update", "24.0", "6.0"),
+        ("Offer beta releases", "off", "on"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_an_unchanged_save_writes_no_history(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -380,7 +409,7 @@ def _panel_values(airgap_locked: bool) -> AdminSettingsValues:
 
 
 def test_every_setting_column_has_a_form_field() -> None:
-    """A column added to the settings row cannot be left out of the form."""
+    """A column added to the settings row cannot be left out of every form."""
     columns = {column.name for column in AdminSettings.__table__.columns} - {
         "id",
         "updated_at",
@@ -389,6 +418,7 @@ def test_every_setting_column_has_a_form_field() -> None:
     form = {column for column, *_ in settings_panel._FIELDS} | {
         settings_panel._AIRGAP[0],
         settings_panel._COST_VISIBILITY[0],
+        *(column for column, _ in settings_panel.UPDATE_SETTINGS),
     }
     assert form == columns
 
