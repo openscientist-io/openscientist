@@ -64,6 +64,8 @@ from openscientist.ntfy import (
 from openscientist.orchestrator import create_job
 from openscientist.providers import get_provider
 from openscientist.settings import ProviderSettings, get_settings
+from openscientist.update_gate import UpdateGate
+from openscientist.update_handoff import WEB_UPDATE_DIR, UpdateFolder
 from openscientist.version import get_version_string
 
 logger = logging.getLogger(__name__)
@@ -140,15 +142,17 @@ class JobManager:
         {JobStatus.RUNNING, JobStatus.AWAITING_FEEDBACK, JobStatus.GENERATING_REPORT}
     )
 
-    def __init__(self, jobs_dir: Path = Path("jobs")):
+    def __init__(self, jobs_dir: Path = Path("jobs"), update_gate: UpdateGate | None = None):
         """Initialize job manager. Building one changes no job.
 
         Only the web's startup calls :meth:`recover_after_restart`. Each slot
         check and queue pick reads the admin settings row, so an admin edit
-        applies at the next check.
+        applies at the next check. A pending update in ``update_gate`` holds
+        every start.
         """
         self.jobs_dir = Path(jobs_dir)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.update_gate = update_gate or UpdateGate(UpdateFolder(WEB_UPDATE_DIR))
 
         self._running_jobs: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
@@ -168,6 +172,10 @@ class JobManager:
                 self._recover_job(job_info)
             except Exception:
                 logger.exception("Could not recover job %s", job_info.job_id)
+        self.start_queued_jobs()
+
+    def start_queued_jobs(self) -> None:
+        """Start queued jobs until no slot is free or none is left to start."""
         while self._start_next_queued_job():
             pass
 
@@ -365,12 +373,19 @@ class JobManager:
                     f"Job {job_id} cannot be started from status {job_info.status.value}"
                 )
 
-            if self._get_active_job_count() >= current_admin_settings_sync().max_concurrent_jobs:
+            update = self.update_gate.held_for()
+            if (
+                update is not None
+                or self._get_active_job_count() >= current_admin_settings_sync().max_concurrent_jobs
+            ):
                 if not self._update_job_status(
                     job_id, JobStatus.QUEUED, allowed_from=self.WAITING_STATUSES, retry=False
                 ):
                     raise ValueError(f"Job {job_id} cannot be started: it stopped waiting")
-                logger.info("Job %s queued (max concurrent reached)", job_id)
+                if update is None:
+                    logger.info("Job %s queued (max concurrent reached)", job_id)
+                else:
+                    logger.info("Job %s queued until the update to %s ends", job_id, update)
                 return
 
             logger.info("Starting job %s", job_id)
@@ -396,6 +411,9 @@ class JobManager:
                 )
             if job_id in self._running_jobs:
                 raise ValueError(f"Job {job_id} is already running")
+            update = self.update_gate.held_for()
+            if update is not None:
+                raise ValueError(f"Cannot regenerate report: an update to {update} is pending")
             if self._get_active_job_count() >= (await current_admin_settings()).max_concurrent_jobs:
                 raise ValueError("Cannot regenerate report: maximum concurrent jobs reached")
 
@@ -572,6 +590,8 @@ class JobManager:
         which the pick goes on to the next queued job.
         """
         with self._lock:
+            if self.update_gate.held_for() is not None:
+                return False
             try:
                 admin = current_admin_settings_sync()
             except Exception as e:

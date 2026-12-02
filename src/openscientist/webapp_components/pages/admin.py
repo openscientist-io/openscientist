@@ -40,6 +40,7 @@ from openscientist.webapp_components.components.navigation import render_navigat
 from openscientist.webapp_components.pages.billing import render_billing_panel
 from openscientist.webapp_components.pages.feedback_panel import render_feedback_panel
 from openscientist.webapp_components.pages.settings_panel import render_settings_panel
+from openscientist.webapp_components.pages.updates_panel import render_updates_panel
 from openscientist.webapp_components.utils import in_page_client, session_checked_timer
 from openscientist.webapp_components.utils.permissions import admin_access, admin_user_id
 
@@ -155,6 +156,7 @@ async def admin_page() -> None:
             containers_tab = ui.tab("Containers", icon="dns")
             billing_tab = ui.tab("Billing", icon="payments")
             settings_tab = ui.tab("Settings", icon="tune")
+            updates_tab = ui.tab("Updates", icon="system_update")
 
         with ui.tab_panels(tabs, value=users_tab).classes("w-full"):
             # Orphaned Jobs Panel (deferred, filled below)
@@ -192,6 +194,10 @@ async def admin_page() -> None:
             # Settings Panel (deferred)
             with ui.tab_panel(settings_tab):
                 ui.timer(0.1, render_settings_panel, once=True)
+
+            # Updates Panel (deferred)
+            with ui.tab_panel(updates_tab):
+                ui.timer(0.1, render_updates_panel, once=True)
 
 
 async def render_orphaned_jobs_panel() -> None:

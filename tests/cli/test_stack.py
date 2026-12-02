@@ -67,7 +67,7 @@ def test_start_runs_the_four_builds_then_up_in_order(checkout: Path, monkeypatch
         ".",
     )
     assert argvs[4] == _jobs_group_command(checkout)
-    assert argvs[5] == (
+    assert argvs[6] == (
         "docker",
         "compose",
         "-f",
@@ -352,7 +352,7 @@ def test_start_stops_when_up_fails(checkout: Path, monkeypatch):
     monkeypatch.setattr(stack, "wait_for_health", lambda url, timeout=300.0, interval=3.0: True)
     monkeypatch.setattr(stack, "_image_id", lambda image: "sha256:" + "a" * 64)
     assert stack.start(checkout, run) == 7
-    assert len(calls) == 6
+    assert len(calls) == 7
 
 
 def test_start_fails_when_health_never_answers(checkout: Path, monkeypatch):
@@ -365,7 +365,7 @@ def test_start_fails_when_health_never_answers(checkout: Path, monkeypatch):
     monkeypatch.setattr(stack, "wait_for_health", lambda url, timeout=300.0, interval=3.0: False)
     monkeypatch.setattr(stack, "_image_id", lambda image: "sha256:" + "b" * 64)
     assert stack.start(checkout, run) == 1
-    assert len(calls) == 6
+    assert len(calls) == 7
 
 
 def test_stop_runs_compose_down_and_propagates_the_exit_code(checkout: Path):
@@ -570,3 +570,52 @@ def test_confirm_reads_the_yes_no_answer(monkeypatch):
     for answer, expected in (("y", True), ("yes", True), ("n", False), ("", False)):
         monkeypatch.setattr(click, "prompt", fixed_prompt(answer))
         assert stack._confirm("Load the PubMed mirror now? (y/N) ") is expected
+
+
+def test_prepare_update_dir_permissions(checkout: Path) -> None:
+    commands: list[tuple[str, ...]] = []
+
+    def run(command: tuple[str, ...], environment: Mapping[str, str]) -> int:
+        commands.append(command)
+        return 0
+
+    assert stack.prepare_update_dir(checkout, run, "base-image") == 0
+    assert (checkout / "update").is_dir()
+    assert commands[0][:5] == ("docker", "run", "--rm", "--user", "root")
+    assert f"{checkout.resolve() / 'update'}:/update" in commands[0]
+    script = commands[0][-1]
+    assert "chown 1002:1001 /update/request" in script
+    assert "chmod 0755 /update /update/request" in script
+
+
+@pytest.mark.parametrize(
+    "interactive, installed, accept",
+    [(False, False, True), (True, True, True), (True, False, False), (True, False, True)],
+)
+def test_updater_install_offer(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interactive: bool,
+    installed: bool,
+    accept: bool,
+) -> None:
+    from openscientist.cli import updater
+
+    prompts: list[str] = []
+    installs: list[Path] = []
+    monkeypatch.setattr(stack.sys.stdin, "isatty", lambda: interactive)
+    monkeypatch.setattr(updater, "installed", lambda root: installed)
+
+    def confirm(prompt: str) -> bool:
+        prompts.append(prompt)
+        return accept
+
+    def install(root: Path) -> int:
+        installs.append(root)
+        return 0
+
+    monkeypatch.setattr(stack, "_confirm", confirm)
+    monkeypatch.setattr(updater, "install", install)
+    stack._offer_updater(checkout)
+    assert bool(prompts) == (interactive and not installed)
+    assert installs == ([checkout] if interactive and not installed and accept else [])
