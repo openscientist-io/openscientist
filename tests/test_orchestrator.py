@@ -1018,6 +1018,29 @@ class TestCreateJob:
 class TestBuildReportPrompt:
     """Tests for report prompt construction."""
 
+    def test_report_rules_go_last_and_replace_the_lines_they_contradict(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "Do the groups differ?", 10)
+        ks.add_finding("No feature passes correction", "0 of 100")
+        rules = "## Verdict first\n\nState the verdict before the title."
+
+        plain = build_report_prompt("Do the groups differ?", ks, context_window_tokens=131072)
+        ruled = build_report_prompt(
+            "Do the groups differ?", ks, context_window_tokens=131072, report_rules=rules
+        )
+
+        assert "1 findings confirmed" in plain
+        assert "synthesize findings into a coherent" in plain
+        assert "Verdict first" not in plain
+
+        assert ruled.rstrip().endswith("State the verdict before the title.")
+        assert "1 findings recorded" in ruled
+        assert "findings confirmed" not in ruled
+        assert "synthesize findings into a coherent" not in ruled
+        assert "only if the verdict below is" in ruled
+
     def test_uses_concise_outline(self):
         from openscientist.knowledge_state import KnowledgeState
         from openscientist.orchestrator.iteration import build_report_prompt
@@ -1378,6 +1401,7 @@ class TestReportGenerationPhase:
         return SimpleNamespace(
             run_iteration=fake_run,
             file_write_tool="Write",
+            skills_subdir=None,
             model_profile=SimpleNamespace(context_window_tokens=131072),
             prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
         )
@@ -1470,6 +1494,7 @@ class TestReportGenerationPhase:
                 SimpleNamespace(
                     run_iteration=fake_run,
                     file_write_tool="Write",
+                    skills_subdir=None,
                     model_profile=SimpleNamespace(context_window_tokens=131072),
                     prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
                 ),  # type: ignore[arg-type]
@@ -1504,6 +1529,7 @@ class TestReportGenerationPhase:
                 SimpleNamespace(
                     run_iteration=fake_run,
                     file_write_tool="Write",
+                    skills_subdir=None,
                     prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
                 ),  # type: ignore[arg-type]
                 tmp_path,
@@ -1535,6 +1561,7 @@ class TestReportGenerationPhase:
                 SimpleNamespace(
                     run_iteration=fake_run,
                     file_write_tool="Write",
+                    skills_subdir=None,
                     prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
                 ),  # type: ignore[arg-type]
                 tmp_path,
@@ -1569,6 +1596,7 @@ class TestReportGenerationPhase:
                 SimpleNamespace(
                     run_iteration=fake_run,
                     file_write_tool="Write",
+                    skills_subdir=None,
                     model_profile=SimpleNamespace(context_window_tokens=131072),
                     prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
                 ),  # type: ignore[arg-type]
@@ -1605,6 +1633,7 @@ class TestReportGenerationPhase:
                 SimpleNamespace(
                     run_iteration=fake_run,
                     file_write_tool="Write",
+                    skills_subdir=None,
                     model_profile=SimpleNamespace(context_window_tokens=131072),
                     prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
                 ),  # type: ignore[arg-type]
@@ -1698,9 +1727,11 @@ class TestRunReportTurnIntegration:
         from openscientist.agent.base import IterationResult
 
         calls = {"n": 0}
+        prompts: list[str] = []
 
         async def run(prompt: str, *, reset_session: bool = False) -> IterationResult:
             calls["n"] += 1
+            prompts.append(prompt)
             if calls["n"] in write_on:
                 (job_dir / "final_report.md").write_text(
                     "# Final Report\n\n" + "body " * 60, encoding="utf-8"
@@ -1715,7 +1746,9 @@ class TestRunReportTurnIntegration:
         return SimpleNamespace(
             run_iteration=run,
             file_write_tool="Write",
+            skills_subdir=None,
             calls=calls,
+            prompts=prompts,
             model_profile=SimpleNamespace(context_window_tokens=131072),
         )
 
@@ -1760,6 +1793,69 @@ class TestRunReportTurnIntegration:
         ex = self._executor(tmp_path, set())  # model never writes a fresh one
         _, ok = await _run_report_turn(ex, tmp_path, "Q?", KnowledgeState("j", "Q?", 3), None)  # type: ignore[arg-type]
         assert ok is False
+
+    @staticmethod
+    def _shipped_report_rules():
+        from openscientist.database.models import Skill
+        from openscientist.skill_ingestion import SkillParser
+
+        repo_root = Path(__file__).resolve().parent.parent
+        parsed = SkillParser().parse_file(
+            repo_root / "skills" / "workflow" / "report-rules" / "SKILL.md"
+        )
+        return Skill(
+            name=parsed.name,
+            slug=parsed.slug,
+            category=parsed.category,
+            description=parsed.description,
+            content=parsed.content,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("skills_subdir", [".claude/skills", ".omp/skills"])
+    async def test_report_rules_skill_in_the_job_ends_the_report_prompt(
+        self, tmp_path: Path, skills_subdir: str
+    ):
+        from openscientist.agent.base import AbstractAgent
+        from openscientist.agent.claude_code_agent import ClaudeCodeAgent
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.report import _run_report_turn
+
+        skill = self._shipped_report_rules()
+        writer = SimpleNamespace(prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""))
+        write = (
+            ClaudeCodeAgent._write_skill
+            if skills_subdir == ".claude/skills"
+            else AbstractAgent._write_skill
+        )
+        write(writer, tmp_path / skills_subdir, skill)  # type: ignore[arg-type]
+
+        ex = self._executor(tmp_path, {1})
+        ex.skills_subdir = skills_subdir
+        _, ok = await _run_report_turn(ex, tmp_path, "Q?", KnowledgeState("j", "Q?", 3), None)  # type: ignore[arg-type]
+
+        assert ok is True
+        assert skill.content.startswith("## Verdict first")
+        assert ex.prompts[0].rstrip().endswith(skill.content)
+        # Only the body is appended, not the file's header or frontmatter.
+        assert skill.description not in ex.prompts[0]
+
+    @pytest.mark.asyncio
+    async def test_job_without_report_rules_skill_keeps_the_prompt(self, tmp_path: Path):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+        from openscientist.orchestrator.report import _run_report_turn
+
+        ks = KnowledgeState("j", "Q?", 3)
+        ex = self._executor(tmp_path, {1})
+        ex.skills_subdir = ".claude/skills"
+        (tmp_path / ".claude" / "skills").mkdir(parents=True)
+        _, ok = await _run_report_turn(ex, tmp_path, "Q?", ks, None)  # type: ignore[arg-type]
+
+        assert ok is True
+        assert ex.prompts[0] == build_report_prompt(
+            "Q?", ks, job_dir=tmp_path, context_window_tokens=131072
+        )
 
 
 class TestTurnOutcomePolicy:

@@ -186,6 +186,7 @@ def build_report_prompt(
     description: str | None = None,
     file_write_tool: str = "Write",
     context_window_tokens: int,
+    report_rules: str | None = None,
 ) -> str:
     """Build the prompt for the final report generation iteration.
 
@@ -203,6 +204,9 @@ def build_report_prompt(
         file_write_tool: The backend's file-writing tool name (e.g.
             ``apply_patch`` for codex, ``Write`` for Claude). Named verbatim in
             the prompt so the model calls that tool instead of guessing.
+        report_rules: Text of the ``report-rules`` workflow skill when the job has
+            it. It goes last so it outranks the structure above, and the two
+            lines that would contradict it change with it.
     """
     if job_dir is not None:
         report_path = str(job_dir.resolve() / "final_report.md")
@@ -226,13 +230,26 @@ def build_report_prompt(
         f"     - `fa-{name}`: {meaning}" for name, meaning in REPORT_ICONS.items()
     )
 
+    outline = ks.get_report_outline(
+        budget_chars=_report_outline_budget_chars(context_window_tokens)
+    )
+    mechanism_section = """- **Mechanistic Model/Interpretation**: synthesize findings into a coherent
+     narrative; use a Graphviz diagram or a table where helpful"""
+    rules_section = ""
+    if report_rules:
+        # "confirmed" would tell the writer every recorded finding passed its controls.
+        outline = outline.replace(" findings confirmed", " findings recorded", 1)
+        mechanism_section = """- **Mechanistic Model/Interpretation**: only if the verdict below is
+     DIFFERENCE DETECTED, and built only from supported claims"""
+        rules_section = f"\n\n---\n\n{report_rules.strip()}\n"
+
     return f"""All iterations are complete. Write the final report for this research question:
 
 {research_question}
 
 {_format_job_description_section(description)}
 
-{ks.get_report_outline(budget_chars=_report_outline_budget_chars(context_window_tokens))}
+{outline}
 
 {figure_section}
 
@@ -263,8 +280,7 @@ and iteration summaries.
    - **Summary** (2-3 paragraphs): the main results for busy readers
    - **Key Findings**: each finding with its statistical evidence, expanded into
      full prose paragraphs (not just bullet points from the knowledge state)
-   - **Mechanistic Model/Interpretation**: synthesize findings into a coherent
-     narrative; use a Graphviz diagram or a table where helpful
+   {mechanism_section}
    - **Evidence Base**: the literature behind the findings, with PMID links and how
      each paper supports or challenges your findings
    - **Limitations and Knowledge Gaps**
@@ -311,7 +327,7 @@ and iteration summaries.
 **Remember:** The content of `{report_path}` IS the deliverable the user receives.
 It must be a complete, self-contained document, not a summary or index. Writing this
 report is the only task for this step. The consensus answer comes as a separate step.
-"""
+{rules_section}"""
 
 
 def build_consensus_prompt(research_question: str, *, tool_prefix: str) -> str:
