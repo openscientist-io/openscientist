@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 from nicegui import ui
@@ -95,33 +96,46 @@ async def _render(container: ui.column, *, force_check: bool) -> None:
             container.clear()
             await _render(container, force_check=force)
 
-        with ui.card().classes("w-full p-4 gap-3"):
-            ui.label("Updates").classes("text-lg font-bold")
-            ui.label(f"Running OpenScientist {__version__} (commit {get_commit()}).").classes(
-                "text-sm text-gray-700"
-            )
-            updater_runs = _render_updater(gate)
-            if gate.notice:
-                render_alert_banner(
-                    title="The update did not start", message=gate.notice, severity="warning"
+        with ui.card().classes("w-full p-6 gap-0"):
+            ui.label("Updates").classes("text-lg font-bold mb-4")
+            with _section("This server"):
+                ui.label(f"Running OpenScientist {__version__} (commit {get_commit()}).").classes(
+                    "text-sm text-gray-700"
                 )
-            _render_outcome(gate)
-            pending = await _render_pending(gate, access, settings, refresh)
-            if settings.airgapped:
-                render_alert_banner(
-                    title="Updates need internet access",
-                    message="Air-gap is on, so no release is checked or downloaded.",
-                    severity="info",
+                updater_runs = _render_updater(gate)
+                if gate.notice:
+                    render_alert_banner(
+                        title="The update did not start", message=gate.notice, severity="warning"
+                    )
+                _render_outcome(gate)
+                pending = await _render_pending(gate, access, settings, refresh)
+            ui.separator().classes("my-6")
+            with _section("Releases"):
+                if settings.airgapped:
+                    render_alert_banner(
+                        title="Updates need internet access",
+                        message="Air-gap is on, so no release is checked or downloaded.",
+                        severity="info",
+                    )
+                    return
+                await _render_release(
+                    access,
+                    settings,
+                    refresh,
+                    force_check=force_check,
+                    can_update=updater_runs and not pending,
                 )
-                return
-            await _render_release(
-                access,
-                settings,
-                refresh,
-                force_check=force_check,
-                can_update=updater_runs and not pending,
-            )
-            _render_feedback_wait(access, settings, refresh)
+            ui.separator().classes("my-6")
+            with _section("Waiting for quiet"):
+                _render_feedback_wait(access, settings, refresh)
+
+
+@contextmanager
+def _section(title: str) -> Iterator[None]:
+    """A titled block of the Updates card, headed like the groups of the Settings tab."""
+    ui.label(title).classes("text-subtitle2 font-bold text-gray-700 mb-3")
+    with ui.column().classes("w-full gap-4"):
+        yield
 
 
 def _render_updater(gate: UpdateGate) -> bool:
@@ -129,9 +143,11 @@ def _render_updater(gate: UpdateGate) -> bool:
     heartbeat = gate.folder.read_heartbeat()
     stale = timedelta(seconds=HEARTBEAT_STALE_SECONDS)
     if heartbeat is not None and datetime.now(UTC) - heartbeat.beat_at <= stale:
-        ui.label(f"The updater on the server is running (version {heartbeat.version}).").classes(
-            "text-sm text-gray-700"
-        )
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("check_circle", color="positive")
+            ui.label(
+                f"The updater on the server is running (version {heartbeat.version})."
+            ).classes("text-sm text-gray-700")
         return True
     render_alert_banner(
         title="No updater runs on the server",
@@ -188,14 +204,6 @@ async def _render_pending(
     waiting = gate.folder.read_waiting()
     if waiting is not None:
         jobs = await count_started_jobs()
-        with ui.column().classes("gap-1").props("data-testid=update-waiting"):
-            ui.label(f"Waiting to update to {waiting.tag}").classes("font-bold")
-            ui.label(
-                f"Requested by {waiting.requested_by} at {_when(waiting.requested_at)}. "
-                "No new job starts until the update has run. "
-                f"Jobs that would be cancelled: {_jobs_text(jobs)}. Jobs awaiting feedback "
-                f"stop holding the update after {settings.update_feedback_wait_hours:g} hours."
-            ).classes("text-sm text-gray-700")
 
         async def cancel() -> None:
             if await admin_access() is None:
@@ -205,9 +213,19 @@ async def _render_pending(
             ui.notify("The update no longer waits. Queued jobs start again.", type="info")
             await refresh()
 
-        with ui.row().classes("gap-2"):
-            _update_now_button(gate, access, waiting.tag, refresh, replacing_wait=True)
-            ui.button("Cancel", icon="close", on_click=cancel).props("flat")
+        with ui.card().classes("w-full p-5 gap-4").props("data-testid=update-waiting"):
+            ui.label(f"Waiting to update to {waiting.tag}").classes("font-bold")
+            with ui.column().classes("gap-1 text-sm text-gray-700"):
+                ui.label(f"Requested by {waiting.requested_by} at {_when(waiting.requested_at)}.")
+                ui.label("No new job starts until the update has run.")
+                ui.label(f"Jobs that would be cancelled: {_jobs_text(jobs)}.")
+                ui.label(
+                    "Jobs awaiting feedback stop holding the update after "
+                    f"{settings.update_feedback_wait_hours:g} hours."
+                )
+            with ui.row().classes("gap-3"):
+                _update_now_button(gate, access, waiting.tag, refresh, replacing_wait=True)
+                ui.button("Cancel", icon="close", on_click=cancel).props("flat")
         return True
 
     request = gate.folder.read_request()
@@ -216,13 +234,12 @@ async def _render_pending(
         status is not None and status.request_id == request.id and status.finished
     ):
         return False
-    with ui.column().classes("gap-1").props("data-testid=update-running"):
+    with ui.card().classes("w-full p-5 gap-4").props("data-testid=update-running"):
         ui.label(f"Updating to {request.tag}").classes("font-bold")
-        ui.label(
-            f"{_progress(status, request.id)} The site goes down during the update and comes "
-            "back on its own."
-        ).classes("text-sm text-gray-700")
-    ui.button("Refresh", icon="refresh", on_click=lambda: refresh()).props("flat")
+        with ui.column().classes("gap-1 text-sm text-gray-700"):
+            ui.label(_progress(status, request.id))
+            ui.label("The site goes down during the update and comes back on its own.")
+        ui.button("Refresh", icon="refresh", on_click=lambda: refresh()).props("flat")
     return True
 
 
@@ -284,7 +301,7 @@ async def _render_release(
             ui.notify(message, type="negative")
         await refresh()
 
-    with ui.row().classes("items-center gap-4"):
+    with ui.row().classes("items-center gap-6"):
         ui.switch("Offer beta releases", value=settings.include_prereleases, on_change=toggle_betas)
         ui.button("Check for updates", icon="refresh", on_click=lambda: refresh(True)).props("flat")
 
@@ -308,8 +325,8 @@ async def _render_release(
         return
 
     gate = _gate()
-    with ui.card().classes("w-full p-3 gap-2").props("data-testid=update-offer"):
-        with ui.row().classes("items-center gap-2"):
+    with ui.card().classes("w-full p-5 gap-4").props("data-testid=update-offer"):
+        with ui.row().classes("items-center gap-3"):
             ui.label(f"OpenScientist {newest.tag} is available").classes("font-bold")
             if newest.prerelease:
                 ui.badge("Beta", color="orange")
@@ -331,7 +348,7 @@ async def _render_release(
                 ui.notify("Another update is already pending.", type="warning")
             await refresh()
 
-        with ui.row().classes("gap-2"):
+        with ui.row().classes("gap-3"):
             _update_now_button(gate, access, newest.tag, refresh, replacing_wait=False)
             ui.button("Update when quiet", icon="schedule", on_click=when_quiet).props("outline")
 
@@ -339,7 +356,7 @@ async def _render_release(
 def _render_feedback_wait(
     access: AdminAccess, settings: AdminSettingsValues, refresh: _Refresh
 ) -> None:
-    with ui.row().classes("items-end gap-2"):
+    with ui.row().classes("items-end gap-4"):
         hours = ui.number(
             "Feedback wait before an update",
             value=settings.update_feedback_wait_hours,
@@ -362,4 +379,4 @@ def _render_feedback_wait(
     ui.label(
         "An update waiting for quiet stops waiting on jobs awaiting feedback after these hours, "
         "and the update cancels them."
-    ).classes("text-xs text-gray-500")
+    ).classes("text-xs text-gray-500 -mt-2")
