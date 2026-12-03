@@ -41,6 +41,9 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pydantic-settings>=2.0.0",
 
+    # Release versions the admin Updates tab compares
+    "packaging>=24.0",
+
     # Authentication (OAuth)
     "authlib>=1.9.1",
     "httpx>=0.27.0",

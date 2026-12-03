@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from openscientist.database.models import Job, Session, User
 from openscientist.exceptions import BudgetExceededError
 from openscientist.job.types import JobStatus
+from openscientist.update_gate import UpdateGate
+from openscientist.update_handoff import UpdateFolder
 from openscientist.webapp_components.pages.new_job import _build_upload_session_id, _submit_job
 from openscientist.webapp_components.utils.session import (
     clear_uploaded_files,
@@ -295,6 +297,7 @@ async def test_the_page_shows_the_rows_file_size_limit(
     signed_in_job_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     script_page_between_requests: None,
 ) -> None:
     """The uploader displays and enforces the admin row's per-file limit."""
@@ -302,7 +305,8 @@ async def test_the_page_shows_the_rows_file_size_limit(
     from openscientist.webapp_components.pages import new_job
 
     await set_admin_settings_row(test_engine, max_file_size_mb=250)
-    monkeypatch.setattr(web_app, "get_job_manager", lambda: object())
+    idle_gate = UpdateGate(UpdateFolder(tmp_path))
+    monkeypatch.setattr(web_app, "get_job_manager", lambda: SimpleNamespace(update_gate=idle_gate))
     monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
     _, token = signed_in_job_user
 
@@ -327,6 +331,32 @@ async def test_the_page_shows_the_rows_file_size_limit(
         assert sum(isinstance(element, ui.textarea) for element in client.elements.values()) == 1
     finally:
         await reset_admin_settings_row(test_engine)
+
+
+async def test_the_page_says_a_job_waits_for_a_pending_update(
+    test_engine: AsyncEngine,
+    database: Forwarder,
+    signed_in_job_user: tuple[User, str],
+    signed_in_page: OpenPage,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    script_page_between_requests: None,
+) -> None:
+    from openscientist import web_app
+    from openscientist.webapp_components.pages import new_job
+
+    folder = UpdateFolder(tmp_path)
+    folder.request_dir.mkdir()
+    gate = UpdateGate(folder)
+    assert gate.update_when_quiet("v9.0.0", "ada@lab.org")
+    monkeypatch.setattr(web_app, "get_job_manager", lambda: SimpleNamespace(update_gate=gate))
+    monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
+    _, token = signed_in_job_user
+
+    client = await signed_in_page(token, new_job.new_job_page)
+    texts = [element.text for element in client.elements.values() if isinstance(element, ui.label)]
+    assert "An update is pending" in texts
+    assert any("about to update to v9.0.0" in text for text in texts)
 
 
 async def test_the_form_refuses_more_iterations_than_the_rows_cap(
