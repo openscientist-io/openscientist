@@ -118,7 +118,7 @@ async with user_simulation(root=some_page) as browser:
 
 ## UI Component Reuse
 
-**Component reuse is critical.** All UI elements with similar functionality MUST use shared components from the `src/openscientist/webapp_components/components/` package (`agent_markdown`, `badges`, `banners`, `common`, `dialogs`, `job_table`, `navigation`, `notifications`).
+**Component reuse is critical.** All UI elements with similar functionality MUST use shared components from the `src/openscientist/webapp_components/components/` package (`agent_markdown`, `badges`, `banners`, `common`, `dialogs`, `job_table`, `navigation`, `notifications`, `paged_table`).
 
 ### Error Banners
 
@@ -145,6 +145,10 @@ render_alert_banner(
 ### Status Badges
 
 Use `render_status_cell_slot()` for job status display in tables and `STATUS_COLORS` elsewhere.
+
+### Paged Tables
+
+A table over a database list that can grow uses `PagedTable` from `openscientist.webapp_components.components.paged_table`. Its loader takes an offset and a limit and returns a `TablePage` with one page of rows and the total from a SQL count (`count_rows` in `openscientist.database.paging`), so the browser only ever holds one page.
 
 ### Agent Markdown
 

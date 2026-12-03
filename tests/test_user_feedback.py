@@ -203,7 +203,7 @@ async def test_the_admin_list_puts_unread_feedback_first_and_newest_first(
     await _add(db_session, test_user.id, "newest but read", 1, read=True)
     await _add(db_session, None, "new unread from a deleted user", 2, read=False)
 
-    entries = await list_feedback(db_session)
+    entries = await list_feedback(db_session, offset=0, limit=20)
 
     assert [(entry.feedback.message, entry.sender) for entry in entries] == [
         ("new unread from a deleted user", None),

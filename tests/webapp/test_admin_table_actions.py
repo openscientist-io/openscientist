@@ -3,9 +3,12 @@ the remaining rows, on screen."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import time
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -67,8 +70,20 @@ async def admin_world(database: Forwarder, test_engine: AsyncEngine) -> AsyncIte
         await db.commit()
 
 
-def _row_ids(browser: SimulatedBrowser) -> set[str]:
-    return {str(row["id"]) for table in browser.find(ui.table).elements for row in table.rows}
+def _rows(browser: SimulatedBrowser) -> dict[str, dict[str, Any]]:
+    return {str(row["id"]): row for table in browser.find(ui.table).elements for row in table.rows}
+
+
+async def _rows_once(
+    browser: SimulatedBrowser, holds: Callable[[dict[str, dict[str, Any]]], bool]
+) -> dict[str, dict[str, Any]]:
+    """The table rows by id once ``holds`` accepts them, as a reload updates
+    the table in place after the confirmation shows."""
+    deadline = time.monotonic() + 5
+    while not holds(rows := _rows(browser)):
+        assert time.monotonic() < deadline, "the table never reloaded"
+        await asyncio.sleep(0.02)
+    return rows
 
 
 @pytest.mark.asyncio
@@ -83,9 +98,8 @@ async def test_deleting_a_user_keeps_the_other_users_listed(admin_world: AdminWo
         await browser.should_see("Delete User")
         browser.find(kind=ui.button, content="Delete").click()
         await browser.should_see("User deleted successfully", retries=50)
-        await browser.should_see(kind=ui.table, retries=50)
-        assert admin_world.kept_user in _row_ids(browser)
-        assert admin_world.doomed_user not in _row_ids(browser)
+        rows = await _rows_once(browser, lambda rows: admin_world.doomed_user not in rows)
+        assert admin_world.kept_user in rows
 
 
 @pytest.mark.asyncio
@@ -102,12 +116,7 @@ async def test_revoking_a_review_token_keeps_the_other_tokens_listed(
         await browser.should_see("Revoke Review Token")
         browser.find(kind=ui.button, content="Revoke").click()
         await browser.should_see("Token revoked", retries=50)
-        await browser.should_see(kind=ui.table, retries=50)
-        assert {admin_world.kept_review_token, admin_world.doomed_review_token} <= _row_ids(browser)
-        [doomed] = [
-            row
-            for table in browser.find(ui.table).elements
-            for row in table.rows
-            if row["id"] == admin_world.doomed_review_token
-        ]
-        assert doomed["can_revoke"] is False
+        rows = await _rows_once(
+            browser, lambda rows: not rows[admin_world.doomed_review_token]["can_revoke"]
+        )
+        assert admin_world.kept_review_token in rows

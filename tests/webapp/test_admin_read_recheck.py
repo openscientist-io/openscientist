@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, Job, Session, User
 from openscientist.webapp_components.components.common import render_user_search
+from openscientist.webapp_components.components.paged_table import PagedTable
 from openscientist.webapp_components.pages import admin as admin_page
 from openscientist.webapp_components.utils import container_dashboard
 from openscientist.webapp_components.utils.container_dashboard import (
@@ -109,14 +110,15 @@ async def test_the_orphaned_job_search_reads_nothing_once_admin_rights_are_gone(
     signed_in_page: OpenPage,
     revocation: str,
 ) -> None:
-    holder: list[ui.column] = []
+    holder: list[PagedTable] = []
+    query = ["Initial orphan"]
 
     async def build() -> None:
-        holder.append(ui.column())
+        holder.append(admin_page.orphaned_jobs_table(lambda: query[0]))
 
     client = await signed_in_page(admin_records.token, build)
     with client:
-        await admin_page.load_orphaned_jobs(holder[0], search_query="Initial orphan")
+        await holder[0].show_first_page()
     assert "Initial orphan" in _texts(client)
 
     await _revoke(test_engine, admin_records.admin, revocation)
@@ -125,8 +127,9 @@ async def test_the_orphaned_job_search_reads_nothing_once_admin_rights_are_gone(
         assert orphan is not None
         orphan.research_question = "Fresh orphan secret"
         await session.commit()
+    query[0] = "Fresh orphan"
     with client:
-        await admin_page.load_orphaned_jobs(holder[0], search_query="Fresh orphan")
+        await holder[0].show_first_page()
 
     assert "Fresh orphan secret" not in _texts(client)
 
