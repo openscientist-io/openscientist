@@ -1058,7 +1058,12 @@ async def test_a_report_that_crashes_fails_the_job(
     with _report_run(job, RuntimeError("report exploded")):
         result = await run(tmp_path / str(job))
     assert result["status"] == "failed"
-    assert await _ending(test_engine, job) == ("failed", "report exploded")
+    status, error = await _ending(test_engine, job)
+    assert status == "failed"
+    assert error is not None
+    assert error.startswith(
+        "RuntimeError: report exploded (raised in phase at test_job_status_transitions.py:"
+    )
     assert await _phase(test_engine, job) == "report"
 
 
@@ -1075,7 +1080,10 @@ async def test_a_regeneration_that_fails_before_its_report_phase_is_a_report_fai
     ):
         result = await regenerate_report_async(tmp_path / str(job))
     assert result["status"] == "failed"
-    assert await _ending(test_engine, job) == ("failed", "no session")
+    status, error = await _ending(test_engine, job)
+    assert status == "failed"
+    assert error is not None
+    assert error.startswith("RuntimeError: no session (raised in ")
     assert await _phase(test_engine, job) == "report"
 
 

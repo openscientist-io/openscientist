@@ -82,7 +82,7 @@ async def main() -> int:
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main_task.cancel)
 
     try:
-        from openscientist.job.agent_error import write_agent_error
+        from openscientist.job.agent_error import describe_exception, write_agent_error
         from openscientist.orchestrator.discovery import (
             regenerate_report_async,
             run_discovery_async,
@@ -121,7 +121,7 @@ async def main() -> int:
 
     except Exception as e:
         logger.error("Job %s failed: %s", job_id, e, exc_info=True)
-        write_agent_error(job_dir, f"{type(e).__name__}: {e}")
+        write_agent_error(job_dir, describe_exception(e))
         return 1
 
 

@@ -26,7 +26,9 @@ from openscientist.artifact_packager import ITERATION_LOG_FILE, TRANSCRIPT_SUFFI
 from openscientist.database.models import JobDataFile
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import async_session_local
+from openscientist.exceptions import OpenScientistError
 from openscientist.exec_broker_client import ask_budget
+from openscientist.job.agent_error import describe_exception
 from openscientist.job.types import FailedPhase
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import (
@@ -54,6 +56,10 @@ logger = logging.getLogger(__name__)
 
 class _DiscoveryCancelledError(RuntimeError):
     """Raised when a job is cancelled during discovery execution."""
+
+
+class _IterationFailedError(OpenScientistError, RuntimeError):
+    """Raised when the agent reports an iteration turn as failed."""
 
 
 class _BudgetStopError(RuntimeError):
@@ -176,7 +182,7 @@ async def _check_turn_outcome(result: IterationResult, iteration: int, job_id: s
         if limit is not None:
             raise _BudgetStopError(limit)
         logger.error("Iteration %d failed: %s", iteration, result.error)
-        raise RuntimeError(f"Iteration {iteration} failed: {result.error}")
+        raise _IterationFailedError(f"Iteration {iteration} failed: {result.error}")
     if result.outcome is TurnOutcome.TIMED_OUT:
         logger.warning(
             "Iteration %d timed out (tool_calls=%d); advancing, work before the cut is persisted",
@@ -443,11 +449,12 @@ async def regenerate_report_async(job_dir: Path) -> dict[str, Any]:
         }
     except Exception as e:
         logger.error("Report regeneration failed [%s]: %s", get_version_string(), e, exc_info=True)
+        error = describe_exception(e)
         try:
             await update_job_status(
                 job_dir,
                 "failed",
-                error_message=str(e),
+                error_message=error,
                 failed_phase=FailedPhase.REPORT,
                 allowed_from=("running", "generating_report"),
             )
@@ -465,7 +472,7 @@ async def regenerate_report_async(job_dir: Path) -> dict[str, Any]:
             "status": "failed",
             "iterations": iterations,
             "findings": findings,
-            "error": str(e),
+            "error": error,
         }
     finally:
         await _finalize_executor(executor)
@@ -488,11 +495,11 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
     provenance_dir.mkdir(parents=True, exist_ok=True)
     log_file = job_dir / ITERATION_LOG_FILE
 
+    # A budget limit (or a check the web could not answer in time) stops the
+    # iterations but not the report, so the note is captured and the report
+    # phase still runs.
+    stop_note: str | None = None
     try:
-        # A budget limit (or a check the web could not answer in time) stops the
-        # iterations but not the report, so the note is captured and the report
-        # phase still runs.
-        stop_note: str | None = None
         try:
             await _run_primary_discovery_loop(
                 executor=executor,
@@ -532,11 +539,15 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
 
     except Exception as e:
         logger.error("Discovery failed [%s]: %s", get_version_string(), e, exc_info=True)
+        error = describe_exception(e)
+        if stop_note:
+            error = f"{stop_note} The report phase then failed with {error}"
         try:
             await update_job_status(
                 job_dir,
                 "failed",
-                error_message=str(e),
+                error_message=error,
+                stop_note=stop_note,
                 allowed_from=("running", "awaiting_feedback", "generating_report"),
             )
         except Exception as status_error:
@@ -553,7 +564,7 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
             "status": "failed",
             "iterations": iterations,
             "findings": findings,
-            "error": str(e),
+            "error": error,
         }
 
     finally:

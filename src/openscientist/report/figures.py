@@ -58,7 +58,9 @@ def build_figure_inventory(job_dir: Path) -> list[FigureCard]:
             continue
 
         # Skip non-plot JSON files (e.g. iteration transcripts)
-        if "iteration" not in metadata and "description" not in metadata:
+        if not isinstance(metadata, dict) or (
+            "iteration" not in metadata and "description" not in metadata
+        ):
             continue
 
         seen_pngs.add(png_file.name)
@@ -67,9 +69,9 @@ def build_figure_inventory(job_dir: Path) -> list[FigureCard]:
                 figure_id=png_file.stem,
                 filename=png_file.name,
                 path=png_file,
-                iteration=metadata.get("iteration"),
-                description=metadata.get("description", ""),
-                finding_ids=metadata.get("finding_ids", []),
+                iteration=_iteration(metadata.get("iteration")),
+                description=_text(metadata.get("description")),
+                finding_ids=_finding_ids(metadata.get("finding_ids")),
             )
         )
 
@@ -89,6 +91,28 @@ def build_figure_inventory(job_dir: Path) -> list[FigureCard]:
     # Sort by iteration (None last) then filename
     cards.sort(key=lambda c: (c.iteration if c.iteration is not None else 9999, c.filename))
     return cards
+
+
+def _iteration(value: object) -> int | None:
+    """The iteration a plot's metadata names, which the agent may have written
+    as text, so anything but a whole number is no iteration."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value)
+    return None
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _finding_ids(value: object) -> list[str]:
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    return []
 
 
 def format_figure_inventory_prompt(cards: list[FigureCard]) -> str:
