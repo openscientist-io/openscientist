@@ -7,6 +7,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from nicegui import ui
 from nicegui.client import Client
 from nicegui.page import page
 from sqlalchemy import delete, select, update
@@ -131,14 +132,19 @@ async def test_admin_billing_keeps_user_total_after_job_deletion(test_engine: As
         try:
             with (
                 client,
-                patch.object(billing, "ui") as widgets,
+                patch.object(billing, "ui"),
                 patch.object(permissions, "revalidate_admin_session", AsyncMock(return_value=True)),
                 patch.object(billing, "_render_project_budget_section", new_callable=AsyncMock),
             ):
                 await billing.render_billing_panel()
+            rows = [
+                row
+                for element in client.elements.values()
+                if isinstance(element, ui.table)
+                for row in element.rows
+            ]
         finally:
             client.delete()
-        rows = [row for call in widgets.table.call_args_list for row in call.kwargs["rows"]]
         assert any(
             row.get("user_id") == str(user_id) and row.get("cost_usd") == "$3.0000" for row in rows
         )

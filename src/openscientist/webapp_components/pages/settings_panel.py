@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings
 from openscientist.auth import get_current_user_id, is_current_user_admin
 from openscientist.database.models import AdminSettingChange, AdminSettings, User
+from openscientist.database.paging import count_rows
 from openscientist.providers.foundry import azure_bill
 from openscientist.settings import (
     AirgapSettings,
@@ -27,7 +28,7 @@ from openscientist.settings import (
     get_settings,
 )
 from openscientist.webapp_components.components.banners import render_alert_banner
-from openscientist.webapp_components.components.common import render_empty_state
+from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
 logger = logging.getLogger(__name__)
@@ -384,38 +385,23 @@ async def _render_settings(container: ui.column) -> None:
                 ui.button("Save", icon="save", on_click=save).props("color=primary")
 
         history = ui.column().classes("w-full")
-        await _load_history(access, history)
+        await _load_history(history)
 
 
-async def _load_history(access: AdminAccess, container: ui.column) -> None:
-    with container:
-        ui.label("Change history").classes("text-lg font-bold")
-        try:
-            async with access.session() as session:
-                stmt = (
-                    select(AdminSettingChange, User)
-                    .outerjoin(User, User.id == AdminSettingChange.changed_by)
-                    .order_by(
-                        AdminSettingChange.changed_at.desc(),
-                        AdminSettingChange.id.desc(),
-                    )
-                    .limit(100)
-                )
-                rows = (await session.execute(stmt)).all()
-        except Exception as exc:
-            logger.error("Failed to load the settings history: %s", exc, exc_info=True)
-            render_alert_banner(
-                title="Error",
-                message="Failed to load the change history. Check server logs.",
-                severity="error",
-            )
-            return
-
-        if not rows:
-            render_empty_state("No settings have been changed yet.")
-            return
-
-        table_rows = [
+async def _history_page(offset: int, limit: int) -> TablePage | None:
+    access = await admin_access()
+    if access is None:
+        return None
+    async with access.session() as session:
+        total = await count_rows(session, select(AdminSettingChange))
+        changes = await session.execute(
+            select(AdminSettingChange, User)
+            .outerjoin(User, User.id == AdminSettingChange.changed_by)
+            .order_by(AdminSettingChange.changed_at.desc(), AdminSettingChange.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        rows = [
             {
                 "id": str(change.id),
                 "when": change.changed_at.strftime("%Y-%m-%d %H:%M"),
@@ -424,9 +410,16 @@ async def _load_history(access: AdminAccess, container: ui.column) -> None:
                 "old": change.old_value or "",
                 "new": change.new_value or "",
             }
-            for change, user in rows
+            for change, user in changes.tuples()
         ]
-        ui.table(
+    return TablePage(rows, total)
+
+
+async def _load_history(container: ui.column) -> None:
+    with container:
+        ui.label("Change history").classes("text-lg font-bold")
+        history = PagedTable(
+            _history_page,
             columns=[
                 {"name": "when", "label": "When", "field": "when", "align": "left"},
                 {"name": "who", "label": "Who", "field": "who", "align": "left"},
@@ -434,9 +427,11 @@ async def _load_history(access: AdminAccess, container: ui.column) -> None:
                 {"name": "old", "label": "Old", "field": "old", "align": "left"},
                 {"name": "new", "label": "New", "field": "new", "align": "left"},
             ],
-            rows=table_rows,
             row_key="id",
-        ).classes("w-full")
+            empty_message="No settings have been changed yet.",
+            error_message="Failed to load the change history. Check server logs.",
+        )
+    await history.reload()
 
 
 def _who(user: User | None) -> str:

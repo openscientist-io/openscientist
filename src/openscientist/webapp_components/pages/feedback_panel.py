@@ -16,6 +16,7 @@ from openscientist.webapp_components.components.common import (
     render_dialog_actions,
     render_empty_state,
 )
+from openscientist.webapp_components.components.paged_table import page_count
 from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import admin_access
 
@@ -30,14 +31,35 @@ class FeedbackEntry:
     sender: User | None
 
 
-async def list_feedback(session: AsyncSession) -> list[FeedbackEntry]:
-    """Every message with its sender, unread first and newest first within each group."""
+FEEDBACK_PAGE_SIZE = 20
+
+
+async def list_feedback(session: AsyncSession, *, offset: int, limit: int) -> list[FeedbackEntry]:
+    """One page of messages with their senders, unread first and newest first
+    within each group."""
     result = await session.execute(
         select(UserFeedback, User)
         .outerjoin(User, User.id == UserFeedback.user_id)
-        .order_by(UserFeedback.read_at.is_not(None), UserFeedback.created_at.desc())
+        .order_by(
+            UserFeedback.read_at.is_not(None), UserFeedback.created_at.desc(), UserFeedback.id
+        )
+        .offset(offset)
+        .limit(limit)
     )
     return [FeedbackEntry(feedback, sender) for feedback, sender in result.tuples()]
+
+
+async def count_feedback(session: AsyncSession) -> tuple[int, int]:
+    """The number of unread messages and of all messages."""
+    unread, total = (
+        await session.execute(
+            select(
+                func.count(UserFeedback.id).filter(UserFeedback.read_at.is_(None)),
+                func.count(UserFeedback.id),
+            )
+        )
+    ).one()
+    return int(unread), int(total)
 
 
 async def set_feedback_read(
@@ -123,6 +145,8 @@ async def render_feedback_panel(
         ui.markdown("## Feedback")
         summary = ui.label().classes("text-sm text-gray-600")
         entries_container = ui.column().classes("w-full gap-3")
+        pages = ui.pagination(1, 1, direction_links=True, on_change=lambda: load())
+        pages.set_visibility(False)
 
     async def load() -> None:
         access = await admin_access()
@@ -130,7 +154,12 @@ async def render_feedback_panel(
             return
         try:
             async with access.session() as session:
-                entries = await list_feedback(session)
+                unread, total = await count_feedback(session)
+                last_page = page_count(total, FEEDBACK_PAGE_SIZE)
+                page = min(pages.value or 1, last_page)
+                entries = await list_feedback(
+                    session, offset=(page - 1) * FEEDBACK_PAGE_SIZE, limit=FEEDBACK_PAGE_SIZE
+                )
         except Exception:
             logger.exception("Error loading feedback")
             entries_container.clear()
@@ -141,10 +170,13 @@ async def render_feedback_panel(
                     severity="error",
                 )
             return
-        unread = sum(1 for entry in entries if entry.feedback.read_at is None)
-        summary.set_text(f"{unread} unread of {len(entries)}")
+        summary.set_text(f"{unread} unread of {total}")
         if on_unread is not None:
             on_unread(unread)
+        pages.max = last_page
+        pages.set_visibility(last_page > 1)
+        if pages.value != page:
+            pages.set_value(page)
         entries_container.clear()
         with entries_container:
             if not entries:
