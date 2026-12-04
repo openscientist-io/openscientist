@@ -34,6 +34,7 @@ from openscientist.agent.base import (
     TurnOutcome,
 )
 from openscientist.agent.mcp_specs import StdioMcpServerSpec
+from openscientist.exec_broker_client import tool_call_limit_seconds
 from openscientist.providers.base import ClaudeCompatible
 from openscientist.transcript import CLAUDE, TranscriptEntry
 
@@ -258,6 +259,8 @@ class ClaudeCodeAgent(AbstractAgent[ClaudeCompatible]):
             cwd=str(job_dir),
         )
         cli_env: dict[str, str] = {}
+        # A code run sends nothing until it returns, so the CLI's idle watchdog must outlast it.
+        cli_env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = str(tool_call_limit_seconds() * 1000)
         if self._config.chat:
             cli_env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] = "1"
         # A buffered tool argument arrives only once the model has finished

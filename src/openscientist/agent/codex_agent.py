@@ -122,6 +122,7 @@ class CodexAgent(AbstractAgent[CodexCompatible]):
         provider and wiring the ``openscientist-tools`` MCP server. An
         air-gapped run turns off codex's web search, which asks OpenAI to
         search and which the LLM proxy refuses."""
+        from openscientist.exec_broker_client import tool_call_limit_seconds
         from openscientist.settings import get_settings
 
         home = self._codex_home()
@@ -136,6 +137,7 @@ class CodexAgent(AbstractAgent[CodexCompatible]):
             f"[mcp_servers.{_MCP_SERVER_NAME}]",
             f"command = {_toml_str(sys.executable)}",
             'args = ["-m", "openscientist_tools"]',
+            f"tool_timeout_sec = {tool_call_limit_seconds()}",
             f"[mcp_servers.{_MCP_SERVER_NAME}.env]",
             *(f"{key} = {_toml_str(value)}" for key, value in self._mcp_env().items()),
         ]

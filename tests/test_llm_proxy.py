@@ -1491,6 +1491,7 @@ class TestRunnerInjection:
             database_url="postgresql://agent",
             exec_token="job-1.exec",
             airgapped=False,
+            executor_timeout_seconds=120,
         )
         assert env["ANTHROPIC_BASE_URL"] == "http://openscientist:8081"
         assert env["ANTHROPIC_API_KEY"] == "job-1.tok"

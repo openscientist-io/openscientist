@@ -25,6 +25,7 @@ from openai_codex.generated.v2_all import (
 )
 from openai_codex.models import Notification
 
+from openscientist import exec_broker_client
 from openscientist.agent.base import AbstractAgent, AgentConfig, TurnOutcome
 from openscientist.agent.codex_agent import CodexAgent
 from openscientist.settings import get_settings
@@ -252,6 +253,11 @@ async def test_run_iteration_writes_config_and_agents_md(
     # Codex passes only the config env table to the MCP child, never its own
     # process env, so the parent environment must be forwarded explicitly.
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@db:5432/x")
+    monkeypatch.setattr(
+        exec_broker_client,
+        "get_settings",
+        lambda: SimpleNamespace(container=SimpleNamespace(executor_timeout=900)),
+    )
     agent = _agent(tmp_path, system_prompt="do science", use_hypotheses=True)
     mock_codex_cls, _ = _patch_codex(_turn(usage=None))
 
@@ -263,6 +269,7 @@ async def test_run_iteration_writes_config_and_agents_md(
     assert cfg["model_providers"]["openai"]["base_url"] == "https://api.openai.com/v1"
     mcp = cfg["mcp_servers"]["openscientist-tools"]
     assert mcp["args"] == ["-m", "openscientist_tools"]
+    assert mcp["tool_timeout_sec"] == 1020
     assert mcp["env"]["OPENSCIENTIST_JOB_DIR"] == str(tmp_path)
     assert mcp["env"]["OPENSCIENTIST_USE_HYPOTHESES"] == "1"
     assert mcp["env"]["DATABASE_URL"] == "postgresql+asyncpg://u:p@db:5432/x"
