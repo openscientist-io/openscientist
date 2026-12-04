@@ -34,6 +34,9 @@ class FailedPhase(StrEnum):
     REPORT = "report"
 
 
+AGENT_TIMEOUT_PREFIX = "Job timed out after"
+
+
 def completed_iterations(status: str, iteration: int) -> int:
     """A job running or awaiting feedback is mid-iteration, so one fewer is complete, floored at 0."""
     if status in (JobStatus.RUNNING, JobStatus.AWAITING_FEEDBACK):

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -13,6 +15,7 @@ from pydantic_settings import BaseSettings
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from openscientist.admin.usage_hints import Hint, load_hints
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings
 from openscientist.auth import get_current_user_id, is_current_user_admin
 from openscientist.database.models import AdminSettingChange, AdminSettings, User
@@ -176,6 +179,7 @@ def _render_setting_field(
     current: AdminSettingsValues,
     numbers: dict[str, ui.number],
     no_limit: dict[str, ui.checkbox],
+    hints: Sequence[Hint],
 ) -> None:
     """One form field: value input, and one helper line with the description and the bound."""
     label, unit, rng, kind = _FIELD_BY_COLUMN[column]
@@ -198,6 +202,36 @@ def _render_setting_field(
                 ui.checkbox("No limit", value=value is None).props("dense").classes("mt-1")
             )
         ui.label(f"{_description_for(column)} ({rng})").classes("text-xs text-gray-500")
+        for hint in hints:
+            _render_hint(hint)
+
+
+def _render_hint(hint: Hint) -> None:
+    """A usage hint under its setting, the evidence first and then the advice."""
+    with (
+        ui.row()
+        .classes("w-full no-wrap items-start gap-2 mt-1 p-2 rounded bg-amber-50")
+        .style("border: 1px solid #fcd34d")
+        .props(f'data-usage-hint="{hint.setting}"')
+    ):
+        ui.icon("fa-solid fa-lightbulb", size="14px").classes("text-amber-700 mt-1")
+        with ui.column().classes("gap-1 min-w-0"):
+            ui.label(hint.evidence).classes("text-xs text-gray-800")
+            ui.label(hint.advice).classes("text-xs font-medium text-amber-900")
+
+
+async def _usage_hints(access: AdminAccess, current: AdminSettingsValues) -> dict[str, list[Hint]]:
+    """The hints keyed by setting, none when the usage cannot be read."""
+    try:
+        async with access.session() as session:
+            hints = await load_hints(session, current, datetime.now(UTC))
+    except Exception:
+        logger.exception("Failed to read the usage behind the settings hints")
+        return {}
+    by_setting: dict[str, list[Hint]] = defaultdict(list)
+    for hint in hints:
+        by_setting[hint.setting].append(hint)
+    return by_setting
 
 
 def _rejected_setting(exc: IntegrityError) -> str:
@@ -328,6 +362,7 @@ async def _render_settings(container: ui.column) -> None:
             )
             return
 
+        hints = await _usage_hints(access, current)
         with ui.card().classes("w-full p-4"):
             ui.label("Settings").classes("text-lg font-bold mb-2")
             numbers: dict[str, ui.number] = {}
@@ -351,7 +386,9 @@ async def _render_settings(container: ui.column) -> None:
                     )
                 ):
                     for column in columns:
-                        _render_setting_field(column, current, numbers, no_limit)
+                        _render_setting_field(
+                            column, current, numbers, no_limit, hints.get(column, ())
+                        )
 
             ui.label("Connection").classes("text-subtitle2 font-bold text-gray-700 mt-4")
             with ui.row().classes("w-full items-start gap-4"):
