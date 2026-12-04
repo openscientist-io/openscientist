@@ -789,6 +789,7 @@ class TestJobSecretInjection:
             database_url="postgresql://agent",
             exec_token="job-1.exec",
             airgapped=False,
+            executor_timeout_seconds=120,
         )
         expected = hmac.new(b"master-key", b"job_secret:job-1", hashlib.sha256).hexdigest()
         assert env["OPENSCIENTIST_SECRET_KEY"] == expected
@@ -805,6 +806,7 @@ class TestJobSecretInjection:
             database_url="postgresql://agent",
             exec_token="job-a.exec",
             airgapped=False,
+            executor_timeout_seconds=120,
         )
         env_b = JobContainerRunner._build_container_environment(
             cast(Settings, settings),
@@ -814,11 +816,26 @@ class TestJobSecretInjection:
             database_url="postgresql://agent",
             exec_token="job-b.exec",
             airgapped=False,
+            executor_timeout_seconds=120,
         )
         secret_a = env_a["OPENSCIENTIST_SECRET_KEY"]
         secret_b = env_b["OPENSCIENTIST_SECRET_KEY"]
         assert secret_a != secret_b
         assert "master-key" not in {secret_a, secret_b}
+
+    def test_env_carries_the_admin_executor_timeout(self) -> None:
+        """The agent asks the broker for the executor timeout the admin set."""
+        env = JobContainerRunner._build_container_environment(
+            cast(Settings, self._settings()),
+            job_id="job-1",
+            job_mount="/agent/jobs/job-1",
+            provider_env={},
+            database_url="postgresql://agent",
+            exec_token="job-1.exec",
+            airgapped=False,
+            executor_timeout_seconds=900,
+        )
+        assert env["OPENSCIENTIST_EXECUTOR_TIMEOUT"] == "900"
 
     def test_derivation_is_deterministic_and_matches_reference(self) -> None:
         """The helper is deterministic and matches a hand-computed reference HMAC."""

@@ -39,6 +39,7 @@ from openscientist.exceptions import MissingImageError
 from openscientist.exec_broker_client import (
     EXEC_BROKER_URL_ENV,
     EXEC_TOKEN_ENV,
+    EXECUTOR_TIMEOUT_ENV,
     container_broker_base_url,
 )
 from openscientist.job_container.db_login import (
@@ -120,6 +121,7 @@ class JobContainerRunner:
         database_url: str,
         exec_token: str,
         airgapped: bool,
+        executor_timeout_seconds: int,
         run_mode: str = "discovery",
     ) -> dict[str, str]:
         """Build the environment variables for the agent container."""
@@ -136,6 +138,7 @@ class JobContainerRunner:
             # This run's execution credential the broker verifies, plus the broker URL.
             EXEC_TOKEN_ENV: exec_token,
             EXEC_BROKER_URL_ENV: container_broker_base_url(),
+            EXECUTOR_TIMEOUT_ENV: str(executor_timeout_seconds),
             **provider_env,
         }
         # Only set the run-mode override when it diverges from the default so
@@ -313,6 +316,7 @@ class JobContainerRunner:
             database_url=database_url,
             exec_token=credentials.exec_token,
             airgapped=admin.airgapped,
+            executor_timeout_seconds=admin.executor_timeout_seconds,
             run_mode=run_mode,
         )
         labels: dict[str, str] = {

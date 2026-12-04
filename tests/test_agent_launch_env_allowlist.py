@@ -136,6 +136,7 @@ def _launch_env(
             database_url="postgresql://agent@db/openscientist",
             exec_token=credentials.exec_token,
             airgapped=airgapped,
+            executor_timeout_seconds=120,
             run_mode=run_mode,
         )
     finally:
