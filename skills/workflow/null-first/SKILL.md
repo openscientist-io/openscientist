@@ -61,6 +61,8 @@ makes my claim false by construction?" and make that change.
    filtering, the choice of subset, the choice of features or sets, the model selection, the scoring. If you
    chose something after looking at the real data, the null run must be allowed to make its own choice the
    same way.
+   If the design allows fewer than 20 distinct null copies (for example 3 units per group), use every distinct
+   one and state how many there were and the smallest p-value they could give.
 2. Compare the real result with the null results, using the quantity you would report: the number of
    features passing, the best statistic, the model's accuracy, the strength of the cluster or trend.
 3. The real data show signal only if the real result clearly exceeds the null results. Report the

@@ -240,7 +240,7 @@ def build_report_prompt(
         # "confirmed" would tell the writer every recorded finding passed its controls.
         outline = outline.replace(" findings confirmed", " findings recorded", 1)
         mechanism_section = """- **Mechanistic Model/Interpretation**: only if the verdict below is
-     DIFFERENCE DETECTED, and built only from supported claims"""
+     SIGNAL DETECTED, and built only from supported claims"""
         rules_section = f"\n\n---\n\n{report_rules.strip()}\n"
 
     return f"""All iterations are complete. Write the final report for this research question:
