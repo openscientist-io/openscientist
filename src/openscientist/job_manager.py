@@ -50,6 +50,7 @@ from openscientist.job.repository import (
     set_queue_reason,
 )
 from openscientist.job.types import (
+    AGENT_TIMEOUT_PREFIX,
     FailedPhase,
     JobInfo,
     JobStatus,
@@ -528,7 +529,7 @@ class JobManager:
                 job_id,
                 JobStatus.FAILED,
                 allowed_from=self.STARTED_STATUSES,
-                error_message=f"Job timed out after {timeout_hours:.1f} hours",
+                error_message=f"{AGENT_TIMEOUT_PREFIX} {timeout_hours:.1f} hours",
                 failed_phase=failure_phase,
                 notify=not keeps_report,
                 retry=True,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -32,6 +33,11 @@ _UNENDED = tuple(
         JobStatus.AWAITING_FEEDBACK,
         JobStatus.GENERATING_REPORT,
     )
+)
+_HOLDS_SLOT = (
+    JobStatus.RUNNING.value,
+    JobStatus.AWAITING_FEEDBACK.value,
+    JobStatus.GENERATING_REPORT.value,
 )
 
 LLM_SECONDS_EDGES: tuple[float, ...] = (0, 1, 2, 5, 10, 30, 60, 120, 300)
@@ -68,6 +74,10 @@ class UsageJob:
     @property
     def cancelled_before_start(self) -> bool:
         return self.status == JobStatus.CANCELLED.value and self.first_start is None
+
+    @property
+    def holds_slot(self) -> bool:
+        return self.status in _HOLDS_SLOT
 
 
 @dataclass(frozen=True)
@@ -282,3 +292,28 @@ def slot_occupancy(usage: Usage) -> dict[int, float]:
     for start, end, busy in busy_spans(usage):
         spent[busy] += (end - start).total_seconds()
     return {count: seconds / total for count, seconds in sorted(spent.items())}
+
+
+def percentile(values: Sequence[float], share: float) -> float:
+    """The nearest-rank percentile of non-empty ``values``."""
+    ordered = sorted(values)
+    return ordered[max(math.ceil(share * len(ordered)), 1) - 1]
+
+
+def format_span(seconds: float) -> str:
+    """A duration as 45 s, 61 min, 2h40m or 3d4h."""
+    if seconds < 90:
+        return f"{round(seconds)} s"
+    minutes = round(seconds / 60)
+    if minutes < 90:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 48:
+        return f"{hours}h{minutes:02d}m"
+    days, hours = divmod(hours, 24)
+    return f"{days}d{hours}h"
+
+
+def counted(count: int, noun: str) -> str:
+    """``count`` and ``noun``, plural unless the count is one, as 1 job or 3 jobs."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
