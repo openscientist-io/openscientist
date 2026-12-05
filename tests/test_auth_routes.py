@@ -8,6 +8,7 @@ fetch are stubbed at their network edge.
 
 from __future__ import annotations
 
+import logging
 import re
 from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
@@ -18,6 +19,10 @@ from uuid import UUID
 
 import httpx
 import pytest
+from authlib.integrations.base_client.errors import (  # type: ignore[import-untyped]
+    MismatchingStateError,
+    OAuthError,
+)
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from httpx import ASGITransport, AsyncClient
@@ -615,6 +620,43 @@ async def test_oauth_callback_links_to_user_with_same_email(db_session: AsyncSes
         .one()
     )
     assert oauth_account.user_id == existing.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exchange_error", "error_key", "level"),
+    [
+        (MismatchingStateError(), "sign_in_expired", logging.WARNING),
+        (OAuthError(error="access_denied"), None, logging.INFO),
+        (OAuthError(error="invalid_grant"), "oauth_failed", logging.ERROR),
+    ],
+)
+async def test_oauth_callback_error_logging(
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    exchange_error: OAuthError,
+    error_key: str | None,
+    level: int,
+) -> None:
+    client = _StubOAuthClient(exchange_error=exchange_error)
+    with caplog.at_level(logging.INFO, logger="openscientist.auth.fastapi_routes"):
+        response = await _request(
+            _make_app(),
+            db_session,
+            "GET",
+            "/auth/google/callback",
+            oauth=SimpleNamespace(google=client),
+        )
+
+    records = [
+        record for record in caplog.records if record.name == "openscientist.auth.fastapi_routes"
+    ]
+    assert [record.levelno for record in records] == [level]
+    assert (records[0].exc_info is not None) == (level == logging.ERROR)
+    assert response.status_code == 303
+    location = urlparse(response.headers["location"])
+    assert location.path == "/login"
+    assert parse_qs(location.query).get("error") == ([error_key] if error_key is not None else None)
 
 
 @pytest.mark.asyncio

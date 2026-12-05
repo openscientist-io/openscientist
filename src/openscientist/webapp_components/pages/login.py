@@ -26,6 +26,10 @@ from openscientist.webapp_components.components.common import (
 logger = logging.getLogger(__name__)
 
 _TOKEN_ERROR_MESSAGES: dict[str, tuple[str, str]] = {
+    "sign_in_expired": (
+        "Sign-in Expired",
+        "Your sign-in expired, please try again",
+    ),
     "token_invalid": (
         "Invalid Review Link",
         "This review link is invalid, expired, or has been revoked.",
