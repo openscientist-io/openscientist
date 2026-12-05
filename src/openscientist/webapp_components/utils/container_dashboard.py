@@ -19,6 +19,7 @@ from openscientist.job_container.launcher_client import (
     ContainerEntry,
     LauncherClient,
     LauncherError,
+    LauncherNotFoundError,
 )
 
 if TYPE_CHECKING:
@@ -98,10 +99,13 @@ def _list_launcher_containers(client: LauncherClient) -> list[ContainerEntry]:
     return client.list_containers(["openscientist.type"])
 
 
-def _get_container_stats(client: LauncherClient, container_id: str) -> dict[str, Any]:
+def _get_container_stats(client: LauncherClient, container_id: str) -> dict[str, Any] | None:
     """Fetch one-shot stats for a container (blocks ~200ms)."""
     try:
         return dict(client.stats(container_id))
+    except LauncherNotFoundError:
+        logger.debug("Container %s disappeared before stats collection", container_id)
+        return None
     except LauncherError:
         logger.debug("Failed to fetch stats for container %s", container_id, exc_info=True)
         return {}
@@ -241,8 +245,8 @@ async def _collect_running_container_stats(
     client: LauncherClient,
     containers_list: list[ContainerEntry],
     include_stats: bool,
-) -> dict[str, dict[str, Any]]:
-    stats_map: dict[str, dict[str, Any]] = {}
+) -> dict[str, dict[str, Any] | None]:
+    stats_map: dict[str, dict[str, Any] | None] = {}
     if not include_stats or not containers_list:
         return stats_map
 
@@ -266,9 +270,13 @@ async def _collect_running_container_stats(
 
 def _build_container_infos(
     containers_list: list[ContainerEntry],
-    stats_map: dict[str, dict[str, Any]],
+    stats_map: dict[str, dict[str, Any] | None],
 ) -> list[ContainerInfo]:
-    return [_build_container_info(c, stats_map.get(c["id"])) for c in containers_list]
+    return [
+        _build_container_info(container, stats_map.get(container["id"]))
+        for container in containers_list
+        if container["id"] not in stats_map or stats_map[container["id"]] is not None
+    ]
 
 
 def _build_group(job_id: str, job_info: dict[str, Any]) -> JobContainerGroup:
