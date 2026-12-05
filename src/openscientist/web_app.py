@@ -51,6 +51,7 @@ from openscientist.webapp_components.components.common import (
     _inject_density_styles,
     _inject_thinking_status_styles,
 )
+from openscientist.webapp_components.socket_transport import DisconnectedSessionMiddleware
 
 # Path to assets directory (favicon, icons, etc.)
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -105,6 +106,7 @@ def _replace_nicegui_500() -> None:
 
 
 _replace_nicegui_500()
+app.add_middleware(DisconnectedSessionMiddleware)
 
 logger = logging.getLogger(__name__)
 
