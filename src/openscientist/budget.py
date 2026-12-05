@@ -33,6 +33,7 @@ SELF_HOSTED_PROVIDER_IDS = frozenset({"ollama", "vllm", "llamacpp"})
 BILLING_TTL_SECONDS = 600
 
 _limit = Literal["job_cap", "project_month", "project_24h", "unpriced_model"]
+JOB_COST_LIMIT_REACHED = "Job cost limit of $"
 
 _billed: CostInfo | None = None
 _billed_at: float = 0.0
@@ -275,7 +276,7 @@ async def _check_budget_locked(
         return BudgetVerdict(
             False,
             "job_cap",
-            f"Job cost limit of ${admin.max_job_cost_usd:.2f} reached: "
+            f"{JOB_COST_LIMIT_REACHED}{admin.max_job_cost_usd:.2f} reached: "
             f"the job has spent {_spent(job_ledger, pending_job)}.",
         )
 

@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
+from openscientist import exec_broker_client
 from openscientist.agent.base import AgentConfig
 from openscientist.agent.claude_code_agent import ClaudeCodeAgent
 from openscientist.providers.anthropic import AnthropicProvider
@@ -212,6 +214,18 @@ def test_tool_input_streams_as_written_where_the_platform_supports_it(
     )()
     options = _make_agent(tmp_path, provider=provider)._build_options()
     assert (options.env.get("CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING") == "1") is eager
+
+
+def test_tool_calls_outlast_the_executor_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        exec_broker_client,
+        "get_settings",
+        lambda: SimpleNamespace(container=SimpleNamespace(executor_timeout=900)),
+    )
+    options = _make_agent(tmp_path)._build_options()
+    assert options.env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] == "1020000"
 
 
 def test_apply_provider_env_sets_vars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

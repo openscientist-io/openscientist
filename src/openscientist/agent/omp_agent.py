@@ -27,6 +27,7 @@ from openscientist.agent.base import (
     _resolve_bin,
 )
 from openscientist.exceptions import McpToolsUnavailableError
+from openscientist.exec_broker_client import tool_call_limit_seconds
 from openscientist.job_container.identity import (
     RUN_HOME_DIR_MODE,
     apply_job_ownership,
@@ -128,6 +129,7 @@ class OmpAgent(AbstractAgent[Provider]):
                     "args": ["-m", "openscientist_tools"],
                     "cwd": str(self._job_dir()),
                     "env": self._mcp_env(),
+                    "timeout": tool_call_limit_seconds() * 1000,
                 }
             }
         }

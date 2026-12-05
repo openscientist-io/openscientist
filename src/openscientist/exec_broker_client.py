@@ -22,6 +22,10 @@ _DEFAULT_WEB_HOST = "openscientist"
 EXEC_TOKEN_ENV = "OPENSCIENTIST_EXEC_TOKEN"
 EXEC_BROKER_URL_ENV = "OPENSCIENTIST_EXEC_BROKER_URL"
 EXEC_TOKEN_HEADER = "x-openscientist-exec-token"
+EXECUTOR_TIMEOUT_ENV = "OPENSCIENTIST_EXECUTOR_TIMEOUT"
+
+# Rust execution is compile-bound, so its timeout never undercuts this.
+RUST_MIN_TIMEOUT_SECONDS = 300
 
 # Wait past the executor's own timeout so a slow run still returns its result.
 _HTTP_TIMEOUT_MARGIN = 60.0
@@ -56,6 +60,19 @@ def container_broker_base_url() -> str:
     """Broker base URL as reached from a sibling job container on the compose network."""
     host = os.environ.get(_WEB_HOST_ENV, _DEFAULT_WEB_HOST)
     return f"http://{host}:{get_settings().container.exec_broker_port}"
+
+
+def requested_timeout(language: str) -> int:
+    """The executor timeout to ask for, the admin's when this job launched.
+    The broker caps it at the admin's current one."""
+    timeout = get_settings().container.executor_timeout
+    return max(timeout, RUST_MIN_TIMEOUT_SECONDS) if language == "rust" else timeout
+
+
+def tool_call_limit_seconds() -> int:
+    """The longest one tools-server call can wait on the broker, plus room for
+    the tool's own database work."""
+    return requested_timeout("rust") + 2 * int(_HTTP_TIMEOUT_MARGIN)
 
 
 def execute_code_via_broker(

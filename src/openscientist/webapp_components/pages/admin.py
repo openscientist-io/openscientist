@@ -46,6 +46,7 @@ from openscientist.webapp_components.components.paged_table import PagedTable, T
 from openscientist.webapp_components.pages.billing import render_billing_panel
 from openscientist.webapp_components.pages.feedback_panel import render_feedback_panel
 from openscientist.webapp_components.pages.settings_panel import render_settings_panel
+from openscientist.webapp_components.pages.usage_panel import render_usage_panel
 from openscientist.webapp_components.utils import in_page_client, session_checked_timer
 from openscientist.webapp_components.utils.permissions import admin_access, admin_user_id
 
@@ -153,6 +154,7 @@ async def admin_page() -> None:
             review_tokens_tab = ui.tab("Review Tokens", icon="rate_review")
             containers_tab = ui.tab("Containers", icon="dns")
             billing_tab = ui.tab("Billing", icon="payments")
+            usage_tab = ui.tab("Usage", icon="insights")
             settings_tab = ui.tab("Settings", icon="tune")
 
         with ui.tab_panels(tabs, value=users_tab).classes("w-full"):
@@ -187,6 +189,10 @@ async def admin_page() -> None:
             # Billing Panel (deferred)
             with ui.tab_panel(billing_tab):
                 ui.timer(0.1, render_billing_panel, once=True)
+
+            # Usage Panel (deferred), refreshing itself while the page is open
+            with ui.tab_panel(usage_tab):
+                ui.timer(0.1, partial(render_usage_panel, page_user_id), once=True)
 
             # Settings Panel (deferred)
             with ui.tab_panel(settings_tab):
