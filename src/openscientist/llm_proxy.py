@@ -70,6 +70,20 @@ _MAX_REQUEST_BYTES = 128 * 1024 * 1024
 MAX_JOB_MODEL_CALLS = 4
 
 
+class _UpstreamStreamInterrupted(httpx.ReadError):
+    """Abort the downstream transfer without completing its HTTP body."""
+
+
+class _UpstreamStreamLogFilter(logging.Filter):
+    """Suppress only the traceback for the proxy's intentional transport abort."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (record.exc_info and isinstance(record.exc_info[1], _UpstreamStreamInterrupted))
+
+
+_upstream_stream_log_filter = _UpstreamStreamLogFilter()
+
+
 class _Admissions:
     def __init__(self) -> None:
         self.active: dict[str, int] = {}
@@ -314,7 +328,7 @@ def _meter(
     async def meter(outcome: str) -> None:
         if decoder is None:
             return
-        calls, reason = decoder.finalize(outcome)
+        calls, reason = decoder.finalize("cut" if outcome == "upstream_failed" else outcome)
         timing = clock.timing(calls, reason) if clock is not None else None
         if status_code >= 400:
             if (
@@ -336,7 +350,7 @@ def _meter(
                     provider_id=provider_id,
                     buckets=call.buckets,
                 )
-        if reason:
+        if reason and outcome != "upstream_failed":
             logger.warning("LLM proxy %s for run %s (%s)", reason, job_id, kind)
 
     return meter
@@ -492,6 +506,20 @@ class _MeteredStreamResponse(Response):
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             outcome = "end"
             ended = "complete"
+        except (httpx.RemoteProtocolError, httpx.ReadError) as exception:
+            if (
+                ended != "upstream_ended_early"
+                or self._upstream.headers.get("content-type", "").split(";", 1)[0]
+                != "text/event-stream"
+            ):
+                raise
+            outcome = "upstream_failed"
+            logger.warning(
+                "LLM proxy upstream stream interrupted for run %s (%s)",
+                self._admission.job_id,
+                type(exception).__name__,
+            )
+            raise _UpstreamStreamInterrupted("upstream stream interrupted") from None
         except asyncio.CancelledError:
             ended = "client_disconnected"
             raise
@@ -516,6 +544,7 @@ def create_llm_proxy_app(
     # depend on.
     provider = provider_id or (lambda: get_settings().provider.provider_id)
     admissions = _Admissions()
+    logging.getLogger("uvicorn.error").addFilter(_upstream_stream_log_filter)
 
     async def handler(request: Request) -> Response:
         credential = _presented_credential(request)
