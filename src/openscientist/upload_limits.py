@@ -107,8 +107,9 @@ class _MultipartLimits:
 class UploadLimitsMiddleware:
     """Limit file count, file bytes and request bytes on upload routes."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, include_nicegui: bool = True) -> None:
         self.app = app
+        self.include_nicegui = include_nicegui
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
@@ -116,7 +117,7 @@ class UploadLimitsMiddleware:
             or scope["method"] != "POST"
             or not (
                 scope["path"].rstrip("/") == "/api/v1/jobs"
-                or _NICEGUI_UPLOAD.fullmatch(scope["path"])
+                or (self.include_nicegui and _NICEGUI_UPLOAD.fullmatch(scope["path"]))
             )
         ):
             await self.app(scope, receive, send)

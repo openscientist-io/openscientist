@@ -27,6 +27,7 @@ from nicegui import app, core, ui
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.middleware import Middleware
 
 from openscientist.container_manager import get_container_manager
 from openscientist.database.login_guard import (
@@ -700,7 +701,9 @@ def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
 
     # Middleware and routes must be registered before startup. The scanner
     # middleware stays outermost so probe 404s carry no app headers.
-    host_app.add_middleware(UploadLimitsMiddleware)
+    host_app.add_middleware(UploadLimitsMiddleware, include_nicegui=False)
+    # Keep receive exceptions inside NiceGUI's task-group middleware.
+    app.user_middleware.append(Middleware(UploadLimitsMiddleware))
     register_security_headers_middleware(host_app)
     register_scanner_block_middleware(host_app)
     _register_openapi_docs(host_app)
