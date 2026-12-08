@@ -87,7 +87,7 @@ class PagedTable:
         self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
         self._search = ""
         self._table: ui.table | None = None
-        render_table_search(search_placeholder, on_search=self.search)
+        self._search_box = render_table_search(search_placeholder, on_search=self.search)
         self._container = ui.column().classes("w-full")
 
     async def search(self, text: str) -> None:
@@ -115,15 +115,19 @@ class PagedTable:
             if loaded is not None and not loaded.rows and loaded.total > 0:
                 page = page_count(loaded.total, rows_per_page)
                 loaded = await self._load(self._search, (page - 1) * rows_per_page, rows_per_page)
+            unfiltered = loaded
+            if loaded is not None and loaded.total == 0 and self._search:
+                unfiltered = await self._load("", 0, 1)
         except Exception:
             logger.exception("Error loading a page of the %s table", self._row_key)
             self._replace(self._render_error)
             return
-        if loaded is None:
+        if loaded is None or unfiltered is None:
             return
         self._page, self._rows_per_page = page, rows_per_page
+        self._search_box.set_visibility(unfiltered.total > 0)
         if loaded.total == 0:
-            message = NO_MATCH_MESSAGE if self._search else self._empty_message
+            message = NO_MATCH_MESSAGE if unfiltered.total > 0 else self._empty_message
             self._replace(partial(render_empty_state, message))
             return
         table = self._table or self._create_table()

@@ -178,7 +178,8 @@ def render_empty_state(message: str) -> None:
 def render_table_search(
     placeholder: str, on_search: Callable[[str], Awaitable[None]] | None = None
 ) -> ui.input:
-    """The search box placed directly above a table.
+    """The search box placed directly above a table, hidden until the caller
+    shows it once the table has rows to search.
 
     A table that fetches its rows from the database passes ``on_search``, which
     hears the text once typing pauses. A table holding every row already filters
@@ -187,6 +188,7 @@ def render_table_search(
     """
     search = ui.input(placeholder=placeholder).props("clearable outlined dense debounce=300")
     search.classes("w-full max-w-md")
+    search.set_visibility(False)
     with search.add_slot("prepend"):
         ui.icon("search")
     if on_search is not None:

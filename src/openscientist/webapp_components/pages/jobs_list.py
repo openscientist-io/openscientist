@@ -259,9 +259,11 @@ def _shared_rows(
 
 @dataclass
 class _JobList:
-    """A tab's jobs table, with the empty state and the load error that take its place."""
+    """A tab's jobs table, with its search box, and the empty state and the load
+    error that take its place."""
 
     table: ui.table
+    search: ui.input
     empty: ui.element
     error: ui.label
     noun: str
@@ -285,6 +287,7 @@ class _JobList:
             self.table.rows = rows
             self.table.update()
         self.table.set_visibility(bool(rows))
+        self.search.set_visibility(bool(rows))
         self.empty.set_visibility(not rows)
         self.error.set_visibility(False)
 
@@ -298,6 +301,7 @@ class _JobList:
             self.error.set_text(f"Couldn't load {self.noun}. Retrying.")
         self.error.set_visibility(True)
         self.table.set_visibility(bool(self.table.rows))
+        self.search.set_visibility(bool(self.table.rows))
         self.empty.set_visibility(False)
 
 
@@ -451,7 +455,9 @@ async def jobs_page() -> None:
                 .props(f"lang={DEFAULT_LANGUAGE}")
             )
             my_jobs_table.bind_filter_from(my_jobs_search, "value")
-            my_jobs = _JobList(my_jobs_table, my_jobs_empty, my_jobs_error, "your jobs")
+            my_jobs = _JobList(
+                my_jobs_table, my_jobs_search, my_jobs_empty, my_jobs_error, "your jobs"
+            )
             my_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
             my_jobs_table.add_slot("body-cell-question", render_question_slot())
             my_jobs_table.add_slot("body-cell-status", render_status_cell_slot())
@@ -501,7 +507,11 @@ async def jobs_page() -> None:
             )
             shared_jobs_table.bind_filter_from(shared_jobs_search, "value")
             shared_jobs = _JobList(
-                shared_jobs_table, shared_jobs_empty, shared_jobs_error, "the shared jobs"
+                shared_jobs_table,
+                shared_jobs_search,
+                shared_jobs_empty,
+                shared_jobs_error,
+                "the shared jobs",
             )
             shared_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
             shared_jobs_table.add_slot("body-cell-question", render_question_slot())

@@ -7,7 +7,7 @@ import inspect
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -65,6 +65,10 @@ def _marked(client: Client, marker: str) -> ui.element:
         return next(iter(ElementFilter(marker=marker)))
 
 
+def _search_box(client: Client) -> ui.input:
+    return next(e for e in client.elements.values() if isinstance(e, ui.input))
+
+
 @pytest.mark.asyncio
 async def test_the_first_html_already_holds_the_skills_and_categories(
     database: Forwarder, skills_reader: dict[str, str], served_page: ServedPage
@@ -73,6 +77,22 @@ async def test_the_first_html_already_holds_the_skills_and_categories(
     assert skills_reader["skill_id"] in sent["skill_ids"]
     assert skills_reader["category"] in sent["categories"]
     assert not _marked(client, "skills-load-error").visible
+    assert _search_box(client).visible
+
+
+@pytest.mark.asyncio
+async def test_no_enabled_skills_means_no_search_box(
+    database: Forwarder,
+    skills_reader: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(Skill).where(Skill.id == UUID(skills_reader["skill_id"])))
+        await db.commit()
+    client, sent = await served_page(skills_reader["token"], skills_page, _sent)
+    assert sent["skill_ids"] == set()
+    assert not _search_box(client).visible
 
 
 @pytest.mark.asyncio
