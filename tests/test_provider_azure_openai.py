@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import tomllib
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
 from openscientist.providers.azure_openai import AzureOpenAIProvider
 from openscientist.providers.base import CodexCompatible
+from openscientist.settings import get_settings
 
 
 def _settings(
@@ -37,26 +37,26 @@ def _key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_is_codex_compatible() -> None:
-    with patch("openscientist.providers.azure_openai.get_settings", return_value=_settings()):
-        assert isinstance(AzureOpenAIProvider(), CodexCompatible)
+    assert isinstance(AzureOpenAIProvider((_settings()).provider), CodexCompatible)
 
 
 def test_identity() -> None:
-    with patch("openscientist.providers.azure_openai.get_settings", return_value=_settings()):
-        p = AzureOpenAIProvider()
-        assert p.id == "azure-openai"
-        assert p.display_name == "Azure OpenAI Service"
-        assert p.codex_model_provider_id() == "azure-openai"
+    p = AzureOpenAIProvider((_settings()).provider)
+    assert p.id == "azure-openai"
+    assert p.display_name == "Azure OpenAI Service"
+    assert p.codex_model_provider_id() == "azure-openai"
 
 
 def test_config_overrides_use_v1_responses_surface() -> None:
     # Azure serves Responses at .../openai/v1/responses (codex appends
     # "/responses"), not under /deployments/<name>/.
-    with patch(
-        "openscientist.providers.azure_openai.get_settings",
-        return_value=_settings(resource="myres", api_version=None),
-    ):
-        cfg = tomllib.loads("\n".join(AzureOpenAIProvider().codex_config_overrides()))
+    cfg = tomllib.loads(
+        "\n".join(
+            AzureOpenAIProvider(
+                (_settings(resource="myres", api_version=None)).provider
+            ).codex_config_overrides()
+        )
+    )
     mp = cfg["model_providers"]["azure-openai"]
     assert mp["base_url"] == "https://myres.openai.azure.com/openai/v1"
     assert mp["env_key"] == "AZURE_OPENAI_API_KEY"
@@ -68,11 +68,13 @@ def test_config_overrides_use_v1_responses_surface() -> None:
 
 
 def test_api_version_pinned_only_when_configured() -> None:
-    with patch(
-        "openscientist.providers.azure_openai.get_settings",
-        return_value=_settings(api_version="preview"),
-    ):
-        cfg = tomllib.loads("\n".join(AzureOpenAIProvider().codex_config_overrides()))
+    cfg = tomllib.loads(
+        "\n".join(
+            AzureOpenAIProvider(
+                (_settings(api_version="preview")).provider
+            ).codex_config_overrides()
+        )
+    )
     assert cfg["model_providers"]["azure-openai"]["query_params"]["api-version"] == "preview"
 
 
@@ -80,25 +82,16 @@ def test_api_version_pinned_only_when_configured() -> None:
 def test_a_dated_api_version_is_refused(api_version: str) -> None:
     """Azure's v1 surface answers every request carrying a dated api-version
     with 400 "API version not supported"."""
-    with patch(
-        "openscientist.providers.azure_openai.get_settings",
-        return_value=_settings(api_version=api_version),
-    ):
-        with pytest.raises(ValueError, match=f"AZURE_OPENAI_API_VERSION={api_version}"):
-            AzureOpenAIProvider()
+    with pytest.raises(ValueError, match=f"AZURE_OPENAI_API_VERSION={api_version}"):
+        AzureOpenAIProvider((_settings(api_version=api_version)).provider)
 
 
 def test_model_name_is_the_configured_model() -> None:
-    with patch(
-        "openscientist.providers.azure_openai.get_settings",
-        return_value=_settings(model="gpt-5"),
-    ):
-        assert AzureOpenAIProvider().codex_model_name() == "gpt-5"
+    assert AzureOpenAIProvider((_settings(model="gpt-5")).provider).codex_model_name() == "gpt-5"
 
 
 def test_codex_sdk_env_carries_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    with patch("openscientist.providers.azure_openai.get_settings", return_value=_settings()):
-        p = AzureOpenAIProvider()
+    p = AzureOpenAIProvider((_settings()).provider)
     assert p.codex_sdk_env() == {"AZURE_OPENAI_API_KEY": "az-key"}
     monkeypatch.delenv("AZURE_OPENAI_API_KEY")
     assert p.codex_sdk_env() == {}
@@ -106,39 +99,29 @@ def test_codex_sdk_env_carries_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_missing_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AZURE_OPENAI_API_KEY", raising=False)
-    with patch("openscientist.providers.azure_openai.get_settings", return_value=_settings()):
-        with pytest.raises(ValueError, match="AZURE_OPENAI_API_KEY"):
-            AzureOpenAIProvider()
+    with pytest.raises(ValueError, match="AZURE_OPENAI_API_KEY"):
+        AzureOpenAIProvider((_settings()).provider)
 
 
 def test_missing_resource_raises() -> None:
-    with patch(
-        "openscientist.providers.azure_openai.get_settings",
-        return_value=_settings(resource=None),
-    ):
-        with pytest.raises(ValueError, match="AZURE_OPENAI_RESOURCE"):
-            AzureOpenAIProvider()
+    with pytest.raises(ValueError, match="AZURE_OPENAI_RESOURCE"):
+        AzureOpenAIProvider((_settings(resource=None)).provider)
 
 
 def test_missing_model_raises() -> None:
-    with patch(
-        "openscientist.providers.azure_openai.get_settings",
-        return_value=_settings(model=None),
-    ):
-        with pytest.raises(ValueError, match="OPENSCIENTIST_MODEL"):
-            AzureOpenAIProvider()
+    with pytest.raises(ValueError, match="OPENSCIENTIST_MODEL"):
+        AzureOpenAIProvider((_settings(model=None)).provider)
 
 
 def test_get_cost_info_unavailable() -> None:
-    with patch("openscientist.providers.azure_openai.get_settings", return_value=_settings()):
-        info = AzureOpenAIProvider().get_cost_info()
+    info = AzureOpenAIProvider((_settings()).provider).get_cost_info()
     assert info.month_spend_usd is None
     assert info.recent_spend_usd is None
 
 
 def test_get_provider_selects_azure(monkeypatch: pytest.MonkeyPatch) -> None:
     """`provider_id="azure-openai"` resolves to AzureOpenAIProvider via the factory."""
-    from openscientist.providers import get_provider
+    from openscientist.providers import provider_for
     from openscientist.settings import clear_settings_cache
 
     monkeypatch.setenv("OPENSCIENTIST_PROVIDER", "azure-openai")
@@ -146,7 +129,7 @@ def test_get_provider_selects_azure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENSCIENTIST_MODEL", "mydep")
     clear_settings_cache()
     try:
-        assert isinstance(get_provider(), AzureOpenAIProvider)
+        assert isinstance(provider_for(get_settings().provider), AzureOpenAIProvider)
     finally:
         clear_settings_cache()
 

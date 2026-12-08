@@ -21,7 +21,7 @@ import pytest
 
 from openscientist.job_container.runner import JobContainerRunner
 from openscientist.job_container.secrets import RunCredentials
-from openscientist.providers import get_provider, provider_class, provider_ids
+from openscientist.providers import provider_class, provider_for, provider_ids
 from openscientist.settings import (
     _VALID_HARNESSES,
     ProviderSettings,
@@ -117,7 +117,7 @@ def _launch_env(
     _keep_first_alternative(monkeypatch, provider_id)
     clear_settings_cache()
     try:
-        refusal = get_provider().prelaunch_routing_error()
+        refusal = provider_for(get_settings().provider).prelaunch_routing_error()
         if refusal is not None:
             return refusal
         settings = get_settings()

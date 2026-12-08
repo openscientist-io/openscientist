@@ -23,7 +23,7 @@ from openscientist.providers.base import (
     env_from_pairs,
     month_start,
 )
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 if TYPE_CHECKING:
     from google.auth.credentials import Credentials as GoogleCredentials
@@ -113,9 +113,6 @@ class VertexProvider(ClaudeCompatible):
             model, r"^claude-.+@\d{8}$", "a Vertex Anthropic model id ('claude-<name>@<YYYYMMDD>')"
         )
 
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
-
     @classmethod
     def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
         errors = []
@@ -144,7 +141,7 @@ class VertexProvider(ClaudeCompatible):
         """The proxy's Vertex upstream: the web's service account signs, and the
         default-region host; a request naming another location goes to that
         region's host."""
-        p = get_settings().provider
+        p = self.settings
         if not p.cloud_ml_region or not p.google_application_credentials:
             return None
         return LlmUpstream(
@@ -233,7 +230,7 @@ class VertexProvider(ClaudeCompatible):
 
     def claude_sdk_env(self) -> dict[str, str]:
         """Vertex routing env for the claude-agent-sdk CLI (its container env)."""
-        return type(self).container_env(get_settings().provider)
+        return type(self).container_env(self.settings)
 
     def harness_env(self, *, proxy: str | None) -> dict[str, str]:
         """Route omp's Vertex requests through the proxy with the run's placeholder."""
@@ -243,7 +240,7 @@ class VertexProvider(ClaudeCompatible):
                 "so omp would reach Vertex directly. The proxy must be running for "
                 "this harness."
             )
-        p = get_settings().provider
+        p = self.settings
         # omp requires its project and location names to select the Vertex path.
         return {
             "GOOGLE_CLOUD_ACCESS_TOKEN": os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
@@ -262,7 +259,7 @@ class VertexProvider(ClaudeCompatible):
         exchanges for the signed request."""
         model = self.effective_model_name()
         proxy = os.environ.get(LLM_PROXY_URL_ENV)
-        p = get_settings().provider
+        p = self.settings
         if not (proxy and model and p.anthropic_vertex_project_id and p.cloud_ml_region):
             return None
         base = (
@@ -308,15 +305,14 @@ class VertexProvider(ClaudeCompatible):
 
     def _validate_optional_config(self) -> list[str]:
         warnings = []
-        settings = get_settings()
 
-        if not settings.provider.model:
+        if not self.settings.model:
             warnings.append("OPENSCIENTIST_MODEL not set (will use claude-sonnet-5-5)")
 
-        if not settings.provider.vertex_region_claude_4_5_sonnet:
+        if not self.settings.vertex_region_claude_4_5_sonnet:
             warnings.append("VERTEX_REGION_CLAUDE_4_5_SONNET not set (may cause region issues)")
 
-        if not settings.provider.vertex_region_claude_4_5_haiku:
+        if not self.settings.vertex_region_claude_4_5_haiku:
             warnings.append("VERTEX_REGION_CLAUDE_4_5_HAIKU not set (may cause region issues)")
 
         return warnings
@@ -345,8 +341,7 @@ class VertexProvider(ClaudeCompatible):
             )
             raise
 
-        settings = get_settings()
-        creds_env = settings.provider.google_application_credentials
+        creds_env = self.settings.google_application_credentials
         if not creds_env:
             # The web signs Vertex calls from its credential; a process without
             # one (the container) cannot query GCP billing.
@@ -358,8 +353,8 @@ class VertexProvider(ClaudeCompatible):
         creds_path = os.path.expanduser(creds_env)
         credentials = service_account.Credentials.from_service_account_file(creds_path)  # type: ignore[no-untyped-call]
 
-        project_id = settings.provider.anthropic_vertex_project_id
-        billing_account = settings.provider.gcp_billing_account_id
+        project_id = self.settings.anthropic_vertex_project_id
+        billing_account = self.settings.gcp_billing_account_id
         if not billing_account:
             raise ProviderError("GCP_BILLING_ACCOUNT_ID not set")
 

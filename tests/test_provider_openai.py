@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -21,6 +21,7 @@ from openscientist.providers.openai import (
     ChatgptSigning,
     OpenAIDirectProvider,
 )
+from openscientist.settings import get_settings
 
 
 @pytest.fixture(autouse=True)
@@ -35,11 +36,11 @@ def _auth_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mon
 
 
 def test_is_codex_compatible() -> None:
-    assert isinstance(OpenAIDirectProvider(), CodexCompatible)
+    assert isinstance(OpenAIDirectProvider(get_settings().provider), CodexCompatible)
 
 
 def test_identity_and_codex_hooks() -> None:
-    p = OpenAIDirectProvider()
+    p = OpenAIDirectProvider(get_settings().provider)
     assert p.id == "openai"
     assert p.display_name == "OpenAI API"
     assert p.codex_model_provider_id() == "openai"
@@ -48,19 +49,21 @@ def test_identity_and_codex_hooks() -> None:
 
 def test_model_name_is_none_without_explicit_model() -> None:
     # No forced default: codex picks the account/config default.
-    assert OpenAIDirectProvider().codex_model_name() is None
+    assert OpenAIDirectProvider(get_settings().provider).codex_model_name() is None
 
 
 def test_codex_sdk_env_reflects_the_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODEX_API_KEY", raising=False)
-    assert OpenAIDirectProvider().codex_sdk_env() == {}
+    assert OpenAIDirectProvider(get_settings().provider).codex_sdk_env() == {}
     monkeypatch.setenv("CODEX_API_KEY", "placeholder-123")
-    assert OpenAIDirectProvider().codex_sdk_env() == {"CODEX_API_KEY": "placeholder-123"}
+    assert OpenAIDirectProvider(get_settings().provider).codex_sdk_env() == {
+        "CODEX_API_KEY": "placeholder-123"
+    }
 
 
 def test_valid_with_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    assert OpenAIDirectProvider().validate_required_config() == []
+    assert OpenAIDirectProvider(get_settings().provider).validate_required_config() == []
 
 
 def test_valid_with_codex_auth_json(tmp_path: Path) -> None:
@@ -68,41 +71,44 @@ def test_valid_with_codex_auth_json(tmp_path: Path) -> None:
     auth.parent.mkdir(parents=True)
     auth.write_text("{}")
     with patch("openscientist.providers.openai.Path.home", return_value=tmp_path):
-        assert OpenAIDirectProvider().validate_required_config() == []
+        assert OpenAIDirectProvider(get_settings().provider).validate_required_config() == []
 
 
 def test_valid_with_codex_auth_host_path(tmp_path: Path) -> None:
     # In the agent container there is no ~/.codex and no key, but the runner
     # provisions auth into the per-job CODEX_HOME and signals it via this path.
     with patch("openscientist.providers.openai.Path.home", return_value=tmp_path):
-        with patch("openscientist.providers.openai.get_settings") as mock_settings:
-            mock_settings.return_value.provider.codex_auth_host_path = "/host/auth.json"
-            mock_settings.return_value.provider.openai_api_key = None
-            assert OpenAIDirectProvider().validate_required_config() == []
+        mock_settings = MagicMock()
+        mock_settings.return_value.provider.codex_auth_host_path = "/host/auth.json"
+        mock_settings.return_value.provider.openai_api_key = None
+        assert (
+            OpenAIDirectProvider(mock_settings.return_value.provider).validate_required_config()
+            == []
+        )
 
 
 def test_invalid_without_any_auth(tmp_path: Path) -> None:
     # No API key, no ~/.codex/auth.json -> Provider.__init__ validates and raises.
     with patch("openscientist.providers.openai.Path.home", return_value=tmp_path):
         with pytest.raises(ValueError, match="auth"):
-            OpenAIDirectProvider()
+            OpenAIDirectProvider(get_settings().provider)
 
 
 def test_get_cost_info_unavailable() -> None:
-    info = OpenAIDirectProvider().get_cost_info()
+    info = OpenAIDirectProvider(get_settings().provider).get_cost_info()
     assert info.month_spend_usd is None
     assert info.recent_spend_usd is None
 
 
 def test_get_provider_selects_openai(monkeypatch: pytest.MonkeyPatch) -> None:
     """`provider_id="openai"` resolves to OpenAIDirectProvider via the factory."""
-    from openscientist.providers import get_provider
+    from openscientist.providers import provider_for
     from openscientist.settings import clear_settings_cache
 
     monkeypatch.setenv("OPENSCIENTIST_PROVIDER", "openai")
     clear_settings_cache()
     try:
-        assert isinstance(get_provider(), OpenAIDirectProvider)
+        assert isinstance(provider_for(get_settings().provider), OpenAIDirectProvider)
     finally:
         clear_settings_cache()
 

@@ -12,6 +12,7 @@ from openscientist.auth import is_current_user_admin
 from openscientist.budget import format_spend
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.run_environment import run_environment_text
+from openscientist.settings import get_settings
 from openscientist.webapp_components.components.common import (
     STATUS_COLORS,
     render_stat_badges,
@@ -109,7 +110,7 @@ def _stats_badges(
         badges.append(("Hypotheses", hyp_count, "orange"))
     provider_id = getattr(latest_job, "llm_provider", None)
     if provider_id:
-        agent_cls = agent_class_for_provider_id(provider_id)
+        agent_cls = agent_class_for_provider_id(provider_id, get_settings().provider.harness)
         badges.append(("Agent", agent_cls.display_name, "indigo"))
         badges.append(("Provider", _provider_display_name(provider_id), "teal"))
     # Show the model as its own badge when known. This is independent of the

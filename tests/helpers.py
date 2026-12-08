@@ -18,12 +18,21 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.providers.base import ClaudeCompatible, CodexCompatible, CostInfo
+from openscientist.settings import ProviderSettings
+
+
+def inert_provider_settings() -> ProviderSettings:
+    """Default provider settings built without reading the environment."""
+    return ProviderSettings.model_construct()
 
 
 class StubClaudeProvider(ClaudeCompatible):
     """Minimal concrete `ClaudeCompatible` for tests that need a provider
     instance but do not exercise real provider behavior. Implements every
     abstract member with inert defaults; subclass and override as needed."""
+
+    def __init__(self, settings: ProviderSettings | None = None) -> None:
+        super().__init__(settings or inert_provider_settings())
 
     @property
     def id(self) -> str:
@@ -59,6 +68,9 @@ class StubCodexProvider(CodexCompatible):
     """Minimal concrete `CodexCompatible` for tests that need a Codex-family
     provider instance. Implements every abstract member with inert defaults;
     subclass and override as needed."""
+
+    def __init__(self, settings: ProviderSettings | None = None) -> None:
+        super().__init__(settings or inert_provider_settings())
 
     @property
     def id(self) -> str:

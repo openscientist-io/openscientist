@@ -4,7 +4,7 @@ import importlib
 from typing import cast
 
 from openscientist.providers.base import CostInfo, Provider
-from openscientist.settings import get_settings
+from openscientist.settings import ProviderSettings, get_settings
 
 # The single provider registry. Dotted paths keep provider SDK dependencies
 # optional, and the agent factory derives from it so no second registry
@@ -44,15 +44,9 @@ def provider_class(provider_name: str) -> type[Provider]:
     return cast("type[Provider]", getattr(module, class_name))
 
 
-def get_provider() -> Provider:
-    """Get the configured provider from ``OPENSCIENTIST_PROVIDER``.
-
-    Anthropic/CBORG/Vertex/Bedrock/Foundry are ClaudeCompatible,
-    OpenAI/Azure-OpenAI are CodexCompatible, and Ollama, vLLM and llama.cpp are
-    self-hosted OpenAiWireCompatible (omp only, not Codex backends). An unset
-    provider raises at startup.
-    """
-    return provider_class(get_settings().provider.provider_id)()
+def provider_for(settings: ProviderSettings) -> Provider:
+    """The provider ``settings`` configures, validated by its constructor."""
+    return provider_class(settings.provider_id)(settings)
 
 
 def check_provider_config() -> tuple[bool, str, list[str]]:
@@ -84,7 +78,7 @@ def check_provider_config() -> tuple[bool, str, list[str]]:
         )
 
     try:
-        get_provider()
+        provider_for(settings.provider)
         return (True, provider_name, [])
     except ValueError as e:
         error_str = str(e)
@@ -95,7 +89,7 @@ def check_provider_config() -> tuple[bool, str, list[str]]:
 __all__ = [
     "CostInfo",
     "check_provider_config",
-    "get_provider",
     "provider_class",
+    "provider_for",
     "provider_ids",
 ]

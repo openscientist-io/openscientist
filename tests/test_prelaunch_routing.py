@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from openscientist.providers import provider_class
-from openscientist.settings import clear_settings_cache
+from openscientist.settings import clear_settings_cache, get_settings
 from tests.omp_vault import make_jwt, make_vault
 
 
@@ -51,7 +51,7 @@ class TestPrelaunchRoutingError:
         monkeypatch.setenv("OPENSCIENTIST_HARNESS", "omp")
         monkeypatch.setenv("OMP_AUTH_HOST_PATH", str(vault.parent))
         clear_settings_cache()
-        provider = provider_class("openai")()
+        provider = provider_class("openai")(get_settings().provider)
         error = provider.prelaunch_routing_error()
         assert error is not None
         assert "codex" in error.lower()
@@ -73,7 +73,7 @@ class TestPrelaunchRoutingError:
         monkeypatch.setenv("OPENSCIENTIST_HARNESS", "codex")
         monkeypatch.setenv("OMP_AUTH_HOST_PATH", str(vault.parent))
         clear_settings_cache()
-        provider = provider_class("openai")()
+        provider = provider_class("openai")(get_settings().provider)
         assert provider.prelaunch_routing_error() is None
 
     def test_openai_api_key_under_omp_is_not_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,7 +81,7 @@ class TestPrelaunchRoutingError:
         monkeypatch.setenv("OPENSCIENTIST_HARNESS", "omp")
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
         clear_settings_cache()
-        provider = provider_class("openai")()
+        provider = provider_class("openai")(get_settings().provider)
         assert provider.prelaunch_routing_error() is None
 
     def test_anthropic_vault_login_under_omp_is_not_refused(
@@ -102,7 +102,7 @@ class TestPrelaunchRoutingError:
         monkeypatch.setenv("OPENSCIENTIST_HARNESS", "omp")
         monkeypatch.setenv("OMP_AUTH_HOST_PATH", str(vault.parent))
         clear_settings_cache()
-        provider = provider_class("anthropic")()
+        provider = provider_class("anthropic")(get_settings().provider)
         assert provider.prelaunch_routing_error() is None
 
     def test_anthropic_vault_without_anthropic_row_is_refused(
@@ -125,6 +125,6 @@ class TestPrelaunchRoutingError:
         monkeypatch.setenv("OPENSCIENTIST_HARNESS", "omp")
         monkeypatch.setenv("OMP_AUTH_HOST_PATH", str(vault.parent))
         clear_settings_cache()
-        provider = provider_class("anthropic")()
+        provider = provider_class("anthropic")(get_settings().provider)
         error = provider.prelaunch_routing_error()
         assert error is not None
