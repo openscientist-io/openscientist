@@ -12,10 +12,9 @@ from contextlib import suppress
 
 import uvicorn
 
-import docker
 from openscientist_launcher.api import create_app
+from openscientist_launcher.backend import make_backend
 from openscientist_launcher.config import ConfigError, LauncherConfig
-from openscientist_launcher.host_paths import check_jobs_root
 from openscientist_launcher.socket_auth import create_listening_socket
 
 logger = logging.getLogger(__name__)
@@ -40,7 +39,11 @@ def main() -> None:
         print(f"launcher configuration error: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    problem = check_jobs_root(cfg, docker.from_env())
+    backend = make_backend(cfg)
+    try:
+        problem = backend.configuration_problem()
+    finally:
+        backend.close()
     if problem is not None:
         print(f"launcher configuration error: {problem}", file=sys.stderr)
         sys.exit(2)

@@ -19,6 +19,7 @@ def _config(tmp_path: Path, web_gid: int) -> LauncherConfig:
             "EXECUTOR_IMAGE": "executor:latest",
             "AGENT_IMAGE_DIGESTS": "sha256:" + "a" * 64,
             "EXECUTOR_IMAGE_DIGESTS": "sha256:" + "b" * 64,
+            "LAUNCHER_BACKEND": "docker",
             "LAUNCHER_INSTANCE_ID": "test",
             "LAUNCHER_WEB_UID": str(os.getuid()),
             "LAUNCHER_WEB_GID": str(web_gid),

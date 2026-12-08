@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_BACKENDS = frozenset({"docker"})
 
 
 class ConfigError(Exception):
@@ -54,6 +55,7 @@ def _digests(env: Mapping[str, str], key: str) -> frozenset[str]:
 class LauncherConfig:
     """Every bound the launcher enforces comes from here, never from a request."""
 
+    backend: str
     jobs_root: Path
     agent_image: str
     executor_image: str
@@ -102,7 +104,11 @@ class LauncherConfig:
         executor_max_pids = _int(env, "EXECUTOR_MAX_PIDS", default="4096")
         if agent_max_pids <= 0 or executor_max_pids <= 0:
             raise ConfigError("the PID bounds must be positive")
+        backend = _require(env, "LAUNCHER_BACKEND")
+        if backend not in _BACKENDS:
+            raise ConfigError(f"LAUNCHER_BACKEND must be one of {', '.join(sorted(_BACKENDS))}")
         return cls(
+            backend=backend,
             jobs_root=Path(_require(env, "JOBS_ROOT")),
             agent_image=_require(env, "AGENT_IMAGE"),
             executor_image=_require(env, "EXECUTOR_IMAGE"),

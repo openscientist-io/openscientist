@@ -245,12 +245,12 @@ class TestContainerManagerUnit:
 
     def test_check_image_available_true(self, manager: tuple[Any, MagicMock]) -> None:
         mgr, client = manager
-        client.health.return_value = {"docker": True, "images": {"agent": True, "executor": True}}
+        client.health.return_value = {"runtime": True, "images": {"agent": True, "executor": True}}
         assert mgr.check_image_available() is True
 
     def test_check_image_available_false(self, manager: tuple[Any, MagicMock]) -> None:
         mgr, client = manager
-        client.health.return_value = {"docker": True, "images": {"agent": True, "executor": False}}
+        client.health.return_value = {"runtime": True, "images": {"agent": True, "executor": False}}
         assert mgr.check_image_available() is False
 
     def test_check_image_available_launcher_down(self, manager: tuple[Any, MagicMock]) -> None:
@@ -260,7 +260,10 @@ class TestContainerManagerUnit:
 
     def test_is_available_true(self, manager: tuple[Any, MagicMock]) -> None:
         mgr, client = manager
-        client.health.return_value = {"docker": True, "images": {"agent": False, "executor": False}}
+        client.health.return_value = {
+            "runtime": True,
+            "images": {"agent": False, "executor": False},
+        }
         assert mgr.is_available() is True
 
     def test_is_available_false(self, manager: tuple[Any, MagicMock]) -> None:

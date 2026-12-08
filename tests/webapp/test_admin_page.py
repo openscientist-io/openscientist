@@ -25,7 +25,7 @@ from openscientist.database.models import (
     User,
 )
 from openscientist.database.models.session import hash_session_token
-from openscientist.job_container.launcher_client import ContainerEntry
+from openscientist.job_container.launcher_client import ContainerEntry, StatsResponse
 from openscientist.webapp_components.pages.admin import admin_page, render_containers_panel
 from openscientist.webapp_components.utils import container_dashboard
 from openscientist.webapp_components.utils.container_dashboard import (
@@ -172,10 +172,8 @@ class _FakeNow(datetime):
         return cls.fromtimestamp(cls.value.timestamp(), tz)
 
 
-# Two CPUs, so cpu_percent is cpu_delta / system_delta * 200.
-_CPU_SYSTEM_DELTA = 10_000_000_000
-_CPU_NANOS_12_PERCENT = 617_000_000
-_CPU_NANOS_55_PERCENT = 2_785_000_000
+_CPU_PERCENT_12 = 12.34
+_CPU_PERCENT_55 = 55.7
 _MEMORY_BYTES_512_MB = 537_290_342
 _MEMORY_LIMIT_BYTES = 8_589_934_592
 
@@ -185,7 +183,7 @@ class _FakeLauncher:
 
     def __init__(self, entry: ContainerEntry) -> None:
         self.entry = entry
-        self.cpu_nanos = _CPU_NANOS_12_PERCENT
+        self.cpu_percent = _CPU_PERCENT_12
         self.stats_calls = 0
 
     def health(self) -> dict[str, object]:
@@ -194,22 +192,13 @@ class _FakeLauncher:
     def list_containers(self, labels: list[str]) -> list[ContainerEntry]:
         return [self.entry]
 
-    def stats(self, ref: str) -> dict[str, object]:
+    def stats(self, ref: str) -> StatsResponse:
         self.stats_calls += 1
+        # Each call drifts below display granularity, so only real changes redraw.
         return {
-            "cpu_stats": {
-                "cpu_usage": {
-                    "total_usage": self.cpu_nanos + self.stats_calls,
-                    "percpu_usage": [0, 0],
-                },
-                "system_cpu_usage": _CPU_SYSTEM_DELTA,
-            },
-            "precpu_stats": {"cpu_usage": {"total_usage": 0}, "system_cpu_usage": 0},
-            "memory_stats": {
-                "usage": _MEMORY_BYTES_512_MB + self.stats_calls,
-                "stats": {"cache": 0},
-                "limit": _MEMORY_LIMIT_BYTES,
-            },
+            "cpu_percent": self.cpu_percent + self.stats_calls * 1e-6,
+            "memory_bytes": _MEMORY_BYTES_512_MB + self.stats_calls,
+            "memory_limit_bytes": _MEMORY_LIMIT_BYTES,
         }
 
 
@@ -289,7 +278,7 @@ async def test_a_running_container_tick_updates_only_when_displayed_values_chang
         sent = await tick()
         assert len(sent) == 1, f"a displayed uptime change sent {len(sent)} updates"
 
-        fake.cpu_nanos = _CPU_NANOS_55_PERCENT
+        fake.cpu_percent = _CPU_PERCENT_55
         sent = await tick()
         assert len(sent) == 1, f"a displayed CPU change sent {len(sent)} updates"
 
