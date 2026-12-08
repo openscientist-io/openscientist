@@ -1,0 +1,65 @@
+name: Zenodo backup
+
+# Publishes a git bundle of main (full history) as a new version of one Zenodo
+# record, skipping the run when that commit is already the latest version.
+# Setup: publish the first version of the record by hand, then set the repo
+# variable ZENODO_RECORD_ID to its id and the secret ZENODO_TOKEN to a token
+# with the deposit:write and deposit:actions scopes. Set the variable
+# ZENODO_URL to https://sandbox.zenodo.org to try it against the sandbox.
+# Restore with: git clone openscientist-main-<sha>.bundle
+
+on:
+  schedule:
+    - cron: "0 6 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Zenodo allows only one unpublished new version of a record at a time.
+concurrency:
+  group: zenodo-backup
+
+jobs:
+  backup:
+    if: github.repository == 'openscientist-io/openscientist'
+    runs-on: ubuntu-latest
+    env:
+      ZENODO_URL: ${{ vars.ZENODO_URL || 'https://zenodo.org' }}
+      ZENODO_RECORD_ID: ${{ vars.ZENODO_RECORD_ID }}
+      ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bundle main
+        run: |
+          bundle="openscientist-main-$(git rev-parse --short=12 main).bundle"
+          git bundle create "$bundle" main
+          git bundle verify "$bundle"
+          echo "BUNDLE=$bundle" >> "$GITHUB_ENV"
+
+      - name: Publish a new Zenodo version
+        run: |
+          set -euo pipefail
+          zenodo() {
+            curl -fsS -A "openscientist-zenodo-backup (+https://github.com/openscientist-io/openscientist)" \
+              -H "Authorization: Bearer $ZENODO_TOKEN" "$@"
+          }
+          latest=$(zenodo -L "$ZENODO_URL/api/records/$ZENODO_RECORD_ID/versions/latest")
+          if grep -qF "$BUNDLE" <<<"$latest"; then
+            echo "$BUNDLE is already the latest version"
+            exit 0
+          fi
+          # A draft left by a failed run is returned again here, so a rerun recovers.
+          draft_url=$(zenodo -X POST "$ZENODO_URL/api/deposit/depositions/$(jq -r .id <<<"$latest")/actions/newversion" \
+            | jq -r .links.latest_draft)
+          draft=$(zenodo "$draft_url")
+          for file_id in $(jq -r '.files[]?.id' <<<"$draft"); do
+            zenodo -X DELETE "$draft_url/files/$file_id"
+          done
+          zenodo --upload-file "$BUNDLE" "$(jq -r .links.bucket <<<"$draft")/$BUNDLE" >/dev/null
+          zenodo -X POST "$draft_url/actions/publish" | jq -r .links.html
