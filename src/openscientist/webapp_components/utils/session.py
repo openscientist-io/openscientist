@@ -116,7 +116,7 @@ async def save_uploaded_file(
     max_files: int,
     max_file_size_bytes: int,
 ) -> bool:
-    """Save an upload within its page quota, unless the page disconnects."""
+    """Save an upload within its page quota, unless the page is gone."""
     files = upload.files
     if upload.cancelled or _uploaded_files.get(session_id) is not files:
         return False
