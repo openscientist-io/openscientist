@@ -22,6 +22,7 @@ from openscientist.webapp_components.pages.new_job import _JobUpload
 from openscientist.webapp_components.utils import session
 from openscientist.webapp_components.utils.session import clear_uploaded_files
 from tests.admin_row import set_admin_settings_row
+from tests.helpers import isolate_nicegui_app_setup
 
 
 async def _body(sizes: list[int]) -> AsyncIterator[bytes]:
@@ -41,6 +42,7 @@ async def _body(sizes: list[int]) -> AsyncIterator[bytes]:
 
 def _host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     monkeypatch.setattr(web_app, "_initialize_job_manager_runtime", lambda _: None)
     monkeypatch.setattr(web_app.ui, "run_with", lambda *args, **kwargs: None)
     for name in (

@@ -1,10 +1,11 @@
 """
 NiceGUI web interface for OpenScientist.
 
-Provides web UI for job submission, monitoring, and results viewing.
+Provides web UI for job submission, monitoring, and results viewing. The
+package's ``__main__`` starts it, so ``python -m openscientist.web_app`` loads
+this module once, under the name the pages import it by.
 """
 
-import argparse
 import asyncio
 import importlib
 import logging
@@ -14,6 +15,7 @@ import secrets
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -54,18 +56,20 @@ from openscientist.webapp_components.components.common import (
 )
 from openscientist.webapp_components.socket_transport import DisconnectedSessionMiddleware
 
+_PACKAGE_DIR = Path(__file__).parent.parent
 # Path to assets directory (favicon, icons, etc.)
-ASSETS_DIR = Path(__file__).parent / "assets"
+ASSETS_DIR = _PACKAGE_DIR / "assets"
 # Pinned Swagger UI and ReDoc bundles, served same-origin by the docs pages.
-DOCS_ASSETS_DIR = Path(__file__).parent / "docs_assets"
+DOCS_ASSETS_DIR = _PACKAGE_DIR / "docs_assets"
 # Pinned Font Awesome Free 7.3.1 solid stylesheets and webfonts, served
 # same-origin for the admin settings field icons.
-FA_ASSETS_DIR = Path(__file__).parent / "fa_assets"
+FA_ASSETS_DIR = _PACKAGE_DIR / "fa_assets"
 # Path to built-in skills directory at project root
-BUILTIN_SKILLS_DIR = Path(__file__).parent.parent.parent / "skills"
+BUILTIN_SKILLS_DIR = _PACKAGE_DIR.parent.parent / "skills"
 JOBS_DIR_ENV = "OPENSCIENTIST_JOBS_DIR"
 
 
+@cache
 def _patch_nicegui_timer() -> None:
     """Tolerate a deleted parent slot when a timer's loop reads its context."""
     # The base timer guards only the callback, not `with self._get_context():` in timer.py.
@@ -83,9 +87,6 @@ def _patch_nicegui_timer() -> None:
             return nullcontext()
 
     _NiceGUITimer._get_context = _safe_get_context  # type: ignore[method-assign]
-
-
-_patch_nicegui_timer()
 
 
 def _replace_nicegui_500() -> None:
@@ -106,8 +107,12 @@ def _replace_nicegui_500() -> None:
     app.add_exception_handler(Exception, _page_500)
 
 
-_replace_nicegui_500()
-app.add_middleware(DisconnectedSessionMiddleware)
+def _configure_nicegui_app() -> None:
+    """The NiceGUI app's own patches, error page and middleware, set up before it starts."""
+    _patch_nicegui_timer()
+    _replace_nicegui_500()
+    app.add_middleware(DisconnectedSessionMiddleware)
+
 
 logger = logging.getLogger(__name__)
 
@@ -703,6 +708,7 @@ def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
 
     # Middleware and routes must be registered before startup. The scanner
     # middleware stays outermost so probe 404s carry no app headers.
+    _configure_nicegui_app()
     host_app.add_middleware(UploadLimitsMiddleware, include_nicegui=False)
     # Keep receive exceptions inside NiceGUI's task-group middleware.
     app.user_middleware.append(Middleware(UploadLimitsMiddleware))
@@ -856,6 +862,7 @@ def main(
         logger.info("Starting minimal error page to display configuration error in UI")
 
         # Create the error page and run with minimal config
+        _configure_nicegui_app()
         _create_config_error_page(_settings_error)
         _restrict_socket_io_origins()
 
@@ -892,7 +899,7 @@ def main(
             port=port,
             reload=True,
             factory=True,
-            reload_dirs=[str(Path(__file__).resolve().parent.parent)],
+            reload_dirs=[str(_PACKAGE_DIR.resolve().parent)],
             log_level="warning",
         )
         return
@@ -905,16 +912,3 @@ def main(
         reload=False,
         log_level="warning",
     )
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="OpenScientist Web Interface")
-    parser.add_argument("--host", default="0.0.0.0", help="Host to bind to")
-    parser.add_argument("--port", type=int, default=8080, help="Port to bind to")
-    parser.add_argument("--jobs-dir", default="jobs", help="Jobs directory")
-
-    # Use parse_known_args so reload/watcher-injected flags do not cause
-    # "unrecognised arguments" crashes in wrapped launch contexts.
-    args, _ = parser.parse_known_args()
-
-    main(host=args.host, port=args.port, jobs_dir=Path(args.jobs_dir))

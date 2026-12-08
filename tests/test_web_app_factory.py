@@ -10,6 +10,7 @@ from uvicorn.supervisors.watchfilesreload import FileFilter
 
 from openscientist import web_app
 from openscientist.security import ScannerBlockMiddleware, SecurityHeadersMiddleware
+from tests.helpers import isolate_nicegui_app_setup
 
 
 def _noop(*_args, **_kwargs) -> None:
@@ -30,6 +31,7 @@ def _skip_page_module_import(monkeypatch) -> None:
 
 def test_create_app_builds_host_app_once(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     monkeypatch.setattr(web_app, "_register_openapi_docs", _noop)
     monkeypatch.setattr(web_app, "_register_health_endpoint", _noop)
     monkeypatch.setattr(web_app, "_register_robots_txt", _noop)
@@ -244,6 +246,7 @@ def test_configure_host_app_registers_badge_and_thinking_status_head_html_once(
     all three call ui.add_head_html(shared=True), which appends to a
     process-global string with no dedup, so a second call would leak."""
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     monkeypatch.setattr(web_app, "_register_openapi_docs", _noop)
     monkeypatch.setattr(web_app, "_register_health_endpoint", _noop)
     monkeypatch.setattr(web_app, "_register_robots_txt", _noop)
@@ -351,6 +354,7 @@ def test_openapi_docs_load_their_assets_from_the_app() -> None:
 
 def test_create_app_registers_the_security_headers_middleware(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     monkeypatch.setattr(web_app, "_register_robots_txt", _noop)
     monkeypatch.setattr(web_app, "_register_api_routes", _noop)
     monkeypatch.setattr(web_app, "_register_oauth_routes", _noop)

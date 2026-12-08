@@ -40,7 +40,7 @@ src/
 │   ├── llm_proxy.py      # Key-replacement proxy between job containers and the provider
 │   ├── exec_broker.py    # Runs a job container's code without the Docker socket
 │   ├── settings.py       # Pydantic settings
-│   └── web_app.py        # Main application entry point
+│   └── web_app/          # Main application, started by its __main__
 ├── openscientist_tools/  # MCP server with the agent's tools, run inside the job container
 └── openscientist_executor/ # Runs model-written code inside the executor container
 ```
