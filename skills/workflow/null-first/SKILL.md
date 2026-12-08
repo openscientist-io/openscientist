@@ -63,6 +63,8 @@ makes my claim false by construction?" and make that change.
    same way.
    If the design allows fewer than 20 distinct null copies (for example 3 units per group), use every distinct
    one and state how many there were and the smallest p-value they could give.
+   If this is too slow for 20 copies, use as many as time allows and say how many, or confirm the claim in a
+   held-out part of the data.
 2. Compare the real result with the null results, using the quantity you would report: the number of
    features passing, the best statistic, the model's accuracy, the strength of the cluster or trend.
 3. The real data show signal only if the real result clearly exceeds the null results. Report the
