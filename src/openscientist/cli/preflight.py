@@ -25,6 +25,7 @@ from openscientist.cli import envfiles
 from openscientist.cli.stack import COMPOSE_FILE, IMAGE_TAGS, image_tag
 from openscientist.docker_memory import parse_docker_memory_mib
 from openscientist.providers.foundry import azure_bill
+from openscientist.settings import PROVIDER_VARIABLES
 
 #: ``host.docker.internal:host-gateway`` in the compose file needs this engine.
 MIN_ENGINE = (20, 10)
@@ -35,7 +36,15 @@ STACK_MEMORY_MIB = 2048
 #: The system socket the launcher service mounts.
 DOCKER_SOCKET = "/var/run/docker.sock"
 #: Host paths the compose file mounts, each a file or a directory.
-MOUNTED_PATHS = ("GCP_CREDENTIALS_FILE", "CODEX_AUTH_FILE", "OMP_AUTH_DIR", "PHENIX_HOST_PATH")
+MOUNTED_PATHS = (
+    "GCP_CREDENTIALS_FILE",
+    "CODEX_AUTH_FILE",
+    "OMP_AUTH_DIR",
+    "PHENIX_HOST_PATH",
+    "MODEL_PROFILES_FILE",
+)
+#: Host paths compose hands the web as a provider variable.
+PROVIDER_MOUNTS = ("GCP_CREDENTIALS_FILE", "CODEX_AUTH_FILE", "OMP_AUTH_DIR")
 #: The labels compose puts on every container it creates.
 PROJECT_LABEL = "com.docker.compose.project"
 WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
@@ -322,6 +331,26 @@ def _mounted_paths(values: dict[str, str]) -> list[Finding]:
     ]
 
 
+def _profiles_file_alone(values: dict[str, str]) -> list[Finding]:
+    """The web refuses a provider variable next to a profiles file, so .env must set none."""
+    if not values.get("MODEL_PROFILES_FILE"):
+        return []
+    found = sorted(
+        key
+        for key, value in values.items()
+        if value and (key in PROVIDER_VARIABLES or key in PROVIDER_MOUNTS)
+    )
+    if not found:
+        return []
+    return [
+        Finding(
+            True,
+            f"MODEL_PROFILES_FILE declares the providers, so .env must not set "
+            f"{', '.join(found)}. Move them into a profile in the file, or unset them.",
+        )
+    ]
+
+
 def _other_projects(root: Path, host: Host) -> list[tuple[str, str, set[str]]]:
     """Project, checkout and used image tags and marker of each other checkout's compose container."""
     listed = host.run(
@@ -384,7 +413,7 @@ def start_findings(root: Path, host: Host = HOST) -> list[Finding]:
     """What building and starting the stack needs beyond a working Docker."""
     info, _ = _docker_info(host)
     values = envfiles.file_values(root, "env")
-    findings = _mounted_paths(values)
+    findings = _mounted_paths(values) + _profiles_file_alone(values)
     if info is not None:
         findings += _rootless(info)
         findings += _emulation(info, host)

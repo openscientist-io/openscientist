@@ -199,6 +199,9 @@ services:
       # credentials in place; the job container holds no vault.
       OMP_AUTH_HOST_PATH: ${OMP_AUTH_DIR:+/app/omp-auth}
 
+      # Model profiles: MODEL_PROFILES_FILE is the host TOML file, mounted read-only below.
+      OPENSCIENTIST_MODEL_PROFILES_FILE: ${MODEL_PROFILES_FILE:+/app/model-profiles.toml}
+
       # Container isolation defaults
       OPENSCIENTIST_EXECUTOR_IMAGE: ${OPENSCIENTIST_EXECUTOR_IMAGE:-openscientist-executor:latest}
       OPENSCIENTIST_AGENT_IMAGE: ${OPENSCIENTIST_AGENT_IMAGE:-openscientist-agent:latest}
@@ -227,6 +230,9 @@ services:
       # Mount the omp credential vault dir if using the omp harness (set OMP_AUTH_DIR in .env).
       # Writable: the web refreshes the vault's credentials and writes them back.
       - ${OMP_AUTH_DIR:-/dev/null}:/app/omp-auth
+
+      # Mount the model profiles file (set MODEL_PROFILES_FILE in .env).
+      - ${MODEL_PROFILES_FILE:-/dev/null}:/app/model-profiles.toml:ro
 
       # Mount Linux Phenix installation if available (set PHENIX_HOST_PATH in .env)
       - ${PHENIX_HOST_PATH:-/dev/null}:/opt/phenix:ro
