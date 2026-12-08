@@ -742,8 +742,10 @@ class TestJobManagerCreationSafety:
                 auto_start=False,
             )
 
-        async with async_sessionmaker(test_engine)() as session:
+        async with async_sessionmaker(test_engine, expire_on_commit=False)() as session:
             row = await session.get_one(Job, UUID(job_id))
+            await session.delete(row)
+            await session.commit()
         assert row.model_profile_id == "lab"
         assert row.llm_provider == "anthropic"
         assert row.llm_config == {
