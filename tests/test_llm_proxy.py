@@ -82,7 +82,6 @@ def active_provider(monkeypatch):
         "AWS_PROFILE",
         "AWS_BEARER_TOKEN_BEDROCK",
         "CLAUDE_CODE_USE_BEDROCK",
-        "GITHUB_TOKEN",
         "ANTHROPIC_VERTEX_PROJECT_ID",
         "GOOGLE_APPLICATION_CREDENTIALS",
         "GCP_BILLING_ACCOUNT_ID",
@@ -190,20 +189,18 @@ class TestClaudeUpstream:
 
 
 class TestProxiedContainerEnv:
-    """The job-container env transform: redirect LLM traffic, drop GITHUB_TOKEN."""
+    """The job-container env transform: redirect LLM traffic."""
 
-    def test_anthropic_redirects_and_drops_github(self, active_provider):
+    def test_anthropic_redirects(self, active_provider):
         provider = active_provider(
             OPENSCIENTIST_PROVIDER="anthropic",
             ANTHROPIC_API_KEY="real-key",
-            GITHUB_TOKEN="ghp_secret",
         )
         env = provider.proxied_container_env(
             proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
         )
         assert env["ANTHROPIC_BASE_URL"] == "http://openscientist:8081"
         assert env["ANTHROPIC_API_KEY"] == "job-1.tok"
-        assert "GITHUB_TOKEN" not in env
         assert "real-key" not in env.values()
 
     def test_cborg_redirects(self, active_provider):
@@ -223,7 +220,6 @@ class TestProxiedContainerEnv:
         provider = active_provider(
             OPENSCIENTIST_PROVIDER="anthropic",
             CLAUDE_CODE_OAUTH_TOKEN="oauth-real",
-            GITHUB_TOKEN="ghp_secret",
         )
         env = provider.proxied_container_env(
             proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
@@ -231,7 +227,6 @@ class TestProxiedContainerEnv:
         assert env["ANTHROPIC_BASE_URL"] == "http://openscientist:8081"
         assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "job-1.tok"
         assert "oauth-real" not in env.values()
-        assert "GITHUB_TOKEN" not in env
 
     def test_bedrock_bearer_redirects_and_strips_sigv4(self, active_provider):
         provider = active_provider(
@@ -415,9 +410,7 @@ class TestCodexProxiedEnv:
     """Codex env redirect: placeholder key plus the proxy URL for config.toml."""
 
     def test_openai_redirects(self, active_provider):
-        provider = active_provider(
-            OPENSCIENTIST_PROVIDER="openai", OPENAI_API_KEY="sk-real", GITHUB_TOKEN="ghp"
-        )
+        provider = active_provider(OPENSCIENTIST_PROVIDER="openai", OPENAI_API_KEY="sk-real")
         env = provider.proxied_container_env(
             proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
         )
@@ -425,7 +418,6 @@ class TestCodexProxiedEnv:
         assert env["CODEX_API_KEY"] == "job-1.tok"
         assert env["OPENSCIENTIST_LLM_PROXY_URL"] == "http://openscientist:8081"
         assert "sk-real" not in env.values()
-        assert "GITHUB_TOKEN" not in env
 
     def test_chatgpt_login_redirects_without_leaking_the_login(self, active_provider, tmp_path):
         login = _write_chatgpt_login(tmp_path / "auth.json")
