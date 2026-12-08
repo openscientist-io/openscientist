@@ -29,6 +29,7 @@ from openscientist.settings import clear_settings_cache
 from openscientist.webapp_components.artifact_routes import router as job_router
 from openscientist.webapp_components.share_routes import router as share_router
 from tests.db_outage import Forwarder
+from tests.helpers import isolate_nicegui_app_setup
 from tests.page_request import page_request_storage
 
 _PLOT = b"\x89PNG\r\n\x1a\ncookie-auth-plot"
@@ -278,6 +279,7 @@ def _session_cookie_flags(
     monkeypatch.setenv("APP_URL", app_url)
     clear_settings_cache()
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     monkeypatch.setattr(web_app, "_register_openapi_docs", _noop)
     monkeypatch.setattr(web_app, "_register_health_endpoint", _noop)
     monkeypatch.setattr(web_app, "_register_robots_txt", _noop)

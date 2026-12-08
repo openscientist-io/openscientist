@@ -164,3 +164,14 @@ def assert_names_a_build_command(message: str) -> None:
     from openscientist.exceptions import BUILD_IMAGES_COMMAND
 
     assert BUILD_IMAGES_COMMAND in message, message
+
+
+def isolate_nicegui_app_setup(monkeypatch: Any) -> None:
+    """Let the web app add middleware and exception handlers to NiceGUI's single
+    global app after an earlier test built its middleware stack, and drop what
+    it added at teardown."""
+    from nicegui import app
+
+    monkeypatch.setattr(app, "user_middleware", list(app.user_middleware))
+    monkeypatch.setattr(app, "exception_handlers", dict(app.exception_handlers))
+    monkeypatch.setattr(app, "middleware_stack", None)

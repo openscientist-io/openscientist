@@ -9,7 +9,16 @@ from starlette.requests import Request
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from openscientist import web_app
 from openscientist.web_app import app
+from tests.helpers import isolate_nicegui_app_setup
+
+
+@pytest.fixture(autouse=True)
+def nicegui_app_set_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NiceGUI's app with the error page and middleware the web app adds at startup."""
+    isolate_nicegui_app_setup(monkeypatch)
+    web_app._configure_nicegui_app()
 
 
 @pytest.mark.parametrize("root_path", ["", "/science"])

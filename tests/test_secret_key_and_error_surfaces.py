@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from openscientist import settings as settings_module
 from openscientist import web_app
+from tests.helpers import isolate_nicegui_app_setup
 
 PLACEHOLDER = "your-64-char-hex-master-secret-here"
 GENERATED = secrets.token_hex(32)
@@ -173,6 +174,7 @@ def _skip_page_module_import(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _host_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     for name in (
         "_register_openapi_docs",
         "_register_health_endpoint",
