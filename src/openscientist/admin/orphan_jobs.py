@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.database.models import Job, User
 from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 
 AssignOrphanedJobReason = Literal["assigned", "job_not_found", "already_owned", "user_not_found"]
 
@@ -27,8 +28,8 @@ def _orphaned_jobs(search_query: str) -> Select[tuple[Job]]:
     stmt = select(Job).where(Job.owner_id.is_(None))
     if search_query:
         stmt = stmt.where(
-            Job.research_question.ilike(f"%{search_query}%")
-            | Job.id.cast(String).ilike(f"%{search_query}%")
+            contains(Job.research_question, search_query)
+            | contains(Job.id.cast(String), search_query)
         )
     return stmt
 

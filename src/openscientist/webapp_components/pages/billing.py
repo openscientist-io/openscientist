@@ -4,12 +4,13 @@ import logging
 from typing import Any
 
 from nicegui import ui
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, Text, func, select
 
 from openscientist.admin_settings import current_admin_settings
 from openscientist.budget import check_budget, project_spend, warning_limit_reached
 from openscientist.database.models import CostRecord, User
 from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.providers import get_provider
 from openscientist.webapp_components.components.common import (
     render_empty_state,
@@ -94,11 +95,23 @@ def _cost_row(record: CostRecord) -> dict[str, Any]:
     }
 
 
-async def _cost_record_page(offset: int, limit: int) -> TablePage | None:
+def _cost_records_query(search: str) -> Select[tuple[CostRecord]]:
+    """The cost records whose job id, model or provider holds ``search``."""
+    listed = select(CostRecord)
+    if search:
+        listed = listed.where(
+            contains(CostRecord.job_id.cast(Text), search)
+            | contains(CostRecord.model, search)
+            | contains(CostRecord.provider, search)
+        )
+    return listed
+
+
+async def _cost_record_page(search: str, offset: int, limit: int) -> TablePage | None:
     access = await admin_access()
     if access is None:
         return None
-    listed = select(CostRecord)
+    listed = _cost_records_query(search)
     async with access.session() as session:
         total = await count_rows(session, listed)
         page = await session.execute(
@@ -153,6 +166,7 @@ async def _render_db_cost_section(access: AdminAccess) -> None:
         _cost_record_page,
         columns=_COST_COLUMNS,
         row_key="id",
+        search_placeholder="Search cost records by job ID, model or provider",
         empty_message=_NO_COST_RECORDS,
         error_message="Failed to load the cost records. Check server logs.",
         dense=True,
@@ -160,9 +174,10 @@ async def _render_db_cost_section(access: AdminAccess) -> None:
     await ledger.reload()
 
 
-def _expenditure_by_user() -> Select[Any]:
-    """Each user's lifetime spend, deleted users and unassigned records together."""
-    return (
+def _expenditure_by_user(search: str = "") -> Select[Any]:
+    """Each user's lifetime spend, deleted users and unassigned records together,
+    or only the users whose name or email holds ``search``."""
+    listed = (
         select(
             CostRecord.user_id,
             User.name,
@@ -172,13 +187,16 @@ def _expenditure_by_user() -> Select[Any]:
         .outerjoin(User, User.id == CostRecord.user_id)
         .group_by(CostRecord.user_id, User.name, User.email)
     )
+    if search:
+        listed = listed.where(contains(User.name, search) | contains(User.email, search))
+    return listed
 
 
-async def _expenditure_page(offset: int, limit: int) -> TablePage | None:
+async def _expenditure_page(search: str, offset: int, limit: int) -> TablePage | None:
     access = await admin_access()
     if access is None:
         return None
-    listed = _expenditure_by_user()
+    listed = _expenditure_by_user(search)
     async with access.session() as session:
         total = await count_rows(session, listed)
         page = await session.execute(
@@ -213,6 +231,7 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
             {"name": "cost_usd", "label": "Cost", "field": "cost_usd", "align": "right"},
         ],
         row_key="user_id",
+        search_placeholder="Search spenders by name or email",
         empty_message=_NO_COST_RECORDS,
         error_message="Failed to load the expenditure by user. Check server logs.",
         dense=True,

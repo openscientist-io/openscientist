@@ -6,21 +6,24 @@ from typing import Any
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import func, or_, select
+from sqlalchemy import Select, func, select, union
 from sqlalchemy.orm import selectinload
 
 from openscientist.api.auth import generate_api_key_secret, hash_secret
 from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
 from openscientist.database.models import APIKey, User
 from openscientist.database.rls import set_current_user
+from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session, get_session_ctx
 from openscientist.webapp_components.components.common import (
     format_relative_time,
     render_dialog_actions,
     render_empty_state,
+    render_table_search,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.utils import get_event_value, in_page_client
+from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE
+from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import revalidate_session
 
 logger = logging.getLogger(__name__)
@@ -195,41 +198,42 @@ async def _revoke_key(api_key_id: str, requester_id: str, is_admin: bool) -> boo
         return True
 
 
+def _api_keys_query(search: str, owner: UUID | None) -> Select[tuple[APIKey]]:
+    """The keys of ``owner``, or of every user when None, whose name holds
+    ``search``, or for every user also whose owner's name or email does. The
+    two matches are separate selects so each one uses its own table's trigram
+    index."""
+    listed = select(APIKey).options(selectinload(APIKey.user))
+    if owner is not None:
+        listed = listed.where(APIKey.user_id == owner)
+        if search:
+            listed = listed.where(contains(APIKey.name, search))
+    elif search:
+        matching = union(
+            select(APIKey.id).where(contains(APIKey.name, search)),
+            select(APIKey.id)
+            .join(User, User.id == APIKey.user_id)
+            .where(contains(User.name, search) | contains(User.email, search)),
+        )
+        listed = listed.where(APIKey.id.in_(matching))
+    return listed.order_by(APIKey.created_at.desc())
+
+
 async def _query_api_keys(search_query: str, is_admin: bool, user_id: str) -> list[APIKey]:
     """Query API keys according to role and search string."""
     caller = await revalidate_session()
     if caller is None or caller["user_id"] != user_id or (is_admin and not caller["is_admin"]):
         return []
-    normalized = search_query.strip().lower()
+    search = search_query.strip()
     if is_admin:
         async with get_admin_session() as session:
-            stmt = (
-                select(APIKey).options(selectinload(APIKey.user)).order_by(APIKey.created_at.desc())
-            )
-            if normalized:
-                pattern = f"%{normalized}%"
-                stmt = stmt.join(User).where(
-                    or_(
-                        APIKey.name.ilike(pattern),
-                        User.name.ilike(pattern),
-                        User.email.ilike(pattern),
-                    )
-                )
-            result = await session.execute(stmt)
+            result = await session.execute(_api_keys_query(search, None))
             return list(result.scalars().all())
 
     user_uuid = UUID(user_id)
     async with get_session_ctx() as session:
         await set_current_user(session, user_uuid)
-        stmt = (
-            select(APIKey)
-            .options(selectinload(APIKey.user))
-            .where(APIKey.user_id == user_uuid)
-            .order_by(APIKey.created_at.desc())
-        )
-        if normalized:
-            stmt = stmt.where(APIKey.name.ilike(f"%{normalized}%"))
-        result = await session.execute(stmt)
+        result = await session.execute(_api_keys_query(search, user_uuid))
         return list(result.scalars().all())
 
 
@@ -339,8 +343,8 @@ def _api_keys_intro(is_admin: bool) -> str:
 def _search_placeholder(is_admin: bool) -> str:
     """Return search placeholder text based on role."""
     if is_admin:
-        return "Search by key name or user..."
-    return "Search by key name..."
+        return "Search keys by name, user name or email"
+    return "Search keys by name"
 
 
 def _make_create_key_handler(
@@ -395,7 +399,7 @@ def _make_load_keys_handler(
         if not api_keys:
             with keys_table_container:
                 if state["search"].strip():
-                    render_empty_state("No API keys match your search.")
+                    render_empty_state(NO_MATCH_MESSAGE)
                 else:
                     render_empty_state("No API keys yet. Create one to get started.")
             return
@@ -459,13 +463,11 @@ async def api_keys_page() -> None:
                 )
                 ui.button("Create Key", icon="add", on_click=create_key).props("color=primary")
 
-        with ui.row().classes("w-full gap-4 items-end"):
-            search_input = ui.input(
-                label="Search",
-                placeholder=_search_placeholder(is_admin),
-            ).classes("flex-grow")
-            search_input.props("clearable outlined dense")
+        async def on_search(text: str) -> None:
+            state["search"] = text
+            await load_keys()
 
+        render_table_search(_search_placeholder(is_admin), on_search=on_search)
         keys_table_container = ui.column().classes("w-full")
         load_keys = _make_load_keys_handler(
             keys_table_container=keys_table_container,
@@ -474,11 +476,6 @@ async def api_keys_page() -> None:
             user_id=user_id,
         )
 
-        async def on_search_change(event: Any) -> None:
-            state["search"] = get_event_value(event) or ""
-            await load_keys()
-
-        search_input.on("update:model-value", on_search_change)
         # NiceGUI sends an async page once it returns, so loading here puts
         # the keys into the first HTML.
         await load_keys()
