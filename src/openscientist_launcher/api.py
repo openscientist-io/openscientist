@@ -307,7 +307,9 @@ class Server:
     def list(self, labels: list[str]) -> list[dict[str, object]]:
         """Launcher-created containers matching every label, AND-combined."""
         filters = {"label": [f"{MARKER_LABEL}={self.cfg.instance_id}", *labels]}
-        containers = _guard(self.client.containers.list)(all=True, filters=filters)
+        containers = _guard(self.client.containers.list)(
+            all=True, filters=filters, ignore_removed=True
+        )
         entries: list[dict[str, object]] = []
         for container in containers:
             entries.append(
