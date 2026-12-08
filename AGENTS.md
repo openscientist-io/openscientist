@@ -154,6 +154,10 @@ A table over a database list that can grow uses `PagedTable` from `openscientist
 
 Every table has the search box from `render_table_search` in `openscientist.webapp_components.components.common` directly above it. `PagedTable` renders it itself. A table fetched from the database passes `on_search` and matches with `contains` from `openscientist.database.search`, which escapes `%` and `_`. Each searched column needs a trigram index (`gin_trgm_ops`), and a search across a join is a `union` of one select per table so each table uses its own index. A table whose rows are all in the browser binds its filter to the box instead.
 
+### Field Rows
+
+Fields and the buttons acting on them sit in `render_field_row()` from `openscientist.webapp_components.components.common`, with every field `outlined dense`. The row lines its children up with the top of the field boxes and gives its buttons the field height, so the space a field with `validation` keeps for its message never pushes a button down. Never align such a row with `items-end` or `items-center`.
+
 ### Agent Markdown
 
 Render any markdown written by the agent or an LLM (chat replies, reports) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.
