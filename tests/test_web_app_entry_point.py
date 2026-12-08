@@ -1,9 +1,11 @@
 """The web app started the way its container starts it, ``python -m
-openscientist.web_app``, serves the pages that reach the job manager."""
+openscientist.web_app``, takes the container's arguments and serves the pages
+that reach the job manager."""
 
 from __future__ import annotations
 
 import os
+import runpy
 import socket
 import subprocess
 import sys
@@ -20,6 +22,7 @@ import pytest_asyncio
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist import web_app
 from openscientist.database.models import Job, Session, User
 from tests.db_logins import ADMIN_PASSWORD, WEB_PASSWORD, login_url
 
@@ -32,6 +35,26 @@ def _free_port() -> int:
         probe.bind(("127.0.0.1", 0))
         port: int = probe.getsockname()[1]
         return port
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ([], {"host": "0.0.0.0", "port": 8080, "jobs_dir": Path("jobs")}),
+        (
+            ["--host", "127.0.0.1", "--port", "9000", "--jobs-dir", "/data/jobs", "--reload"],
+            {"host": "127.0.0.1", "port": 9000, "jobs_dir": Path("/data/jobs")},
+        ),
+    ],
+)
+def test_the_command_line_starts_main(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected: dict[str, object]
+) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(web_app, "main", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(sys, "argv", ["openscientist.web_app", *argv])
+    runpy.run_module("openscientist.web_app", run_name="__main__")
+    assert calls == [expected]
 
 
 @dataclass(frozen=True)
