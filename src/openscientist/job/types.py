@@ -9,11 +9,11 @@ job_manager.py also re-exports these to preserve a stable import surface.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from openscientist.settings import DEFAULT_MODEL_PROFILE_ID
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID, JobProfile
 
 
 class JobStatus(StrEnum):
@@ -87,7 +87,9 @@ class JobInfo:
     short_title: str | None = None
     llm_provider: str | None = None
     llm_model: str | None = None
-    model_profile_id: str = DEFAULT_MODEL_PROFILE_ID
+    profile: JobProfile = field(
+        default_factory=lambda: JobProfile(profile_id=DEFAULT_MODEL_PROFILE_ID, recorded={})
+    )
     is_public: bool = False
     #: The environment the run recorded (``jobs.version_info``): build, harness, container.
     version_info: dict[str, str] | None = None
@@ -95,6 +97,7 @@ class JobInfo:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["status"] = self.status.value
+        d["profile"] = self.profile.model_dump()
         return d
 
     @property
@@ -143,7 +146,10 @@ class JobInfo:
             llm_provider=getattr(job, "llm_provider", None),
             llm_model=(job.llm_config or {}).get("model") if hasattr(job, "llm_config") else None,
             version_info=getattr(job, "version_info", None),
-            model_profile_id=getattr(job, "model_profile_id", DEFAULT_MODEL_PROFILE_ID),
+            profile=JobProfile(
+                profile_id=getattr(job, "model_profile_id", DEFAULT_MODEL_PROFILE_ID),
+                recorded=getattr(job, "llm_config", None) or {},
+            ),
             queue_reason=getattr(job, "queue_reason", None),
             stop_note=getattr(job, "stop_note", None),
             failed_phase=(

@@ -18,7 +18,7 @@ create itself.
 Usage::
 
     runner = JobContainerRunner()
-    handle = runner.launch(job_id, job_dir)
+    handle = runner.launch(job_id, job_dir, profile=profile)
     # ... later ...
     runner.cleanup(job_id)
 """
@@ -73,7 +73,7 @@ from openscientist.job_container.utils import HostPathSettings, to_container_pat
 from openscientist.job_files import write_job_file
 from openscientist.llm_proxy import container_proxy_base_url
 from openscientist.providers import provider_for
-from openscientist.settings import Settings, get_settings
+from openscientist.settings import JobProfile, ProviderSettings, Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -163,9 +163,11 @@ class JobContainerRunner:
         return env
 
     @staticmethod
-    def _provider_environment(settings: Settings, credentials: RunCredentials) -> dict[str, str]:
+    def _provider_environment(
+        provider_settings: ProviderSettings, credentials: RunCredentials
+    ) -> dict[str, str]:
         """The provider's env for the container, plus the self-hosted window."""
-        provider = provider_for(settings.provider)
+        provider = provider_for(provider_settings)
         routing_error = provider.prelaunch_routing_error()
         if routing_error is not None:
             raise RuntimeError(routing_error)
@@ -179,7 +181,9 @@ class JobContainerRunner:
         return env
 
     @staticmethod
-    def _egress_allow(settings: Settings, airgapped: bool) -> list[str]:
+    def _egress_allow(
+        settings: Settings, provider_settings: ProviderSettings, airgapped: bool
+    ) -> list[str]:
         """The structured host:port entries the launcher formats into the
         firewall allow list."""
         from openscientist.job_container.egress import (
@@ -188,7 +192,7 @@ class JobContainerRunner:
         )
 
         if airgapped:
-            posture = provider_for(settings.provider).airgap_egress()
+            posture = provider_for(provider_settings).airgap_egress()
             entries = derive_egress_allowlist(settings, posture)
         else:
             # The agent logs in to Postgres, so its allow-list keeps it.
@@ -196,7 +200,7 @@ class JobContainerRunner:
         return [f"{host}:{port}" for host, port in entries]
 
     def launch(
-        self, job_id: str, job_dir: Path, *, run_mode: str = "discovery"
+        self, job_id: str, job_dir: Path, *, profile: JobProfile, run_mode: str = "discovery"
     ) -> CreateAgentResponse:
         """
         Launch an agent container for the given job.
@@ -208,6 +212,7 @@ class JobContainerRunner:
         Args:
             job_id: Job UUID string
             job_dir: Absolute path to the job directory on the web's side
+            profile: The model profile the job runs on, with its recorded models
             run_mode: "discovery" (full loop) or "report_only" (report phase
                 only, against the already-persisted findings)
 
@@ -221,6 +226,7 @@ class JobContainerRunner:
         handle, _ = self._start_agent_container(
             job_id=job_id,
             job_dir=job_dir,
+            profile=profile,
             run_mode=run_mode,
             lifetime_seconds=current_admin_settings_sync().agent_timeout_seconds,
         )
@@ -232,6 +238,7 @@ class JobContainerRunner:
         *,
         job_id: str,
         job_dir: Path,
+        profile: JobProfile,
         run_mode: str,
         lifetime_seconds: int,
         chat_turn: str | None = None,
@@ -242,9 +249,11 @@ class JobContainerRunner:
         The container gets a database login of its own, created here and named
         in its labels, so whoever removes the container can drop the login. A
         harness with a home gets one for this run alone, outside the job
-        directory, named in the labels too, and removed with the login."""
+        directory, named in the labels too, and removed with the login. The
+        container and the proxy serve the run with ``profile``'s settings."""
         settings: Settings = get_settings()
         admin = current_admin_settings_sync()
+        provider_settings = profile.settings()
 
         # The launcher derives the job mount from the job id alone and
         # validates it against the host's jobs root.
@@ -252,7 +261,7 @@ class JobContainerRunner:
         from openscientist.agent.factory import agent_class_for_provider_id
 
         agent_class = agent_class_for_provider_id(
-            settings.provider.provider_id, settings.provider.harness
+            provider_settings.provider_id, provider_settings.harness
         )
         login = open_agent_login(job_id, lifetime_seconds=lifetime_seconds)
         run_home: Path | None = None
@@ -271,10 +280,11 @@ class JobContainerRunner:
                 else "discovery"
             )
             credentials = issue_run_credentials(
-                job_id, login.role, run_kind, airgapped=admin.airgapped
+                job_id, login.role, run_kind, airgapped=admin.airgapped, profile=profile
             )
             handle, labels = self._run_container(
                 settings,
+                provider_settings,
                 admin,
                 job_id=job_id,
                 run_mode=run_mode,
@@ -295,6 +305,7 @@ class JobContainerRunner:
     def _run_container(
         self,
         settings: Settings,
+        provider_settings: ProviderSettings,
         admin: AdminSettingsValues,
         *,
         job_id: str,
@@ -314,7 +325,7 @@ class JobContainerRunner:
             settings,
             job_id=job_id,
             job_mount=f"{AGENT_APP_DIR}/jobs/{job_id}",
-            provider_env=self._provider_environment(settings, credentials),
+            provider_env=self._provider_environment(provider_settings, credentials),
             database_url=database_url,
             exec_token=credentials.exec_token,
             airgapped=admin.airgapped,
@@ -340,7 +351,7 @@ class JobContainerRunner:
         }
         # The container starts behind the firewall in both postures, so the
         # launcher always gets the endpoints to keep open.
-        request["egress_allow"] = self._egress_allow(settings, admin.airgapped)
+        request["egress_allow"] = self._egress_allow(settings, provider_settings, admin.airgapped)
         if chat_turn is not None:
             request["chat_turn"] = chat_turn
         if run_home is not None:
@@ -354,7 +365,13 @@ class JobContainerRunner:
             raise MissingImageError(cs.agent_image) from error
 
     def run_chat_turn(
-        self, job_id: str, job_dir: Path, chat_turn: str, *, timeout: int = 300
+        self,
+        job_id: str,
+        job_dir: Path,
+        chat_turn: str,
+        *,
+        profile: JobProfile,
+        timeout: int = 300,
     ) -> None:
         """Run one chat turn in an ephemeral hardened container and wait for it.
 
@@ -364,6 +381,7 @@ class JobContainerRunner:
         handle, labels = self._start_agent_container(
             job_id=job_id,
             job_dir=job_dir,
+            profile=profile,
             run_mode="chat",
             lifetime_seconds=timeout,
             chat_turn=chat_turn,

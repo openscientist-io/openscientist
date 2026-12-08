@@ -35,9 +35,9 @@ async def test_invalid_content_length_is_refused_without_reading(
         yield b"{}"
 
     app = llm_proxy.create_llm_proxy_app(
-        upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+        upstream=lambda _run: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
         client=proxy_fixtures._recording_upstream(recorded),
-        provider_id=lambda: "anthropic",
+        provider_id=lambda _run: "anthropic",
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -66,9 +66,9 @@ async def test_chunked_body_stops_reading_at_limit(placeholder_for):
             yield b" " * 512
 
     app = llm_proxy.create_llm_proxy_app(
-        upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+        upstream=lambda _run: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
         client=proxy_fixtures._recording_upstream(recorded),
-        provider_id=lambda: "anthropic",
+        provider_id=lambda _run: "anthropic",
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -91,9 +91,9 @@ async def test_request_at_limit_is_forwarded(streaming, placeholder_for):
         yield payload[512:]
 
     app = llm_proxy.create_llm_proxy_app(
-        upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+        upstream=lambda _run: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
         client=proxy_fixtures._recording_upstream(recorded),
-        provider_id=lambda: "anthropic",
+        provider_id=lambda _run: "anthropic",
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://proxy"

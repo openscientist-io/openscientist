@@ -31,6 +31,8 @@ from pydantic_settings import (
 )
 from sqlalchemy.engine import make_url
 
+from openscientist.exceptions import ModelProfileUnavailableError
+
 logger = logging.getLogger(__name__)
 _SIMPLE_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
 _VALID_HARNESSES = ("auto", "claude_code", "codex", "omp")
@@ -492,6 +494,36 @@ class ModelProfile(BaseModel):
     label: str
     models: tuple[str, ...]
     settings: ProviderSettings
+
+
+def model_profile(profile_id: str) -> ModelProfile | None:
+    """The registry's profile ``profile_id``, None once the registry no longer holds it."""
+    return next((p for p in get_settings().model_profiles if p.id == profile_id), None)
+
+
+class JobProfile(BaseModel):
+    """The model profile a job runs on, with the models and harness it recorded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    profile_id: str
+    recorded: dict[str, Any]
+
+    def settings(self) -> ProviderSettings:
+        """The profile's settings with the recorded models and harness laid over.
+
+        A role recorded as None stays unset. A job from before the record
+        takes what it never recorded from the profile."""
+        profile = model_profile(self.profile_id)
+        if profile is None:
+            raise ModelProfileUnavailableError(self.profile_id)
+        update = {
+            field: self.recorded[field] for field in MODEL_ROLE_FIELDS[1:] if field in self.recorded
+        }
+        for field in ("model", "harness"):
+            if self.recorded.get(field):
+                update[field] = self.recorded[field]
+        return profile.settings.model_copy(update=update)
 
 
 def _env_model_profile() -> ModelProfile:

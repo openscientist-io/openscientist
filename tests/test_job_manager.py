@@ -396,6 +396,7 @@ class TestContainerStatusNotifications:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         owner_id = uuid4()
+        # The first load is the job as queued, read once before the launch.
         polls = [
             JobInfo(
                 job_id=job_id,
@@ -403,9 +404,9 @@ class TestContainerStatusNotifications:
                 status=status,
                 created_at="2026-02-01T00:00:00+00:00",
                 error=error,
-                stop_note=stop_notes[i] if stop_notes is not None else None,
+                stop_note=stop_notes[i - 1] if stop_notes is not None and i else None,
             )
-            for i, (status, error) in enumerate(statuses)
+            for i, (status, error) in enumerate([(JobStatus.PENDING, None), *statuses])
         ]
         target = JobStatusUpdateResult(
             applied=True,

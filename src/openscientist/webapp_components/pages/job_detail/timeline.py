@@ -12,7 +12,7 @@ from openscientist.auth import is_current_user_admin
 from openscientist.budget import format_spend
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.run_environment import run_environment_text
-from openscientist.settings import get_settings
+from openscientist.settings import model_profile
 from openscientist.webapp_components.components.common import (
     STATUS_COLORS,
     render_stat_badges,
@@ -108,9 +108,15 @@ def _stats_badges(
     )
     if hyp_count:
         badges.append(("Hypotheses", hyp_count, "orange"))
+    profile = model_profile(latest_job.profile.profile_id)
+    if profile is None:
+        badges.append(("Model profile", f"{latest_job.profile.profile_id} unavailable", "red"))
     provider_id = getattr(latest_job, "llm_provider", None)
     if provider_id:
-        agent_cls = agent_class_for_provider_id(provider_id, get_settings().provider.harness)
+        harness = latest_job.profile.recorded.get("harness") or (
+            profile.settings.harness if profile is not None else "auto"
+        )
+        agent_cls = agent_class_for_provider_id(provider_id, harness)
         badges.append(("Agent", agent_cls.display_name, "indigo"))
         badges.append(("Provider", _provider_display_name(provider_id), "teal"))
     # Show the model as its own badge when known. This is independent of the

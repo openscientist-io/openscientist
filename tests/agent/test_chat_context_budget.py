@@ -22,7 +22,7 @@ from openscientist.job_chat import (
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.skill_ingestion import SkillParser
 from tests.agent.fake_anthropic_api import ReadFile, Say, answered_tool, serving
-from tests.helpers import StubClaudeProvider
+from tests.helpers import DEFAULT_JOB_PROFILE, StubClaudeProvider
 
 
 @pytest.fixture
@@ -112,7 +112,7 @@ async def test_large_job_chat_request_budget(
     monkeypatch: pytest.MonkeyPatch,
     message: str,
 ) -> None:
-    request = await _build_chat_request(db_session, test_job.id, message)
+    request = await _build_chat_request(db_session, test_job.id, message, DEFAULT_JOB_PROFILE)
     request_path, response_path = _chat_turn_files(large_chat_job, "budget")
     request_path.write_text(json.dumps(request))
     with serving(lambda _body: Say("The effect persists.")) as (url, api):
@@ -140,7 +140,9 @@ async def test_large_job_prompt_budget(
     monkeypatch.setattr(
         "openscientist.agent.factory.agent_class_for_provider", lambda _provider: agent_type
     )
-    request = await _build_chat_request(db_session, test_job.id, "What is the main result?")
+    request = await _build_chat_request(
+        db_session, test_job.id, "What is the main result?", DEFAULT_JOB_PROFILE
+    )
     prompt = request["prompt"] or ""
     instructions = request["system_prompt"] or ""
     assert len(prompt.encode()) < 20_000
@@ -155,7 +157,9 @@ async def test_chat_reads_full_state_without_loading_discovery_memory(
     isolated_cli: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    request = await _build_chat_request(db_session, test_job.id, "Explain finding F120.")
+    request = await _build_chat_request(
+        db_session, test_job.id, "Explain finding F120.", DEFAULT_JOB_PROFILE
+    )
     snapshot = request["knowledge_state"]
     assert snapshot is not None
     state = json.loads(snapshot)

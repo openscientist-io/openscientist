@@ -49,10 +49,16 @@ from openscientist.job_container.secrets import (
     proxy_run,
     revoke_run_credentials,
 )
+from openscientist.providers import provider_for
 from openscientist.providers.base import AirgapEgress, AirgapPosture
-from openscientist.settings import Settings, clear_settings_cache
+from openscientist.settings import (
+    DEFAULT_MODEL_PROFILE_ID,
+    JobProfile,
+    Settings,
+    clear_settings_cache,
+)
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
-from tests.helpers import assert_names_a_build_command
+from tests.helpers import DEFAULT_JOB_PROFILE, assert_names_a_build_command
 
 
 @pytest.mark.parametrize(
@@ -200,7 +206,7 @@ class TestContainerDatabaseLogin:
         runner, client = _runner_with_client()
         a, b = self._launch_patches()
         with a, b:
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
         request = _request(client)
         env = cast(dict[str, str], request["env"])
         assert env["DATABASE_URL"] == _LOGIN.database_url
@@ -212,7 +218,7 @@ class TestContainerDatabaseLogin:
         runner, client = _runner_with_client()
         a, b = self._launch_patches()
         with a, b:
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
         try:
             env = cast(dict[str, str], _request(client)["env"])
             assert broker_accepts("job-123", env[EXEC_TOKEN_ENV])
@@ -225,7 +231,7 @@ class TestContainerDatabaseLogin:
         runner, client = _runner_with_client()
         a, b = self._launch_patches()
         with a, b, pytest.raises(RuntimeError, match="cannot create role"):
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
         client.create_agent.assert_not_called()
 
     def test_unroutable_provider_traffic_refuses_before_the_container_starts(
@@ -247,7 +253,7 @@ class TestContainerDatabaseLogin:
             ),
             pytest.raises(RuntimeError, match="cannot route the ChatGPT login"),
         ):
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
         client.create_agent.assert_not_called()
 
     def test_a_container_that_fails_to_start_gives_its_login_back(self, agent_login) -> None:
@@ -257,7 +263,7 @@ class TestContainerDatabaseLogin:
         )
         a, b = self._launch_patches()
         with a, b, pytest.raises(LauncherDockerError):
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
         agent_login.closed.assert_called_once_with(_LOGIN.role)
 
     def test_a_missing_agent_image_fails_with_how_to_build_it(self, agent_login) -> None:
@@ -269,7 +275,7 @@ class TestContainerDatabaseLogin:
         )
         a, b = self._launch_patches()
         with a, b, pytest.raises(MissingImageError) as raised:
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
         assert "openscientist-agent:latest" in str(raised.value)
         assert_names_a_build_command(str(raised.value))
         agent_login.closed.assert_called_once_with(_LOGIN.role)
@@ -402,7 +408,9 @@ class TestContainerDatabaseLogin:
         client.logs.return_value = "boom"
         a, b = self._launch_patches()
         with a, b, pytest.raises(RuntimeError, match="exited with code 1"):
-            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1")
+            runner.run_chat_turn(
+                "job-123", Path("/app/jobs/job-123"), "t1", profile=DEFAULT_JOB_PROFILE
+            )
         agent_login.opened.assert_called_once_with("job-123", lifetime_seconds=300)
         agent_login.closed.assert_called_once_with(_LOGIN.role)
 
@@ -442,8 +450,12 @@ class TestTeardownWhenTheLauncherFails:
     def held_runs(self):
         """A discovery and a chat run of job-123, both still accepted."""
         roles = {"discovery": "agent_" + "1" * 32, "chat": "agent_" + "2" * 32}
-        issue_run_credentials("job-123", roles["discovery"], "discovery", airgapped=False)
-        issue_run_credentials("job-123", roles["chat"], "chat", airgapped=False)
+        issue_run_credentials(
+            "job-123", roles["discovery"], "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+        )
+        issue_run_credentials(
+            "job-123", roles["chat"], "chat", airgapped=False, profile=DEFAULT_JOB_PROFILE
+        )
         try:
             yield roles
         finally:
@@ -503,7 +515,9 @@ class TestTeardownWhenTheLauncherFails:
         client.list_containers.side_effect = _UNREACHABLE
         a, b = TestContainerDatabaseLogin()._launch_patches()
         with a, b:
-            handle = runner.launch("job-123", Path("/app/jobs/job-123"))
+            handle = runner.launch(
+                "job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE
+            )
         assert handle["short_id"] == "abc123"
         client.remove.assert_not_called()
 
@@ -596,7 +610,7 @@ class TestJobContainerRunner:
         settings = self._make_settings(host_project_dir="/host/project")
         a, b = self._launch_patches(settings)
         with a, b:
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
 
         env = cast(dict[str, str], _request(client)["env"])
         assert env["JOB_DIR"] == f"{AGENT_APP_DIR}/jobs/job-123"
@@ -611,7 +625,7 @@ class TestJobContainerRunner:
         runner, client = _runner_with_client()
         a, b = self._launch_patches(self._make_settings(host_project_dir=None))
         with a, b:
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
 
         request = _request(client)
         for field in (
@@ -636,11 +650,35 @@ class TestJobContainerRunner:
         runner, client = _runner_with_client()
         a, b = self._launch_patches(self._make_settings(host_project_dir=None))
         with a, b:
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
 
         env = cast(dict[str, str], _request(client)["env"])
         assert "OPENSCIENTIST_HOST_PROJECT_DIR" not in env
         assert "OPENSCIENTIST_CONTAINER_APP_DIR" not in env
+
+    def test_the_container_runs_the_models_its_job_recorded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A profile whose models changed after the job was created still runs
+        the job on the models it recorded, a role recorded unset included."""
+        monkeypatch.setenv("OPENSCIENTIST_PROVIDER", "anthropic")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+        monkeypatch.setenv("OPENSCIENTIST_MODEL", "claude-sonnet-4-6")
+        monkeypatch.setenv("ANTHROPIC_SMALL_FAST_MODEL", "claude-haiku-4-5")
+        clear_settings_cache()
+        profile = JobProfile(
+            profile_id=DEFAULT_MODEL_PROFILE_ID,
+            recorded={"model": "claude-opus-4-1", "anthropic_small_fast_model": None},
+        )
+        runner, client = _runner_with_client()
+        a, b = self._launch_patches(self._make_settings(host_project_dir=None))
+        with a, b, patch("openscientist.job_container.runner.provider_for", provider_for):
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=profile)
+        revoke_run_credentials(_LOGIN.role)
+
+        env = cast(dict[str, str], _request(client)["env"])
+        assert env["OPENSCIENTIST_MODEL"] == "claude-opus-4-1"
+        assert "ANTHROPIC_SMALL_FAST_MODEL" not in env
 
     def _launch_and_get_env(self, *, run_mode: str | None) -> dict[str, str]:
         """Run launch() (optionally with run_mode) and return the request env."""
@@ -648,9 +686,14 @@ class TestJobContainerRunner:
         a, b = self._launch_patches(self._make_settings(host_project_dir=None))
         with a, b:
             if run_mode is None:
-                runner.launch("job-123", Path("/app/jobs/job-123"))
+                runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
             else:
-                runner.launch("job-123", Path("/app/jobs/job-123"), run_mode=run_mode)
+                runner.launch(
+                    "job-123",
+                    Path("/app/jobs/job-123"),
+                    run_mode=run_mode,
+                    profile=DEFAULT_JOB_PROFILE,
+                )
         return cast(dict[str, str], _request(client)["env"])
 
     def test_launch_sets_run_mode_env_for_report_only(self):
@@ -742,7 +785,7 @@ class TestPhenixMount:
                 return_value=MagicMock(RUN_HOME=None),
             ),
         ):
-            runner.launch("job-123", Path("/app/jobs/job-123"))
+            runner.launch("job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE)
         return _request(client)
 
     def test_phenix_mounted_when_available(self):
@@ -908,7 +951,9 @@ class TestFirewallLaunch:
         ):
             runner = JobContainerRunner()
             runner._client = client
-            await asyncio.to_thread(runner.launch, "job-123", Path("/app/jobs/job-123"))
+            await asyncio.to_thread(
+                runner.launch, "job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE
+            )
         return cast(dict[str, object], client.create_agent.call_args.args[0])
 
     @pytest.mark.asyncio
@@ -998,7 +1043,9 @@ class TestChatTurnLaunch:
                 return_value=MagicMock(RUN_HOME=None),
             ),
         ):
-            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1")
+            runner.run_chat_turn(
+                "job-123", Path("/app/jobs/job-123"), "t1", profile=DEFAULT_JOB_PROFILE
+            )
         return runner, client
 
     def test_chat_turn_launches_hardened_container(self) -> None:
@@ -1041,7 +1088,9 @@ class TestChatTurnLaunch:
             ),
             pytest.raises(LauncherStorageError) as raised,
         ):
-            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1")
+            runner.run_chat_turn(
+                "job-123", Path("/app/jobs/job-123"), "t1", profile=DEFAULT_JOB_PROFILE
+            )
         assert raised.value is error
         client.stop.assert_called_once_with("c" * 64, timeout_seconds=_STOP_GRACE_SECONDS)
         client.remove.assert_called_once_with("c" * 64)

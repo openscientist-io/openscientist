@@ -29,6 +29,7 @@ from openscientist.job_manager import JobManager, JobStatus
 from openscientist.providers.base import CostInfo
 from openscientist.settings import clear_settings_cache
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.helpers import DEFAULT_JOB_PROFILE
 
 _LOGIN = AgentLogin(
     role="agent_" + "0" * 32,
@@ -123,7 +124,9 @@ async def test_a_launch_reads_the_rows_limits_timeout_and_airgap(
             return_value=MagicMock(RUN_HOME=None),
         ),
     ):
-        await asyncio.to_thread(runner.launch, "job-123", Path("/app/jobs/job-123"))
+        await asyncio.to_thread(
+            runner.launch, "job-123", Path("/app/jobs/job-123"), profile=DEFAULT_JOB_PROFILE
+        )
         request = cast(dict[str, object], client.create_agent.call_args.args[0])
         assert request["memory_mib"] == 8192
         assert request["cpu"] == 2.0
@@ -137,7 +140,9 @@ async def test_a_launch_reads_the_rows_limits_timeout_and_airgap(
             agent_timeout_seconds=900,
             airgapped=True,
         )
-        await asyncio.to_thread(runner.launch, "job-456", Path("/app/jobs/job-456"))
+        await asyncio.to_thread(
+            runner.launch, "job-456", Path("/app/jobs/job-456"), profile=DEFAULT_JOB_PROFILE
+        )
         request = cast(dict[str, object], client.create_agent.call_args.args[0])
         assert request["memory_mib"] == 4096
         assert request["cpu"] == 1.5

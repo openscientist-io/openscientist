@@ -21,6 +21,7 @@ from websockets.exceptions import ConnectionClosed
 from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
 from openscientist.llm_proxy import _NoSignalServer, create_llm_proxy_app
 from openscientist.providers.base import LlmUpstream, StaticHeadersSigning
+from tests.helpers import DEFAULT_JOB_PROFILE
 from tests.test_budget import job_with_costs
 from tests.test_llm_proxy import _recording_upstream
 
@@ -238,7 +239,9 @@ async def placeholder(test_engine) -> AsyncIterator[IssuePlaceholder]:
         def issue(*, airgapped: bool) -> str:
             role = f"agent_{uuid4().hex}"
             roles.append(role)
-            credentials = issue_run_credentials(str(job.id), role, "discovery", airgapped=airgapped)
+            credentials = issue_run_credentials(
+                str(job.id), role, "discovery", airgapped=airgapped, profile=DEFAULT_JOB_PROFILE
+            )
             return credentials.llm_placeholder
 
         yield issue
@@ -256,11 +259,11 @@ def _post(
     """The proxy's status and text for one POST, and the requests it forwarded."""
     recorded: list[dict] = []
     app = create_llm_proxy_app(
-        upstream=lambda: LlmUpstream(
+        upstream=lambda _run: LlmUpstream(
             "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
         ),
         client=_recording_upstream(recorded),
-        provider_id=lambda: provider,
+        provider_id=lambda _run: provider,
     )
     with TestClient(app) as client:
         response = client.post(
@@ -339,11 +342,11 @@ class TestAirgappedHttp:
     def test_a_bodiless_model_listing_is_forwarded(self, placeholder):
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "anthropic",
+            provider_id=lambda _run: "anthropic",
         )
         with TestClient(app) as client:
             response = client.get("/v1/models", headers={"x-api-key": placeholder(airgapped=True)})
@@ -397,12 +400,12 @@ async def live_proxy(responses_upstream) -> AsyncIterator[int]:
     """The real proxy on a real local port, in front of the Responses upstream."""
     client = httpx.AsyncClient(timeout=httpx.Timeout(None))
     app = create_llm_proxy_app(
-        upstream=lambda: LlmUpstream(
+        upstream=lambda _run: LlmUpstream(
             f"http://127.0.0.1:{responses_upstream.port}",
             StaticHeadersSigning({"authorization": "Bearer REAL"}),
         ),
         client=client,
-        provider_id=lambda: "openai",
+        provider_id=lambda _run: "openai",
     )
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
