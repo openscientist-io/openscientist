@@ -23,7 +23,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
 from sqlalchemy import delete
 
-from openscientist import container_manager, exec_broker
+from openscientist import container_manager, exec_broker, exec_broker_client
 from openscientist.container_manager import get_container_manager
 from openscientist.database import async_session_local
 from openscientist.database.models.job import Job
@@ -192,8 +192,11 @@ def _clear_data_caches() -> None:
     code_exec_module._DATA_ERROR.clear()
 
 
-def _mock_broker(monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> MagicMock:
-    """Patch the broker client to return ``result``, with identity path settings."""
+def _mock_broker(
+    monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], executor_timeout: int = 240
+) -> MagicMock:
+    """Patch the broker client to return ``result``, with identity path settings and
+    ``executor_timeout`` as the job's launch env sets it."""
     broker = MagicMock(return_value=result)
     monkeypatch.setattr(code_exec_module, "execute_code_via_broker", broker)
     monkeypatch.setattr(
@@ -202,6 +205,11 @@ def _mock_broker(monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> Mag
         lambda: SimpleNamespace(
             container=SimpleNamespace(host_project_dir=None, container_app_dir="/app")
         ),
+    )
+    monkeypatch.setattr(
+        exec_broker_client,
+        "get_settings",
+        lambda: SimpleNamespace(container=SimpleNamespace(executor_timeout=executor_timeout)),
     )
     return broker
 
@@ -226,7 +234,7 @@ async def test_execute_code_python_happy_path(
     broker.assert_called_once()
     call_kwargs = broker.call_args.kwargs
     assert call_kwargs["language"] == "python"
-    assert call_kwargs["timeout"] == 60
+    assert call_kwargs["timeout"] == 240
     assert call_kwargs["job_id"] == state_job_dir.name
     # The output dir is forwarded as a host-absolute path.
     assert call_kwargs["output_dir"] == str((state_job_dir / "provenance").resolve())
@@ -255,6 +263,22 @@ async def test_execute_code_rust_happy_path(
     assert "data_path" not in call_kwargs
 
 
+async def test_execute_code_rust_asks_for_an_executor_timeout_above_its_floor(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+) -> None:
+    broker = _mock_broker(
+        monkeypatch,
+        {"success": True, "output": "42", "execution_time": 1.2, "plots": []},
+        executor_timeout=900,
+    )
+
+    await execute_code('fn main(){println!("42");}', language="rust")
+
+    assert broker.call_args.kwargs["timeout"] == 900
+
+
 async def test_execute_code_sparql_happy_path(
     monkeypatch: pytest.MonkeyPatch,
     state_job_dir: Path,
@@ -269,7 +293,7 @@ async def test_execute_code_sparql_happy_path(
 
     call_kwargs = broker.call_args.kwargs
     assert call_kwargs["language"] == "sparql"
-    assert call_kwargs["timeout"] == 60
+    assert call_kwargs["timeout"] == 240
 
 
 async def test_execute_code_invalid_language_returns_error(

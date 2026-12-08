@@ -449,3 +449,35 @@ async def test_deleting_a_message_deleted_meanwhile_says_it_no_longer_exists(
         browser.find(kind=ui.button, content="Delete message").click()
         await browser.should_see("This message no longer exists", retries=50)
         await browser.should_see("No feedback yet.")
+
+
+@pytest.mark.asyncio
+async def test_the_panel_shows_one_page_of_messages_and_counts_them_all(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    # A day apart, so the sender's daily limit counts none of them.
+    sent = datetime.now(UTC) - timedelta(days=30)
+    async with AsyncSession(test_engine) as db:
+        db.add_all(
+            UserFeedback(
+                user_id=people.sender,
+                message=f"Message {index:02d}",
+                created_at=sent + timedelta(days=index),
+            )
+            for index in range(25)
+        )
+        await db.commit()
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("Message 24", retries=50)
+        await browser.should_see("Message 05")
+        await browser.should_not_see("Message 04")
+        await browser.should_see("25 unread of 25")
+        [pages] = browser.find(ui.pagination).elements
+        pages.set_value(2)
+        await browser.should_see("Message 04", retries=50)
+        await browser.should_see("Message 00")
+        await browser.should_not_see("Message 05")
+        await browser.should_see("25 unread of 25")

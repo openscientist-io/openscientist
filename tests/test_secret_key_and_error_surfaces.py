@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from openscientist import settings as settings_module
 from openscientist import web_app
+from tests.helpers import isolate_nicegui_app_setup
 
 PLACEHOLDER = "your-64-char-hex-master-secret-here"
 GENERATED = secrets.token_hex(32)
@@ -171,8 +172,28 @@ def _skip_page_module_import(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _add_run_config() -> None:
+    web_app.app.config.add_run_config(
+        reload=False,
+        title="OpenScientist",
+        viewport="width=device-width",
+        favicon=None,
+        dark=False,
+        language=None,
+        binding_refresh_interval=0.1,
+        reconnect_timeout=3.0,
+        message_history_length=100,
+        tailwind=True,
+        unocss=None,
+        prod_js=True,
+        show_welcome_message=True,
+        markdown=False,
+    )
+
+
 def _host_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     for name in (
         "_register_openapi_docs",
         "_register_health_endpoint",
@@ -189,30 +210,17 @@ def _host_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     # The real run_with cannot re-add middleware to the shared internal app after its stack is built.
     def _fake_run_with(host, **_kwargs) -> None:
         host.mount("/", web_app.app)
-        web_app.app.config.add_run_config(
-            reload=False,
-            title="OpenScientist",
-            viewport="width=device-width",
-            favicon=None,
-            dark=False,
-            language=None,
-            binding_refresh_interval=0.1,
-            reconnect_timeout=3.0,
-            message_history_length=100,
-            tailwind=True,
-            unocss=None,
-            prod_js=True,
-            show_welcome_message=True,
-            markdown=False,
-        )
+        _add_run_config()
 
     monkeypatch.setattr(web_app.ui, "run_with", _fake_run_with)
     _skip_page_module_import(monkeypatch)
     return web_app.create_app(tmp_path / "jobs")
 
 
-def test_a_forced_500_carries_no_exception_text(monkeypatch, tmp_path: Path, caplog):
-    host_app = _host_app(monkeypatch, tmp_path)
+def _assert_a_forced_500_carries_no_exception_text(
+    monkeypatch: pytest.MonkeyPatch, asgi_app, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(web_app.app.router, "routes", list(web_app.app.routes))
     marker = "leaky-exception-text-0a1b2c"
 
     @web_app.ui.page("/secret-surface-boom")
@@ -220,7 +228,7 @@ def test_a_forced_500_carries_no_exception_text(monkeypatch, tmp_path: Path, cap
         raise RuntimeError(marker)
 
     # The ASGI stack re-raises after the error response is sent, as uvicorn swallows it.
-    transport = httpx.ASGITransport(app=host_app, raise_app_exceptions=False)
+    transport = httpx.ASGITransport(app=asgi_app, raise_app_exceptions=False)
 
     async def _get() -> httpx.Response:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -231,6 +239,27 @@ def test_a_forced_500_carries_no_exception_text(monkeypatch, tmp_path: Path, cap
     assert response.status_code == 500
     assert marker not in response.text
     assert marker in caplog.text
+
+
+def test_a_forced_500_carries_no_exception_text(monkeypatch, tmp_path: Path, caplog):
+    host_app = _host_app(monkeypatch, tmp_path)
+    _assert_a_forced_500_carries_no_exception_text(monkeypatch, host_app, caplog)
+
+
+@pytest.mark.usefixtures("web_main_environment")
+def test_a_forced_500_in_the_configuration_error_mode_carries_no_exception_text(
+    monkeypatch, tmp_path: Path, caplog
+):
+    monkeypatch.setenv("OPENSCIENTIST_SECRET_KEY", GENERATED)
+    monkeypatch.chdir(tmp_path)
+    web_app.get_settings.cache_clear()
+    monkeypatch.setattr(web_app, "_settings_error", "DATABASE_URL is not set")
+    isolate_nicegui_app_setup(monkeypatch)
+    monkeypatch.setattr(web_app, "_create_config_error_page", _noop)
+    monkeypatch.setattr(web_app, "_restrict_socket_io_origins", _noop)
+    monkeypatch.setattr(web_app.ui, "run", lambda **_kwargs: _add_run_config())
+    web_app.main(host="127.0.0.1", port=8080, jobs_dir=tmp_path / "jobs")
+    _assert_a_forced_500_carries_no_exception_text(monkeypatch, web_app.app, caplog)
 
 
 def test_socket_io_refuses_a_foreign_origin(monkeypatch, tmp_path: Path):

@@ -32,6 +32,7 @@ from openscientist.webapp_components.components.common import (
     DEFAULT_LANGUAGE,
     render_permission_badge_slot,
     render_stat_badges,
+    render_table_search,
 )
 from openscientist.webapp_components.components.dialogs import (
     owned_job_for_caller,
@@ -438,6 +439,7 @@ async def jobs_page() -> None:
                 new_job=is_configured and can_start_jobs,
                 icon="work_outline",
             )
+            my_jobs_search = render_table_search("Search your jobs by ID, question or status")
             my_jobs_table = (
                 ui.table(
                     columns=_OWNED_COLUMNS,
@@ -448,6 +450,7 @@ async def jobs_page() -> None:
                 .classes("w-full os-jobs-table")
                 .props(f"lang={DEFAULT_LANGUAGE}")
             )
+            my_jobs_table.bind_filter_from(my_jobs_search, "value")
             my_jobs = _JobList(my_jobs_table, my_jobs_empty, my_jobs_error, "your jobs")
             my_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
             my_jobs_table.add_slot("body-cell-question", render_question_slot())
@@ -483,6 +486,9 @@ async def jobs_page() -> None:
                 new_job=False,
                 icon="people_outline",
             )
+            shared_jobs_search = render_table_search(
+                "Search shared jobs by ID, question, owner or status"
+            )
             shared_jobs_table = (
                 ui.table(
                     columns=_SHARED_COLUMNS,
@@ -493,6 +499,7 @@ async def jobs_page() -> None:
                 .classes("w-full os-jobs-table")
                 .props(f"lang={DEFAULT_LANGUAGE}")
             )
+            shared_jobs_table.bind_filter_from(shared_jobs_search, "value")
             shared_jobs = _JobList(
                 shared_jobs_table, shared_jobs_empty, shared_jobs_error, "the shared jobs"
             )

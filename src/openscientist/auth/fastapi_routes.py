@@ -12,6 +12,10 @@ from string import Template
 from typing import cast
 from urllib.parse import quote
 
+from authlib.integrations.base_client.errors import (  # type: ignore[import-untyped]
+    MismatchingStateError,
+    OAuthError,
+)
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from nicegui import app
@@ -337,6 +341,9 @@ async def oauth_callback(provider: str, request: Request) -> RedirectResponse:
         logger.info("User %s logged in via %s", user.email, provider)
         return response
 
+    except MismatchingStateError:
+        logger.warning("Expired or mismatched OAuth state for %s sign-in", provider)
+        return RedirectResponse(url=_login_error_url("sign_in_expired", target), status_code=303)
     except UnverifiedEmailError:
         logger.info(
             "Refused %s sign-in because the provider did not verify the email",
@@ -348,6 +355,10 @@ async def oauth_callback(provider: str, request: Request) -> RedirectResponse:
     except HTTPException:
         raise
     except Exception as e:
+        if isinstance(e, OAuthError) and e.error == "access_denied":
+            logger.info("User cancelled %s sign-in", provider)
+            login_url = "/login" if target == HOME_PATH else f"/login?next={quote(target)}"
+            return RedirectResponse(url=login_url, status_code=303)
         logger.error("OAuth callback error: %s", e, exc_info=True)
         return RedirectResponse(url=_login_error_url("oauth_failed", target), status_code=303)
 

@@ -5,6 +5,7 @@ stops the iterations but not the report."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -245,7 +246,12 @@ async def _run_discovery(
 async def _row(run: _Run) -> dict[str, str | None]:
     async with committed(run.engine) as session:
         job = (await session.execute(select(Job).where(Job.id == UUID(run.job_id)))).scalar_one()
-    return {"status": job.status, "stop_note": job.stop_note, "error": job.error_message}
+    return {
+        "status": job.status,
+        "stop_note": job.stop_note,
+        "error": job.error_message,
+        "failed_phase": job.failed_phase,
+    }
 
 
 async def _set_status(run: _Run, status: str) -> None:
@@ -450,6 +456,105 @@ class TestDiscoveryBudgetGate:
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] == ("Job cost limit of $0.50 reached: the job has spent $1.00.")
+
+    async def test_a_job_stopped_by_its_cost_limit_writes_its_report_past_agent_plot_metadata(
+        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+    ) -> None:
+        """The proxy refuses the iteration's call at the job's cost limit, and the
+        report phase that follows reads plot metadata the agent wrote itself, with
+        a text iteration next to the executor's integer one."""
+        await set_admin_settings_row(run.engine, max_job_cost_usd=0.5)
+        provenance = run.job_dir / "provenance"
+        provenance.mkdir()
+        for stem, iteration in (("plot_1", 1), ("summary", "2")):
+            (provenance / f"{stem}.png").write_bytes(b"png")
+            (provenance / f"{stem}.json").write_text(
+                json.dumps({"iteration": iteration, "description": stem}), encoding="utf-8"
+            )
+        report_prompts: list[str] = []
+
+        async def turn(prompt: str, reset_session: bool = False) -> IterationResult:
+            if prompt.startswith("All iterations are complete."):
+                report_prompts.append(prompt)
+                (run.job_dir / "final_report.md").write_text("# Report\n", encoding="utf-8")
+                return IterationResult(
+                    outcome=TurnOutcome.COMPLETED, output="done", tool_calls=1, transcript=[]
+                )
+            if report_prompts:
+                return IterationResult(
+                    outcome=TurnOutcome.COMPLETED, output="done", tool_calls=0, transcript=[]
+                )
+            await _proxy_row(run, input_tokens=100_000, output_tokens=50_000, cost=1.0)
+            return IterationResult(
+                outcome=TurnOutcome.FAILED,
+                output="",
+                tool_calls=1,
+                transcript=[],
+                error='API Error: 400 {"type":"error","error":{"code":"budget_exceeded"}}',
+            )
+
+        executor = _executor(run)
+        executor.run_iteration = AsyncMock(side_effect=turn)
+        with (
+            patch(
+                "openscientist.orchestrator.discovery._build_agent_executor", return_value=executor
+            ),
+            patch(
+                "openscientist.orchestrator.discovery._sync_version_metadata",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "openscientist.orchestrator.report._try_generate_report_pdf",
+                new_callable=AsyncMock,
+            ),
+        ):
+            result = await run_discovery_async(run.job_dir)
+
+        assert result["status"] == "completed"
+        assert len(report_prompts) == 1
+        assert "`summary.png` (iteration 2)" in report_prompts[0]
+        row = await _row(run)
+        assert row["status"] == "completed"
+        assert row["error"] is None
+        assert row["stop_note"] == "Job cost limit of $0.50 reached: the job has spent $1.00."
+
+    async def test_an_unexpected_error_after_a_cost_limit_stop_names_the_limit_and_the_error(
+        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+    ) -> None:
+        """A report phase that raises after the limit stopped the iterations
+        records the limit, the exception's type and where it was raised, and
+        stays a report-phase failure, which keeps the findings for a rerun."""
+        await _cost_row(run, 10.0)
+        await set_admin_settings_row(run.engine, max_job_cost_usd=5.0)
+
+        def broken_prompt(*args: object, **kwargs: object) -> str:
+            raise TypeError("'<' not supported between instances of 'int' and 'str'")
+
+        with (
+            patch(
+                "openscientist.orchestrator.discovery._build_agent_executor",
+                return_value=_executor(run),
+            ),
+            patch(
+                "openscientist.orchestrator.discovery._sync_version_metadata",
+                new_callable=AsyncMock,
+            ),
+            patch("openscientist.orchestrator.report.build_report_prompt", broken_prompt),
+        ):
+            result = await run_discovery_async(run.job_dir)
+
+        assert result["status"] == "failed"
+        row = await _row(run)
+        assert row["status"] == "failed"
+        assert row["failed_phase"] == "report"
+        assert row["stop_note"] == "Job cost limit of $5.00 reached: the job has spent $10.00."
+        raising_line = broken_prompt.__code__.co_firstlineno + 1
+        assert row["error"] == (
+            "Job cost limit of $5.00 reached: the job has spent $10.00. "
+            "The report phase then failed with TypeError: "
+            "'<' not supported between instances of 'int' and 'str' "
+            f"(raised in broken_prompt at test_discovery_budget.py:{raising_line})"
+        )
 
     async def test_a_failed_turn_under_every_limit_fails_the_job(
         self, run: _Run, ask_via_broker: None, admin_settings_reader: None

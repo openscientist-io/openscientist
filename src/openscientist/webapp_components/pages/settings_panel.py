@@ -5,17 +5,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
 from nicegui import ui
 from pydantic_settings import BaseSettings
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 
+from openscientist.admin.usage_hints import Hint, load_hints
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings
 from openscientist.auth import get_current_user_id, is_current_user_admin
 from openscientist.database.models import AdminSettingChange, AdminSettings, User
+from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.providers.foundry import azure_bill
 from openscientist.settings import (
     AirgapSettings,
@@ -27,7 +32,7 @@ from openscientist.settings import (
     get_settings,
 )
 from openscientist.webapp_components.components.banners import render_alert_banner
-from openscientist.webapp_components.components.common import render_empty_state
+from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
 logger = logging.getLogger(__name__)
@@ -175,6 +180,7 @@ def _render_setting_field(
     current: AdminSettingsValues,
     numbers: dict[str, ui.number],
     no_limit: dict[str, ui.checkbox],
+    hints: Sequence[Hint],
 ) -> None:
     """One form field: value input, and one helper line with the description and the bound."""
     label, unit, rng, kind = _FIELD_BY_COLUMN[column]
@@ -197,6 +203,36 @@ def _render_setting_field(
                 ui.checkbox("No limit", value=value is None).props("dense").classes("mt-1")
             )
         ui.label(f"{_description_for(column)} ({rng})").classes("text-xs text-gray-500")
+        for hint in hints:
+            _render_hint(hint)
+
+
+def _render_hint(hint: Hint) -> None:
+    """A usage hint under its setting, the evidence first and then the advice."""
+    with (
+        ui.row()
+        .classes("w-full no-wrap items-start gap-2 mt-1 p-2 rounded bg-amber-50")
+        .style("border: 1px solid #fcd34d")
+        .props(f'data-usage-hint="{hint.setting}"')
+    ):
+        ui.icon("fa-solid fa-lightbulb", size="14px").classes("text-amber-700 mt-1")
+        with ui.column().classes("gap-1 min-w-0"):
+            ui.label(hint.evidence).classes("text-xs text-gray-800")
+            ui.label(hint.advice).classes("text-xs font-medium text-amber-900")
+
+
+async def _usage_hints(access: AdminAccess, current: AdminSettingsValues) -> dict[str, list[Hint]]:
+    """The hints keyed by setting, none when the usage cannot be read."""
+    try:
+        async with access.session() as session:
+            hints = await load_hints(session, current, datetime.now(UTC))
+    except Exception:
+        logger.exception("Failed to read the usage behind the settings hints")
+        return {}
+    by_setting: dict[str, list[Hint]] = defaultdict(list)
+    for hint in hints:
+        by_setting[hint.setting].append(hint)
+    return by_setting
 
 
 def _rejected_setting(exc: IntegrityError) -> str:
@@ -327,6 +363,7 @@ async def _render_settings(container: ui.column) -> None:
             )
             return
 
+        hints = await _usage_hints(access, current)
         with ui.card().classes("w-full p-4"):
             ui.label("Settings").classes("text-lg font-bold mb-2")
             numbers: dict[str, ui.number] = {}
@@ -350,7 +387,9 @@ async def _render_settings(container: ui.column) -> None:
                     )
                 ):
                     for column in columns:
-                        _render_setting_field(column, current, numbers, no_limit)
+                        _render_setting_field(
+                            column, current, numbers, no_limit, hints.get(column, ())
+                        )
 
             ui.label("Connection").classes("text-subtitle2 font-bold text-gray-700 mt-4")
             with ui.row().classes("w-full items-start gap-4"):
@@ -384,38 +423,38 @@ async def _render_settings(container: ui.column) -> None:
                 ui.button("Save", icon="save", on_click=save).props("color=primary")
 
         history = ui.column().classes("w-full")
-        await _load_history(access, history)
+        await _load_history(history)
 
 
-async def _load_history(access: AdminAccess, container: ui.column) -> None:
-    with container:
-        ui.label("Change history").classes("text-lg font-bold")
-        try:
-            async with access.session() as session:
-                stmt = (
-                    select(AdminSettingChange, User)
-                    .outerjoin(User, User.id == AdminSettingChange.changed_by)
-                    .order_by(
-                        AdminSettingChange.changed_at.desc(),
-                        AdminSettingChange.id.desc(),
-                    )
-                    .limit(100)
-                )
-                rows = (await session.execute(stmt)).all()
-        except Exception as exc:
-            logger.error("Failed to load the settings history: %s", exc, exc_info=True)
-            render_alert_banner(
-                title="Error",
-                message="Failed to load the change history. Check server logs.",
-                severity="error",
-            )
-            return
+def _history_query(search: str) -> Select[tuple[AdminSettingChange, User]]:
+    """The setting changes whose setting, values or author holds ``search``."""
+    listed = select(AdminSettingChange, User).outerjoin(
+        User, User.id == AdminSettingChange.changed_by
+    )
+    if search:
+        listed = listed.where(
+            contains(AdminSettingChange.setting, search)
+            | contains(AdminSettingChange.old_value, search)
+            | contains(AdminSettingChange.new_value, search)
+            | contains(User.name, search)
+            | contains(User.email, search)
+        )
+    return listed
 
-        if not rows:
-            render_empty_state("No settings have been changed yet.")
-            return
 
-        table_rows = [
+async def _history_page(search: str, offset: int, limit: int) -> TablePage | None:
+    access = await admin_access()
+    if access is None:
+        return None
+    listed = _history_query(search)
+    async with access.session() as session:
+        total = await count_rows(session, listed)
+        changes = await session.execute(
+            listed.order_by(AdminSettingChange.changed_at.desc(), AdminSettingChange.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        rows = [
             {
                 "id": str(change.id),
                 "when": change.changed_at.strftime("%Y-%m-%d %H:%M"),
@@ -424,9 +463,16 @@ async def _load_history(access: AdminAccess, container: ui.column) -> None:
                 "old": change.old_value or "",
                 "new": change.new_value or "",
             }
-            for change, user in rows
+            for change, user in changes.tuples()
         ]
-        ui.table(
+    return TablePage(rows, total)
+
+
+async def _load_history(container: ui.column) -> None:
+    with container:
+        ui.label("Change history").classes("text-lg font-bold")
+        history = PagedTable(
+            _history_page,
             columns=[
                 {"name": "when", "label": "When", "field": "when", "align": "left"},
                 {"name": "who", "label": "Who", "field": "who", "align": "left"},
@@ -434,9 +480,12 @@ async def _load_history(access: AdminAccess, container: ui.column) -> None:
                 {"name": "old", "label": "Old", "field": "old", "align": "left"},
                 {"name": "new", "label": "New", "field": "new", "align": "left"},
             ],
-            rows=table_rows,
             row_key="id",
-        ).classes("w-full")
+            search_placeholder="Search changes by setting, value or admin",
+            empty_message="No settings have been changed yet.",
+            error_message="Failed to load the change history. Check server logs.",
+        )
+    await history.reload()
 
 
 def _who(user: User | None) -> str:

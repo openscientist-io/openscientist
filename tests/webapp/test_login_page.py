@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from nicegui import app, ui
+from nicegui.testing import user_simulation
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -86,3 +87,17 @@ async def test_the_login_page_shows_the_form_without_a_cookie(
         await _build_login_page()
     assert app.storage.user.get("authenticated") is None
     assert [e for e in client.layout.descendants() if isinstance(e, ui.card)]
+
+
+@pytest.mark.asyncio
+async def test_expired_sign_in_message() -> None:
+    async with user_simulation(root=login_page) as browser:
+        await browser.open("/?error=sign_in_expired")
+        await browser.should_see("Your sign-in expired, please try again")
+
+
+@pytest.mark.asyncio
+async def test_unknown_sign_in_message_is_not_reflected() -> None:
+    async with user_simulation(root=login_page) as browser:
+        await browser.open("/?error=untrusted-message")
+        await browser.should_not_see("untrusted-message")

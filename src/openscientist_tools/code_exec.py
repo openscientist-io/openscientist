@@ -16,7 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from openscientist.code_executor import format_execution_result
-from openscientist.exec_broker_client import BrokerError, execute_code_via_broker
+from openscientist.exec_broker_client import (
+    BrokerError,
+    execute_code_via_broker,
+    requested_timeout,
+)
 from openscientist.file_loader import get_file_info, load_data_file
 from openscientist.job_container.utils import to_host_path
 from openscientist.knowledge_state import KnowledgeState
@@ -177,7 +181,7 @@ async def execute_code(code: str, language: str = "python", description: str = "
                 data_files=data_files,
                 description=description,
                 iteration=int(ks.data["iteration"]),
-                timeout=60,
+                timeout=requested_timeout(language),
             )
         else:
             result = await asyncio.to_thread(
@@ -188,7 +192,7 @@ async def execute_code(code: str, language: str = "python", description: str = "
                 output_dir=host_output_dir,
                 description=description,
                 iteration=int(ks.data["iteration"]),
-                timeout=300 if language == "rust" else 60,
+                timeout=requested_timeout(language),
             )
     except BrokerError as exc:
         return f"❌ ERROR: code execution service unavailable: {exc}"

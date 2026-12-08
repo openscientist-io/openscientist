@@ -10,6 +10,7 @@ from nicegui import ui
 from sqlalchemy import select
 
 from openscientist.database.models import User
+from openscientist.database.search import contains
 from openscientist.job.types import JobStatus
 from openscientist.webapp_components.utils.permissions import admin_access
 
@@ -174,6 +175,26 @@ def render_empty_state(message: str) -> None:
     ui.label(message).classes("text-gray-500 text-center p-8")
 
 
+def render_table_search(
+    placeholder: str, on_search: Callable[[str], Awaitable[None]] | None = None
+) -> ui.input:
+    """The search box placed directly above a table.
+
+    A table that fetches its rows from the database passes ``on_search``, which
+    hears the text once typing pauses. A table holding every row already filters
+    them in the browser with ``table.bind_filter_from(search, "value")``. The box
+    lives outside whatever the table is rebuilt in, so a rebuild keeps the text.
+    """
+    search = ui.input(placeholder=placeholder).props("clearable outlined dense debounce=300")
+    search.classes("w-full max-w-md")
+    with search.add_slot("prepend"):
+        ui.icon("search")
+    if on_search is not None:
+        run_search = on_search
+        search.on_value_change(lambda event: run_search(event.value or ""))
+    return search
+
+
 def render_permission_badge_slot() -> str:
     """Quasar slot template rendering the permission level as a colored badge."""
     return r"""
@@ -293,7 +314,7 @@ async def render_user_search(
             async with access.session() as session:
                 stmt = (
                     select(User)
-                    .where(User.email.ilike(f"%{query}%") | User.name.ilike(f"%{query}%"))
+                    .where(contains(User.email, query) | contains(User.name, query))
                     .limit(10)
                 )
                 result = await session.execute(stmt)

@@ -23,6 +23,7 @@ from openscientist.database.models import Administrator, Session, User
 from openscientist.webapp_components.pages import settings_panel
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.db_outage import Forwarder
+from tests.helpers import isolate_nicegui_app_setup
 from tests.test_web_app_factory import _skip_page_module_import
 from tests.webapp.conftest import ServedPage
 
@@ -56,6 +57,7 @@ def _host_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     """The real host app, with the registrations the static route does not
     depend on switched off the way the factory tests do."""
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     for name in (
         "_register_health_endpoint",
         "_register_robots_txt",

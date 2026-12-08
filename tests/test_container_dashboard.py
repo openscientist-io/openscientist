@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import logging
+from contextlib import closing
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.testclient import TestClient
 
 import docker
 from openscientist.database.models import Job, User
-from openscientist.job_container.launcher_client import LauncherUnavailableError
+from openscientist.job_container.launcher_client import LauncherClient, LauncherUnavailableError
 from openscientist.webapp_components.components.common import format_uptime
 from openscientist.webapp_components.utils.container_dashboard import (
     _parse_container_stats,
     collect_dashboard_data,
 )
 from openscientist.webapp_components.utils.permissions import AdminAccess
+from openscientist_launcher.api import Server, create_app
 from tests.helpers import fake_admin_session
 from tests.launcher import (
     EXECUTOR_IMAGE,
@@ -26,6 +31,7 @@ from tests.launcher import (
     executor_image_problem,
     image_digest,
 )
+from tests.test_launcher_validation import _config
 
 LAUNCHER_PATCH = "openscientist.webapp_components.utils.container_dashboard.LauncherClient"
 ADMIN_SESSION_PATCH = "openscientist.webapp_components.utils.permissions.get_admin_session"
@@ -244,6 +250,82 @@ class TestCollectDashboardGrouping:
         # the real job's container groups, proving the job map came from the database
         assert len(data.job_groups) == 1
         assert data.job_groups[0].job_id == str(test_job.id)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("vanish_during", ["list", "stats"])
+    @pytest.mark.parametrize("missing", [True, False])
+    async def test_vanished_container_keeps_other_containers(
+        self,
+        db_session: AsyncSession,
+        test_job: Job,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        vanish_during: str,
+        missing: bool,
+    ) -> None:
+        inspected: set[str] = set()
+
+        def inspect_container(container_id: str) -> dict[str, object]:
+            if container_id == "gone" and (vanish_during == "list" or container_id in inspected):
+                error = docker.errors.NotFound if missing else docker.errors.APIError
+                raise error("container not found" if missing else "daemon failure")
+            inspected.add(container_id)
+            return {
+                "Id": container_id,
+                "Name": f"/{container_id}",
+                "Created": "2026-01-15T10:00:00Z",
+                "State": {"Status": "running"},
+                "Config": {
+                    "Labels": {
+                        "openscientist.launcher": "test",
+                        "openscientist.type": "executor",
+                        "openscientist.job_id": str(test_job.id),
+                    }
+                },
+            }
+
+        with (
+            closing(docker.DockerClient(version="1.45")) as docker_client,
+            patch("openscientist_launcher.api.docker.from_env", return_value=docker_client),
+            patch.object(
+                docker_client.api, "containers", return_value=[{"Id": "gone"}, {"Id": "kept"}]
+            ),
+            patch.object(docker_client.api, "inspect_container", side_effect=inspect_container),
+            patch.object(docker_client.api, "stats", return_value={}),
+            patch.object(Server, "health", return_value={"docker": True, "images": {}}),
+            TestClient(create_app(_config(tmp_path))) as http_client,
+        ):
+            client = LauncherClient("/unused.sock")
+            try:
+                with (
+                    patch.object(client._http, "request", side_effect=http_client.request),
+                    patch(ADMIN_SESSION_PATCH, fake_admin_session(db_session)),
+                    patch(LAUNCHER_PATCH, return_value=client),
+                    caplog.at_level(logging.DEBUG),
+                ):
+                    data = await collect_dashboard_data(AdminAccess())
+            finally:
+                client._http.close()
+
+        if not missing:
+            if vanish_during == "list":
+                assert data.error_message is not None
+                assert any(
+                    record.levelno == logging.ERROR and record.exc_info for record in caplog.records
+                )
+            else:
+                assert data.error_message is None
+                assert [container.name for container in data.job_groups[0].executor_containers] == [
+                    "gone",
+                    "kept",
+                ]
+                assert any(record.exc_info for record in caplog.records)
+            return
+
+        assert data.error_message is None
+        assert [container.name for container in data.job_groups[0].executor_containers] == ["kept"]
+        assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+        assert not [record for record in caplog.records if record.exc_info]
 
 
 @pytest.mark.integration

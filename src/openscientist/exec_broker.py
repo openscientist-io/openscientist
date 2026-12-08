@@ -25,7 +25,7 @@ from openscientist.budget import check_budget
 from openscientist.container_manager import ContainerManager, get_container_manager
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import get_admin_session
-from openscientist.exec_broker_client import EXEC_TOKEN_HEADER
+from openscientist.exec_broker_client import EXEC_TOKEN_HEADER, RUST_MIN_TIMEOUT_SECONDS
 from openscientist.job_container.secrets import broker_accepts
 from openscientist.job_container.utils import HostPathSettings, to_container_path
 from openscientist.job_manager import _effective_model
@@ -39,8 +39,6 @@ _SUPPORTED_LANGUAGES = frozenset({"python", "rust", "sparql"})
 _EXEC_REQUEST_LIMIT = 1024 * 1024
 _BUDGET_REQUEST_LIMIT = 4096
 
-# Rust execution is compile-bound, so its cap never undercuts the tool's window.
-_RUST_MIN_TIMEOUT_SECONDS = 300
 
 # The executor runs untrusted code, so the result it hands back stays small.
 _RESULT_FIELD_LIMIT = 10_000
@@ -144,7 +142,7 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
                 return Response("the admin settings could not be read", status_code=500)
             cap = admin.executor_timeout_seconds
             if language == "rust":
-                cap = max(cap, _RUST_MIN_TIMEOUT_SECONDS)
+                cap = max(cap, RUST_MIN_TIMEOUT_SECONDS)
             timeout = min(int(raw_timeout), cap)
 
         data_path_raw = body.get("data_path")

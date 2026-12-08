@@ -40,7 +40,7 @@ src/
 │   ├── llm_proxy.py      # Key-replacement proxy between job containers and the provider
 │   ├── exec_broker.py    # Runs a job container's code without the Docker socket
 │   ├── settings.py       # Pydantic settings
-│   └── web_app.py        # Main application entry point
+│   └── web_app/          # Main application, started by its __main__
 ├── openscientist_tools/  # MCP server with the agent's tools, run inside the job container
 └── openscientist_executor/ # Runs model-written code inside the executor container
 ```
@@ -118,7 +118,7 @@ async with user_simulation(root=some_page) as browser:
 
 ## UI Component Reuse
 
-**Component reuse is critical.** All UI elements with similar functionality MUST use shared components from the `src/openscientist/webapp_components/components/` package (`agent_markdown`, `badges`, `banners`, `common`, `dialogs`, `job_table`, `navigation`, `notifications`).
+**Component reuse is critical.** All UI elements with similar functionality MUST use shared components from the `src/openscientist/webapp_components/components/` package (`agent_markdown`, `badges`, `banners`, `common`, `dialogs`, `job_table`, `navigation`, `notifications`, `paged_table`).
 
 ### Error Banners
 
@@ -145,6 +145,14 @@ render_alert_banner(
 ### Status Badges
 
 Use `render_status_cell_slot()` for job status display in tables and `STATUS_COLORS` elsewhere.
+
+### Paged Tables
+
+A table over a database list that can grow uses `PagedTable` from `openscientist.webapp_components.components.paged_table`. Its loader takes the search text, an offset and a limit and returns a `TablePage` with one page of rows and the total from a SQL count (`count_rows` in `openscientist.database.paging`), so the browser only ever holds one page.
+
+### Table Search
+
+Every table has the search box from `render_table_search` in `openscientist.webapp_components.components.common` directly above it. `PagedTable` renders it itself. A table fetched from the database passes `on_search` and matches with `contains` from `openscientist.database.search`, which escapes `%` and `_`. Each searched column needs a trigram index (`gin_trgm_ops`), and a search across a join is a `union` of one select per table so each table uses its own index. A table whose rows are all in the browser binds its filter to the box instead.
 
 ### Agent Markdown
 

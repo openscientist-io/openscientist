@@ -27,6 +27,7 @@ from openscientist.settings import (
     FileSettings,
     Settings,
 )
+from openscientist.webapp_components.components import paged_table
 from openscientist.webapp_components.pages import settings_panel
 from openscientist.webapp_components.utils import permissions
 from openscientist.webapp_components.utils.permissions import AdminAccess
@@ -319,10 +320,16 @@ class _HistoryResult:
     def all(self) -> list[tuple[AdminSettingChange, User | None]]:
         return []
 
+    def tuples(self) -> list[tuple[AdminSettingChange, User | None]]:
+        return []
+
 
 class _HistorySession:
     async def execute(self, stmt: Select) -> _HistoryResult:
         return _HistoryResult()
+
+    async def scalar(self, stmt: Select) -> int:
+        return 0
 
 
 @asynccontextmanager
@@ -396,11 +403,13 @@ async def test_the_airgap_switch_is_disabled_exactly_when_the_floor_locks_it(
         "current_admin_settings",
         AsyncMock(return_value=_panel_values(airgap_locked)),
     )
-    monkeypatch.setattr(permissions, "get_admin_session", _history_session())
+    monkeypatch.setattr(permissions, "get_admin_session", _history_session)
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
-        patch.object(settings_panel, "render_empty_state", MagicMock()),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
+        patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
     ):
         await settings_panel.render_settings_panel()
@@ -424,11 +433,13 @@ async def test_each_field_shows_the_description_from_settings(
         "current_admin_settings",
         AsyncMock(return_value=_panel_values(airgap_locked=False)),
     )
-    monkeypatch.setattr(permissions, "get_admin_session", _history_session())
+    monkeypatch.setattr(permissions, "get_admin_session", _history_session)
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
-        patch.object(settings_panel, "render_empty_state", MagicMock()),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
+        patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
     ):
         await settings_panel.render_settings_panel()
@@ -569,8 +580,10 @@ async def test_a_load_failure_shows_an_error_banner_instead_of_the_form(
     banner = MagicMock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", banner),
-        patch.object(settings_panel, "render_empty_state", MagicMock()),
+        patch.object(paged_table, "render_empty_state", MagicMock()),
     ):
         await settings_panel.render_settings_panel()
 
@@ -596,7 +609,9 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
-        patch.object(settings_panel, "render_empty_state", MagicMock()),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
+        patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
     ):
         await settings_panel.render_settings_panel()
@@ -635,7 +650,9 @@ async def test_a_missing_value_changes_nothing(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
-        patch.object(settings_panel, "render_empty_state", MagicMock()),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
+        patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
     ):
         await settings_panel.render_settings_panel()
@@ -667,7 +684,9 @@ async def test_a_rejected_save_changes_nothing(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
-        patch.object(settings_panel, "render_empty_state", MagicMock()),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
+        patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
     ):
         await settings_panel.render_settings_panel()
@@ -723,12 +742,14 @@ async def test_the_change_history_lists_each_change_with_its_changer(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
-        patch.object(settings_panel, "render_empty_state", MagicMock()),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
+        patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
     ):
         await settings_panel.render_settings_panel()
 
-    rows = mock_ui.table.call_args.kwargs["rows"]
+    rows = mock_ui.table.return_value.classes.return_value.rows
     assert [row["who"] for row in rows] == ["Unknown", "author@example.com"]
     assert [row["setting"] for row in rows] == ["Air-gap", "Agent CPU"]
     assert [row["old"] for row in rows] == ["off", "2.0"]
@@ -749,7 +770,9 @@ async def test_an_empty_history_shows_the_empty_state(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
-        patch.object(settings_panel, "render_empty_state", empty),
+        patch.object(paged_table, "ui", mock_ui),
+        patch.object(paged_table, "render_table_search", MagicMock()),
+        patch.object(paged_table, "render_empty_state", empty),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
     ):
         await settings_panel.render_settings_panel()

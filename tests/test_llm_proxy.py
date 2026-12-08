@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 import os
 import socket
 from datetime import UTC, datetime, timedelta
@@ -609,6 +610,84 @@ def _recording_upstream(recorded: list[dict]) -> httpx.AsyncClient:
         ]
     )
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
+
+
+@pytest.mark.parametrize("protocol", ["h11", "httptools"])
+@pytest.mark.parametrize(
+    ("failure", "content_type", "quiet"),
+    [
+        (httpx.RemoteProtocolError, "text/event-stream", True),
+        (httpx.ReadError, "text/event-stream", True),
+        (ValueError, "text/event-stream", False),
+        (httpx.RemoteProtocolError, "application/json", False),
+    ],
+)
+async def test_upstream_stream_failure_keeps_transport_abort_without_traceback(
+    failure, content_type, quiet, protocol, test_engine, placeholder_for, caplog
+):
+    from tests.test_llm_call_timings import _START, _events, _job, _streaming, _timing
+
+    async def handler(request):
+        response = await _streaming([_events(_START), failure("incomplete upstream body")])(request)
+        response.headers["content-type"] = content_type
+        return response
+
+    async with _job(test_engine) as job:
+        upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        app = create_llm_proxy_app(
+            upstream=lambda: LlmUpstream(
+                "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
+            ),
+            client=upstream,
+            provider_id=lambda: "anthropic",
+        )
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = _NoSignalServer(
+                Config(app, log_config=None, lifespan="off", http=protocol, ws="none")
+            )
+            task = asyncio.create_task(server.serve(sockets=[listener]))
+            try:
+                async with asyncio.timeout(10):
+                    while not server.started:
+                        await asyncio.sleep(0.01)
+                with caplog.at_level(logging.WARNING):
+                    async with httpx.AsyncClient() as client:
+                        with pytest.raises(httpx.RemoteProtocolError, match="incomplete chunked"):
+                            await client.post(
+                                f"http://127.0.0.1:{port}/v1/messages",
+                                headers={"x-api-key": placeholder_for(str(job.id))},
+                                json={
+                                    "model": "claude-sonnet-4-6",
+                                    "messages": [],
+                                    "max_tokens": 10,
+                                    "stream": True,
+                                },
+                            )
+                timing = await _timing(test_engine, job)
+                assert timing.ended == "upstream_ended_early"
+                assert timing.cost_record_id is not None
+                errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
+                if not quiet:
+                    assert len(errors) == 1
+                    assert errors[0].exc_info is not None
+                    assert isinstance(errors[0].exc_info[1], failure)
+                    return
+                assert not errors
+                warnings = [
+                    record
+                    for record in caplog.records
+                    if record.levelno == logging.WARNING
+                    and record.name in {"openscientist.llm_proxy", "uvicorn.error"}
+                ]
+                assert len(warnings) == 1
+                assert str(job.id) in warnings[0].getMessage()
+                assert warnings[0].exc_info is None
+            finally:
+                server.should_exit = True
+                await asyncio.wait_for(task, 10)
+                await upstream.aclose()
 
 
 class TestProxyForwarding:
@@ -1491,6 +1570,7 @@ class TestRunnerInjection:
             database_url="postgresql://agent",
             exec_token="job-1.exec",
             airgapped=False,
+            executor_timeout_seconds=120,
         )
         assert env["ANTHROPIC_BASE_URL"] == "http://openscientist:8081"
         assert env["ANTHROPIC_API_KEY"] == "job-1.tok"

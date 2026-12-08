@@ -1,18 +1,22 @@
 """Billing and cost tracking panel."""
 
 import logging
+from typing import Any
 
 from nicegui import ui
-from sqlalchemy import func, select
+from sqlalchemy import Select, Text, func, select
 
 from openscientist.admin_settings import current_admin_settings
 from openscientist.budget import check_budget, project_spend, warning_limit_reached
 from openscientist.database.models import CostRecord, User
+from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.providers import get_provider
 from openscientist.webapp_components.components.common import (
     render_empty_state,
     render_stat_badges,
 )
+from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
 logger = logging.getLogger(__name__)
@@ -40,30 +44,117 @@ def _iteration_label(record: CostRecord) -> str:
     return record.operation_type if record.operation_type in ("report", "chat") else ""
 
 
-async def _render_db_cost_section(access: AdminAccess) -> None:
-    """Query CostRecord and display per-job cost breakdown."""
-    async with access.session() as session:
-        records = await session.execute(select(CostRecord).order_by(CostRecord.created_at.desc()))
-        cost_records = records.scalars().all()
+_NO_COST_RECORDS = "No cost records yet. Costs are recorded per model call by the LLM proxy."
 
-    if not cost_records:
-        render_empty_state(
-            "No cost records yet. Costs are recorded per model call by the LLM proxy."
+# Short headers and the dense prop keep the table inside its card at narrow
+# widths; the table scrolls horizontally inside the card if it still overflows.
+_COST_COLUMNS = [
+    {"name": "job_id", "label": "Job", "field": "job_id", "align": "left"},
+    {"name": "iteration", "label": "It.", "field": "iteration", "align": "right"},
+    {"name": "model", "label": "Model", "field": "model", "align": "left"},
+    {"name": "provider", "label": "Prov.", "field": "provider", "align": "left"},
+    {"name": "input_tokens", "label": "In", "field": "input_tokens", "align": "right"},
+    {"name": "output_tokens", "label": "Out", "field": "output_tokens", "align": "right"},
+    {
+        "name": "cache_read_tokens",
+        "label": "Cache R",
+        "field": "cache_read_tokens",
+        "align": "right",
+    },
+    {
+        "name": "cache_write_tokens",
+        "label": "Cache W",
+        "field": "cache_write_tokens",
+        "align": "right",
+    },
+    {
+        "name": "reasoning_tokens",
+        "label": "Reason",
+        "field": "reasoning_tokens",
+        "align": "right",
+    },
+    {"name": "cost_usd", "label": "Cost", "field": "cost_usd", "align": "right"},
+    {"name": "created_at", "label": "Date", "field": "created_at", "align": "left"},
+]
+
+
+def _cost_row(record: CostRecord) -> dict[str, Any]:
+    return {
+        "id": str(record.id),
+        "job_id": "..." + str(record.job_id)[-8:] if record.job_id is not None else "Deleted job",
+        "iteration": _iteration_label(record),
+        "model": record.model,
+        "provider": record.provider,
+        "input_tokens": record.input_tokens,
+        "output_tokens": record.output_tokens,
+        "cache_read_tokens": record.cache_read_tokens,
+        "cache_write_tokens": record.cache_write_tokens,
+        "reasoning_tokens": record.reasoning_tokens,
+        "cost_usd": f"${record.cost_usd:.4f}",
+        "created_at": record.created_at.strftime("%Y-%m-%d %H:%M"),
+    }
+
+
+def _cost_records_query(search: str) -> Select[tuple[CostRecord]]:
+    """The cost records whose job id, model or provider holds ``search``."""
+    listed = select(CostRecord)
+    if search:
+        listed = listed.where(
+            contains(CostRecord.job_id.cast(Text), search)
+            | contains(CostRecord.model, search)
+            | contains(CostRecord.provider, search)
         )
-        return
+    return listed
 
-    total_input = sum(r.input_tokens for r in cost_records)
-    total_output = sum(r.output_tokens for r in cost_records)
-    total_cache_read = sum(r.cache_read_tokens for r in cost_records)
-    total_cache_write = sum(r.cache_write_tokens for r in cost_records)
-    total_reasoning = sum(r.reasoning_tokens for r in cost_records)
-    total_cost = sum(r.cost_usd for r in cost_records)
+
+async def _cost_record_page(search: str, offset: int, limit: int) -> TablePage | None:
+    access = await admin_access()
+    if access is None:
+        return None
+    listed = _cost_records_query(search)
+    async with access.session() as session:
+        total = await count_rows(session, listed)
+        page = await session.execute(
+            listed.order_by(CostRecord.created_at.desc(), CostRecord.id).offset(offset).limit(limit)
+        )
+        return TablePage([_cost_row(record) for record in page.scalars()], total)
+
+
+async def _render_db_cost_section(access: AdminAccess) -> None:
+    """The ledger's totals over every record, and its records a page at a time."""
+    async with access.session() as session:
+        totals = (
+            await session.execute(
+                select(
+                    func.count(CostRecord.id),
+                    func.coalesce(func.sum(CostRecord.input_tokens), 0),
+                    func.coalesce(func.sum(CostRecord.output_tokens), 0),
+                    func.coalesce(func.sum(CostRecord.cache_read_tokens), 0),
+                    func.coalesce(func.sum(CostRecord.cache_write_tokens), 0),
+                    func.coalesce(func.sum(CostRecord.reasoning_tokens), 0),
+                    func.coalesce(func.sum(CostRecord.cost_usd), 0),
+                )
+            )
+        ).one()
+    (
+        records,
+        total_input,
+        total_output,
+        total_cache_read,
+        total_cache_write,
+        total_reasoning,
+        cost,
+    ) = totals
+
+    if not records:
+        render_empty_state(_NO_COST_RECORDS)
+        return
 
     # Every bucket that cost_usd prices is shown, otherwise the cost per token
     # reads as nonsense: cached reads usually dominate an agentic run.
     render_stat_badges(
         [
-            ("Total Cost", f"${total_cost:.4f}", "green"),
+            ("Total Cost", f"${cost:.4f}", "green"),
             ("Input Tokens", f"{total_input:,}", "blue"),
             ("Output Tokens", f"{total_output:,}", "orange"),
             ("Cache Read", f"{total_cache_read:,}", "purple"),
@@ -71,66 +162,47 @@ async def _render_db_cost_section(access: AdminAccess) -> None:
             ("Reasoning", f"{total_reasoning:,}", "pink"),
         ]
     )
-
-    # Short headers and the dense prop keep the table inside its card at narrow
-    # widths; the table scrolls horizontally inside the card if it still overflows.
-    columns = [
-        {"name": "job_id", "label": "Job", "field": "job_id", "align": "left"},
-        {"name": "iteration", "label": "It.", "field": "iteration", "align": "right"},
-        {"name": "model", "label": "Model", "field": "model", "align": "left"},
-        {"name": "provider", "label": "Prov.", "field": "provider", "align": "left"},
-        {"name": "input_tokens", "label": "In", "field": "input_tokens", "align": "right"},
-        {"name": "output_tokens", "label": "Out", "field": "output_tokens", "align": "right"},
-        {
-            "name": "cache_read_tokens",
-            "label": "Cache R",
-            "field": "cache_read_tokens",
-            "align": "right",
-        },
-        {
-            "name": "cache_write_tokens",
-            "label": "Cache W",
-            "field": "cache_write_tokens",
-            "align": "right",
-        },
-        {
-            "name": "reasoning_tokens",
-            "label": "Reason",
-            "field": "reasoning_tokens",
-            "align": "right",
-        },
-        {"name": "cost_usd", "label": "Cost", "field": "cost_usd", "align": "right"},
-        {"name": "created_at", "label": "Date", "field": "created_at", "align": "left"},
-    ]
-    rows = [
-        {
-            "id": str(r.id),
-            "job_id": "..." + str(r.job_id)[-8:] if r.job_id is not None else "Deleted job",
-            "iteration": _iteration_label(r),
-            "model": r.model,
-            "provider": r.provider,
-            "input_tokens": r.input_tokens,
-            "output_tokens": r.output_tokens,
-            "cache_read_tokens": r.cache_read_tokens,
-            "cache_write_tokens": r.cache_write_tokens,
-            "reasoning_tokens": r.reasoning_tokens,
-            "cost_usd": f"${r.cost_usd:.4f}",
-            "created_at": r.created_at.strftime("%Y-%m-%d %H:%M"),
-        }
-        for r in cost_records
-    ]
-    ui.table(columns=columns, rows=rows, row_key="id").props("dense").classes("w-full")
+    ledger = PagedTable(
+        _cost_record_page,
+        columns=_COST_COLUMNS,
+        row_key="id",
+        search_placeholder="Search cost records by job ID, model or provider",
+        empty_message=_NO_COST_RECORDS,
+        error_message="Failed to load the cost records. Check server logs.",
+        dense=True,
+    )
+    await ledger.reload()
 
 
-async def _render_user_cost_section(access: AdminAccess) -> None:
-    """Show each user's lifetime expenditure, including deleted jobs."""
+def _expenditure_by_user(search: str = "") -> Select[Any]:
+    """Each user's lifetime spend, deleted users and unassigned records together,
+    or only the users whose name or email holds ``search``."""
+    listed = (
+        select(
+            CostRecord.user_id,
+            User.name,
+            User.email,
+            func.sum(CostRecord.cost_usd).label("cost"),
+        )
+        .outerjoin(User, User.id == CostRecord.user_id)
+        .group_by(CostRecord.user_id, User.name, User.email)
+    )
+    if search:
+        listed = listed.where(contains(User.name, search) | contains(User.email, search))
+    return listed
+
+
+async def _expenditure_page(search: str, offset: int, limit: int) -> TablePage | None:
+    access = await admin_access()
+    if access is None:
+        return None
+    listed = _expenditure_by_user(search)
     async with access.session() as session:
-        total = func.sum(CostRecord.cost_usd)
-        result = await session.execute(
-            select(CostRecord.user_id, User.name, User.email, total)
-            .outerjoin(User, User.id == CostRecord.user_id)
-            .group_by(CostRecord.user_id, User.name, User.email)
-            .order_by(total.desc())
+        total = await count_rows(session, listed)
+        page = await session.execute(
+            listed.order_by(func.sum(CostRecord.cost_usd).desc(), CostRecord.user_id)
+            .offset(offset)
+            .limit(limit)
         )
         rows = [
             {
@@ -140,18 +212,31 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
                 else "Deleted user or unassigned",
                 "cost_usd": f"${cost:.4f}",
             }
-            for user_id, name, email, cost in result
+            for user_id, name, email, cost in page
         ]
-    if rows:
-        ui.label("Lifetime Expenditure by User").classes("text-h6")
-        ui.table(
-            columns=[
-                {"name": "user", "label": "User", "field": "user", "align": "left"},
-                {"name": "cost_usd", "label": "Cost", "field": "cost_usd", "align": "right"},
-            ],
-            rows=rows,
-            row_key="user_id",
-        ).props("dense").classes("w-full")
+    return TablePage(rows, total)
+
+
+async def _render_user_cost_section(access: AdminAccess) -> None:
+    """Show each user's lifetime expenditure, including deleted jobs."""
+    async with access.session() as session:
+        spenders = await count_rows(session, _expenditure_by_user())
+    if not spenders:
+        return
+    ui.label("Lifetime Expenditure by User").classes("text-h6")
+    expenditure = PagedTable(
+        _expenditure_page,
+        columns=[
+            {"name": "user", "label": "User", "field": "user", "align": "left"},
+            {"name": "cost_usd", "label": "Cost", "field": "cost_usd", "align": "right"},
+        ],
+        row_key="user_id",
+        search_placeholder="Search spenders by name or email",
+        empty_message=_NO_COST_RECORDS,
+        error_message="Failed to load the expenditure by user. Check server logs.",
+        dense=True,
+    )
+    await expenditure.reload()
 
 
 async def _render_project_budget_section() -> None:

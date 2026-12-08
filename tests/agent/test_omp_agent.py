@@ -11,9 +11,11 @@ import json
 import os
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from openscientist import exec_broker_client
 from openscientist.agent.base import AgentConfig, TurnOutcome
 from openscientist.agent.omp_agent import OmpAgent
 from openscientist.exceptions import McpToolsUnavailableError
@@ -388,6 +390,18 @@ class TestMcpConfig:
         assert server["cwd"] == str(tmp_path.resolve())
         assert server["env"]["OPENSCIENTIST_JOB_ID"] == tmp_path.resolve().name
         assert server["env"]["OPENSCIENTIST_USE_HYPOTHESES"] == "1"
+
+    def test_tool_calls_outlast_the_executor_timeout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            exec_broker_client,
+            "get_settings",
+            lambda: SimpleNamespace(container=SimpleNamespace(executor_timeout=900)),
+        )
+        _agent(tmp_path)._write_mcp_config()
+        cfg = json.loads((tmp_path / ".omp" / "mcp.json").read_text())
+        assert cfg["mcpServers"]["openscientist-tools"]["timeout"] == 1_020_000
 
     def test_inherited_env_is_referenced_by_name_not_value(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -217,7 +217,7 @@ async def new_job_page() -> None:
     user_id = get_current_user_id()
     client = ui.context.client
     session_id = _build_upload_session_id(user_id, client)
-    client.on_disconnect(lambda: clear_uploaded_files(session_id))
+    client.on_delete(lambda: clear_uploaded_files(session_id))
 
     is_configured, provider_name, config_errors = check_provider_config()
     admin = await current_admin_settings()

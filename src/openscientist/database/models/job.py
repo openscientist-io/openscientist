@@ -145,6 +145,7 @@ class Job(UUIDv7Mixin, Base):
     ended_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+        index=True,
         comment="When the job last ended, for the balancing scheduler",
     )
 

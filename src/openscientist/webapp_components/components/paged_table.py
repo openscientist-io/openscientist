@@ -1,0 +1,158 @@
+"""A table that holds one page of rows and fetches every page from the database,
+so a long list never reaches the browser whole, with the search box above it."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
+from typing import Any
+
+from nicegui import ui
+from nicegui.events import GenericEventArguments
+
+from openscientist.webapp_components.components.banners import render_alert_banner
+from openscientist.webapp_components.components.common import (
+    render_empty_state,
+    render_table_search,
+)
+
+logger = logging.getLogger(__name__)
+
+ROWS_PER_PAGE_OPTIONS = (25, 50, 100)
+
+NO_MATCH_MESSAGE = "Nothing matches this search."
+
+
+@dataclass(frozen=True)
+class TablePage:
+    """The rows of one page and the number of rows across every page."""
+
+    rows: list[dict[str, Any]]
+    total: int
+
+
+PageLoader = Callable[[str, int, int], Awaitable[TablePage | None]]
+"""Loads the rows matching the search text, the empty string matching every
+row, from the page starting at the offset and holding at most the limit of
+rows, or None when the admin's access ended."""
+
+
+def page_count(total: int, page_size: int) -> int:
+    """The number of pages ``total`` rows fill, at least one."""
+    return max(1, -(-total // page_size))
+
+
+def _requested_page(pagination: object) -> int:
+    page = pagination.get("page") if isinstance(pagination, dict) else None
+    if isinstance(page, int) and not isinstance(page, bool) and page >= 1:
+        return page
+    return 1
+
+
+def _requested_rows_per_page(pagination: object, current: int) -> int:
+    rows_per_page = pagination.get("rowsPerPage") if isinstance(pagination, dict) else None
+    if rows_per_page in ROWS_PER_PAGE_OPTIONS and not isinstance(rows_per_page, bool):
+        return int(rows_per_page)
+    return current
+
+
+class PagedTable:
+    """A ``ui.table`` showing the page ``load`` returns for the text in the
+    search box above it, or ``empty_message`` while there are no rows at all.
+    ``setup`` adds the slots and event handlers to the table when it is
+    created."""
+
+    def __init__(
+        self,
+        load: PageLoader,
+        *,
+        columns: list[dict[str, Any]],
+        row_key: str,
+        search_placeholder: str,
+        empty_message: str,
+        error_message: str,
+        setup: Callable[[ui.table], None] | None = None,
+        dense: bool = False,
+    ) -> None:
+        self._load = load
+        self._columns = columns
+        self._row_key = row_key
+        self._empty_message = empty_message
+        self._error_message = error_message
+        self._setup = setup
+        self._dense = dense
+        self._page = 1
+        self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
+        self._search = ""
+        self._table: ui.table | None = None
+        render_table_search(search_placeholder, on_search=self.search)
+        self._container = ui.column().classes("w-full")
+
+    async def search(self, text: str) -> None:
+        """Show the first page of the rows matching ``text``."""
+        self._search = text.strip()
+        await self.show_first_page()
+
+    async def show_first_page(self) -> None:
+        """Show the first page, as after a new search."""
+        await self._show(1, self._rows_per_page)
+
+    async def reload(self) -> None:
+        """Show the current page again, or the last one when rows went away under it."""
+        await self._show(self._page, self._rows_per_page)
+
+    async def _on_request(self, event: GenericEventArguments) -> None:
+        pagination = event.args.get("pagination") if isinstance(event.args, dict) else None
+        await self._show(
+            _requested_page(pagination), _requested_rows_per_page(pagination, self._rows_per_page)
+        )
+
+    async def _show(self, page: int, rows_per_page: int) -> None:
+        try:
+            loaded = await self._load(self._search, (page - 1) * rows_per_page, rows_per_page)
+            if loaded is not None and not loaded.rows and loaded.total > 0:
+                page = page_count(loaded.total, rows_per_page)
+                loaded = await self._load(self._search, (page - 1) * rows_per_page, rows_per_page)
+        except Exception:
+            logger.exception("Error loading a page of the %s table", self._row_key)
+            self._replace(self._render_error)
+            return
+        if loaded is None:
+            return
+        self._page, self._rows_per_page = page, rows_per_page
+        if loaded.total == 0:
+            message = NO_MATCH_MESSAGE if self._search else self._empty_message
+            self._replace(partial(render_empty_state, message))
+            return
+        table = self._table or self._create_table()
+        table.rows = loaded.rows
+        table.pagination = {"page": page, "rowsPerPage": rows_per_page, "rowsNumber": loaded.total}
+
+    def _replace(self, render: Callable[[], None]) -> None:
+        self._table = None
+        self._container.clear()
+        with self._container:
+            render()
+
+    def _render_error(self) -> None:
+        render_alert_banner(title="Error", message=self._error_message, severity="error")
+
+    def _create_table(self) -> ui.table:
+        self._container.clear()
+        with self._container:
+            table = ui.table(
+                columns=self._columns,
+                rows=[],
+                row_key=self._row_key,
+                pagination={"page": 1, "rowsPerPage": self._rows_per_page, "rowsNumber": 0},
+            ).classes("w-full")
+        table.props(f':rows-per-page-options="{list(ROWS_PER_PAGE_OPTIONS)}"')
+        if self._dense:
+            table.props("dense")
+        if self._setup is not None:
+            self._setup(table)
+        table.on("request", self._on_request, args=["pagination"])
+        self._table = table
+        return table

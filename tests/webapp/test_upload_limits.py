@@ -1,5 +1,7 @@
 """Upload limits apply before multipart files are spooled."""
 
+import asyncio
+import logging
 import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,7 +18,11 @@ from starlette import formparsers
 
 from openscientist import web_app
 from openscientist.upload_limits import UploadLimitsMiddleware
+from openscientist.webapp_components.pages.new_job import _JobUpload
+from openscientist.webapp_components.utils import session
+from openscientist.webapp_components.utils.session import clear_uploaded_files
 from tests.admin_row import set_admin_settings_row
+from tests.helpers import isolate_nicegui_app_setup
 
 
 async def _body(sizes: list[int]) -> AsyncIterator[bytes]:
@@ -36,6 +42,7 @@ async def _body(sizes: list[int]) -> AsyncIterator[bytes]:
 
 def _host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     monkeypatch.setattr(web_app, "_state", web_app._AppState())
+    isolate_nicegui_app_setup(monkeypatch)
     monkeypatch.setattr(web_app, "_initialize_job_manager_runtime", lambda _: None)
     monkeypatch.setattr(web_app.ui, "run_with", lambda *args, **kwargs: None)
     for name in (
@@ -184,6 +191,74 @@ async def test_within_limit_upload_reaches_page_handler(
             )
         assert response.status_code == 200
         await browser.should_see(f"Received {size} bytes")
+
+
+async def test_duplicate_in_progress_returns_conflict_without_error_logging(
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await set_admin_settings_row(test_engine, max_file_size_mb=1)
+    monkeypatch.setattr(session, "upload_storage_root", lambda: tmp_path / "uploads")
+    session_id = "duplicate-in-progress"
+    uploads: list[_JobUpload] = []
+    receiving = asyncio.Event()
+    resume = asyncio.Event()
+
+    def root() -> None:
+        uploads.append(_JobUpload(session_id, 1))
+
+    async def body() -> AsyncIterator[bytes]:
+        yield (
+            b'--upload\r\nContent-Disposition: form-data; name="same.tiff"; '
+            b'filename="same.tiff"\r\nContent-Type: image/tiff\r\n\r\n'
+        )
+        receiving.set()
+        await asyncio.wait_for(resume.wait(), timeout=5)
+        yield b"first\r\n--upload--\r\n"
+
+    try:
+        async with user_simulation(root=root) as browser:
+            host = _host(monkeypatch, tmp_path)
+            await browser.open("/")
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(host), base_url="http://test"
+            ) as client:
+                request = asyncio.create_task(
+                    client.post(
+                        uploads[0].props["url"],
+                        content=body(),
+                        headers={"content-type": "multipart/form-data; boundary=upload"},
+                    ),
+                    name="receiving-same.tiff",
+                )
+                try:
+                    await asyncio.wait_for(receiving.wait(), timeout=5)
+                    with caplog.at_level(logging.ERROR):
+                        duplicate = await asyncio.wait_for(
+                            client.post(
+                                uploads[0].props["url"],
+                                files={"file": ("same.tiff", b"duplicate", "image/tiff")},
+                            ),
+                            timeout=5,
+                        )
+                    assert duplicate.status_code == 409
+                    assert duplicate.json() == {
+                        "detail": "same.tiff is already uploaded or in progress"
+                    }
+                    assert not [
+                        record
+                        for record in caplog.records
+                        if record.levelno >= logging.ERROR or record.exc_info
+                    ]
+                finally:
+                    resume.set()
+                    response = await asyncio.wait_for(request, timeout=5)
+                assert response.status_code == 200
+            await browser.should_see("Uploaded: same.tiff")
+    finally:
+        clear_uploaded_files(session_id)
 
 
 @pytest.mark.parametrize("declared_length", [None, "1"])

@@ -8,16 +8,18 @@ The buckets it surfaces are pinned here.
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 from nicegui import ui
+from nicegui.client import Client
+from nicegui.page import page
 from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from openscientist.database.models import CostRecord
 from openscientist.providers.base import CostInfo
@@ -42,7 +44,7 @@ def _record(
 ) -> CostRecord:
     return CostRecord(
         id=uuid4(),
-        job_id=uuid4(),
+        job_id=None,
         created_at=datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
         updated_at=datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
         iteration=iteration,
@@ -54,53 +56,40 @@ def _record(
     )
 
 
-class _Scalars:
-    def __init__(self, records: Sequence[CostRecord]) -> None:
-        self._records = records
-
-    def all(self) -> Sequence[CostRecord]:
-        return self._records
-
-
-class _Result:
-    def __init__(self, records: Sequence[CostRecord]) -> None:
-        self._records = records
-
-    def scalars(self) -> _Scalars:
-        return _Scalars(self._records)
-
-
-class _Session:
-    def __init__(self, records: Sequence[CostRecord]) -> None:
-        self._records = records
-
-    async def execute(self, _statement: object) -> _Result:
-        return _Result(self._records)
-
-
-@contextlib.asynccontextmanager
-async def _admin_session(records: Sequence[CostRecord]) -> AsyncIterator[_Session]:
-    yield _Session(records)
-
-
 async def _render(
-    records: Sequence[CostRecord],
-) -> tuple[list[tuple[str, str | int, str]], MagicMock]:
-    """Run the real render, capturing the badges and the table it builds."""
+    engine: AsyncEngine, records: Sequence[CostRecord]
+) -> tuple[list[tuple[str, str | int, str]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run the real section over a ledger holding only ``records``, newest first
+    in the order given, capturing its badges and its table's columns and rows."""
+    newest = datetime(2026, 8, 15, 12, 0, tzinfo=UTC)
+    for index, record in enumerate(records):
+        record.created_at = newest - timedelta(minutes=index)
+    async with AsyncSession(engine) as db:
+        await db.execute(delete(CostRecord))
+        db.add_all(records)
+        await db.commit()
     badges: list[tuple[str, str | int, str]] = []
-    table = MagicMock()
-    with (
-        patch.object(permissions, "get_admin_session", lambda: _admin_session(records)),
-        patch.object(billing, "render_stat_badges", lambda stats: badges.extend(stats)),
-        patch.object(ui, "table", table),
-    ):
-        await billing._render_db_cost_section(AdminAccess())
-    return badges, table
+    client = Client(page("/"))
+    try:
+        with (
+            client,
+            patch.object(permissions, "revalidate_admin_session", AsyncMock(return_value=True)),
+            patch.object(billing, "render_stat_badges", lambda stats: badges.extend(stats)),
+        ):
+            await billing._render_db_cost_section(AdminAccess())
+        [table] = [element for element in client.elements.values() if isinstance(element, ui.table)]
+        return badges, table.columns, table.rows
+    finally:
+        client.delete()
+        async with AsyncSession(engine) as db:
+            await db.execute(delete(CostRecord))
+            await db.commit()
 
 
-async def test_totals_badges_cover_every_priced_bucket() -> None:
+async def test_totals_badges_cover_every_priced_bucket(test_engine: AsyncEngine) -> None:
     """A badge row that stops at input and output cannot explain ``cost_usd``."""
-    badges, _ = await _render(
+    badges, _, _ = await _render(
+        test_engine,
         [
             _record(
                 input_tokens=500_000,
@@ -116,7 +105,7 @@ async def test_totals_badges_cover_every_priced_bucket() -> None:
                 cache_write_tokens=4,
                 reasoning_tokens=5,
             ),
-        ]
+        ],
     )
 
     assert dict((label, value) for label, value, _color in badges) == {
@@ -129,7 +118,7 @@ async def test_totals_badges_cover_every_priced_bucket() -> None:
     }
 
 
-async def test_per_record_table_carries_every_priced_bucket() -> None:
+async def test_per_record_table_carries_every_priced_bucket(test_engine: AsyncEngine) -> None:
     record = _record(
         input_tokens=500_000,
         output_tokens=100_000,
@@ -138,10 +127,9 @@ async def test_per_record_table_carries_every_priced_bucket() -> None:
         reasoning_tokens=40,
     )
 
-    _, table = await _render([record])
+    _, columns, rows = await _render(test_engine, [record])
 
-    kwargs = table.call_args.kwargs
-    assert [column["field"] for column in kwargs["columns"]] == [
+    assert [column["field"] for column in columns] == [
         "job_id",
         "iteration",
         "model",
@@ -150,7 +138,7 @@ async def test_per_record_table_carries_every_priced_bucket() -> None:
         "cost_usd",
         "created_at",
     ]
-    row = kwargs["rows"][0]
+    row = rows[0]
     assert [row[bucket] for bucket in _PRICED_BUCKETS] == [
         500_000,
         100_000,
@@ -160,7 +148,9 @@ async def test_per_record_table_carries_every_priced_bucket() -> None:
     ]
 
 
-async def test_the_iteration_column_names_the_phase_each_record_covers() -> None:
+async def test_the_iteration_column_names_the_phase_each_record_covers(
+    test_engine: AsyncEngine,
+) -> None:
     """A per-iteration record shows its number, the report its name, and a
     whole-run record nothing, so the table explains where each cost went."""
     records = [
@@ -189,9 +179,8 @@ async def test_the_iteration_column_names_the_phase_each_record_covers() -> None
         ),
     ]
 
-    _, table = await _render(records)
+    _, _, rows = await _render(test_engine, records)
 
-    rows = table.call_args.kwargs["rows"]
     assert [row["iteration"] for row in rows] == ["2", "report", ""]
 
 
@@ -271,6 +260,7 @@ async def _render_panel_labels(
         patch.object(billing, "get_provider", return_value=provider),
         patch.object(budget, "get_provider", return_value=provider),
         patch.object(billing, "ui", mock_ui),
+        patch.object(billing, "PagedTable", MagicMock(return_value=MagicMock(reload=AsyncMock()))),
     ):
         await billing.render_billing_panel()
     return [c.args[0] for c in mock_ui.label.call_args_list if c.args]
@@ -348,7 +338,7 @@ async def test_project_section_counts_the_ledger_when_the_billing_reports_none(
             await _delete_job(test_engine, job_id)
 
 
-async def test_a_chat_record_is_labelled_chat() -> None:
+async def test_a_chat_record_is_labelled_chat(test_engine: AsyncEngine) -> None:
     record = _record(
         input_tokens=1,
         output_tokens=1,
@@ -358,12 +348,12 @@ async def test_a_chat_record_is_labelled_chat() -> None:
     )
     record.operation_type = "chat"
 
-    _, table = await _render([record])
+    _, _, rows = await _render(test_engine, [record])
 
-    assert table.call_args.kwargs["rows"][0]["iteration"] == "chat"
+    assert rows[0]["iteration"] == "chat"
 
 
-async def test_estimated_records_show_operation_and_provenance() -> None:
+async def test_estimated_records_show_operation_and_provenance(test_engine: AsyncEngine) -> None:
     records = [
         _record(
             operation_type=f"{operation}_estimated",
@@ -376,8 +366,8 @@ async def test_estimated_records_show_operation_and_provenance() -> None:
         )
         for operation in ("discovery", "chat", "report")
     ]
-    _, table = await _render(records)
-    assert [row["iteration"] for row in table.call_args.kwargs["rows"]] == [
+    _, _, rows = await _render(test_engine, records)
+    assert [row["iteration"] for row in rows] == [
         "3 discovery estimated",
         "chat estimated",
         "report estimated",

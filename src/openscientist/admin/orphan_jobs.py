@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import String, select, update
+from sqlalchemy import Select, String, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.database.models import Job, User
+from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 
 AssignOrphanedJobReason = Literal["assigned", "job_not_found", "already_owned", "user_not_found"]
 
@@ -22,9 +24,22 @@ class AssignOrphanedJobResult:
     reason: AssignOrphanedJobReason
 
 
+def _orphaned_jobs(search_query: str) -> Select[tuple[Job]]:
+    stmt = select(Job).where(Job.owner_id.is_(None))
+    if search_query:
+        stmt = stmt.where(
+            contains(Job.research_question, search_query)
+            | contains(Job.id.cast(String), search_query)
+        )
+    return stmt
+
+
 async def list_orphaned_jobs(
     session: AsyncSession,
     search_query: str = "",
+    *,
+    offset: int = 0,
+    limit: int | None = None,
 ) -> list[Job]:
     """
     List orphaned jobs, optionally filtered by title or UUID text.
@@ -32,19 +47,25 @@ async def list_orphaned_jobs(
     Args:
         session: Open database session.
         search_query: Optional case-insensitive search string.
+        offset: Number of matching jobs to skip.
+        limit: Most jobs to return, None for all of them.
 
     Returns:
         Matching orphaned jobs sorted newest-first.
     """
-    stmt = select(Job).where(Job.owner_id.is_(None))
-    if search_query:
-        stmt = stmt.where(
-            Job.research_question.ilike(f"%{search_query}%")
-            | Job.id.cast(String).ilike(f"%{search_query}%")
-        )
-    stmt = stmt.order_by(Job.created_at.desc())
+    stmt = (
+        _orphaned_jobs(search_query)
+        .order_by(Job.created_at.desc(), Job.id)
+        .offset(offset)
+        .limit(limit)
+    )
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def count_orphaned_jobs(session: AsyncSession, search_query: str = "") -> int:
+    """The number of orphaned jobs ``list_orphaned_jobs`` matches for ``search_query``."""
+    return await count_rows(session, _orphaned_jobs(search_query))
 
 
 async def assign_orphaned_job(

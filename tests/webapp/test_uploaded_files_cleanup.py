@@ -1,9 +1,10 @@
 """The /new upload session leaves no trace once the page is gone.
 
 Each /new load keys its uploaded files by the user and the page load's
-websocket client. The page's disconnect handler clears the entry for a
-visitor who leaves without submitting, and a submit clears it for one who
-starts a job, so neither path may leave an entry in the process-global dict.
+websocket client. Deleting the client clears the entry for a visitor who
+leaves without submitting, and a submit clears it for one who starts a job,
+so neither path may leave an entry in the process-global dict. A websocket
+that drops and reconnects keeps the page and its entry.
 
 The page is the real /new page built behind the login cookie in a real
 NiceGUI client, and the upload and the submit fire through the handlers the
@@ -137,8 +138,8 @@ def _disconnect(client: Client) -> None:
     """Run the client's disconnect handlers the way a closed websocket does.
 
     NiceGUI's handle_disconnect fires each page-level handler through
-    safe_invoke and then schedules the client's element removal, which needs
-    the running app's loop and is not under test here."""
+    safe_invoke and then schedules the client's deletion after the reconnect
+    timeout, which needs the running app's loop and is not under test here."""
     for handler in client.disconnect_handlers:
         client.safe_invoke(handler)
 
@@ -184,8 +185,8 @@ async def test_a_new_page_load_without_uploads_leaves_no_entry(
     user, token = new_page_user
     for _ in range(3):
         client = await _open_new_page(signed_in_page, token, object(), monkeypatch)
-        assert len(client.disconnect_handlers) == 1
-        _disconnect(client)
+        assert len(client.delete_handlers) == 1
+        client.delete()
     assert not any(key.startswith(f"{user.id}:") for key in _uploaded_files)
 
 
@@ -210,7 +211,7 @@ async def test_a_new_page_load_with_uploads_leaves_no_entry(
         session_id = next(iter(new_keys))
         recorded = _uploaded_files[session_id]
         assert [f["name"] for f in recorded] == [f"upload-{index}.csv"]
-        _disconnect(client)
+        client.delete()
         assert session_id not in _uploaded_files
         for uploaded_file in recorded:
             assert not uploaded_file["path"].exists()
@@ -260,6 +261,39 @@ async def test_a_submit_still_sees_the_uploaded_files_and_leaves_no_entry(
     assert opened == [{"path": f"/job/{call['job_id']}", "new_tab": False}]
 
 
+@pytest.mark.asyncio
+async def test_a_dropped_connection_keeps_the_uploaded_files_for_the_submit(
+    database: Forwarder,
+    new_page_user: tuple[User, str],
+    signed_in_page: OpenPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A websocket that drops and reconnects keeps the page, so the files its
+    upload list still shows reach the job."""
+    user, token = new_page_user
+    recorder = _RecordingJobManager()
+    client = await _open_new_page(signed_in_page, token, recorder, monkeypatch)
+    upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
+    await _fire_upload(
+        upload, client, await _file_upload("kept.csv", b"col1,col2\n1,2\n"), monkeypatch
+    )
+    session_id = new_job._build_upload_session_id(str(user.id), client)
+    temp_path: Path = _uploaded_files[session_id][0]["path"]
+
+    _disconnect(client)
+
+    assert temp_path.exists()
+    question = next(e for e in client.layout.descendants() if isinstance(e, ui.textarea))
+    question.value = "Why do corals bleach when the water warms?"
+    button = next(
+        e
+        for e in client.layout.descendants()
+        if isinstance(e, ui.button) and e.text == "Start Discovery"
+    )
+    await _fire_click(button, client, monkeypatch)
+    assert [call["data_files"] for call in recorder.calls] == [[temp_path]]
+
+
 @pytest.mark.parametrize("concurrent", [False, True])
 async def test_page_session_refuses_files_past_its_cap_without_leaving_temp_files(
     test_engine: AsyncEngine,
@@ -295,7 +329,7 @@ async def test_page_session_refuses_files_past_its_cap_without_leaving_temp_file
         }
         assert all(root in entry["path"].parents for entry in recorded)
     finally:
-        _disconnect(client)
+        client.delete()
     assert list(root.iterdir()) == []
 
 
@@ -326,11 +360,11 @@ async def test_page_session_total_tracks_the_current_admin_limit(
         root = Path(os.environ["NICEGUI_STORAGE_PATH"]) / "uploads"
         assert {path for path in root.rglob("*") if path.is_file()} == {first_path}
     finally:
-        _disconnect(client)
+        client.delete()
     assert list(root.iterdir()) == []
 
 
-async def test_disconnect_during_upload_removes_the_pending_file(
+async def test_page_deletion_during_upload_removes_the_pending_file(
     database: Forwarder,
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
@@ -355,7 +389,7 @@ async def test_disconnect_during_upload_removes_the_pending_file(
     )
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
-        _disconnect(client)
+        client.delete()
     finally:
         resume.set()
         await asyncio.wait_for(pending, timeout=5)
@@ -387,7 +421,7 @@ async def test_failed_upload_removes_its_partial_file(
         session_id = new_job._build_upload_session_id(str(user.id), client)
         assert _uploaded_files[session_id] == []
     finally:
-        _disconnect(client)
+        client.delete()
 
 
 def test_nicegui_storage_uses_the_test_directory(tmp_path: Path) -> None:

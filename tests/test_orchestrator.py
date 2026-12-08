@@ -729,13 +729,15 @@ class TestDiscoveryCompletion:
         ):
             result = await regenerate_report_async(tmp_path / job_id)
 
-        # The caller still learns the persisted progress behind the failure.
+        # The caller still learns the persisted progress behind the failure,
+        # and an unexpected error is named by its type and where it was raised.
+        error = result.pop("error")
+        assert error.startswith("RuntimeError: report exploded (raised in ")
         assert result == {
             "job_id": job_id,
             "status": "failed",
             "iterations": ks.data["iteration"],
             "findings": len(ks.data["findings"]),
-            "error": "report exploded",
         }
 
 

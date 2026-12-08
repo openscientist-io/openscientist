@@ -21,11 +21,11 @@ from openscientist.database.rls import set_current_user
 from openscientist.job.types import JobStatus
 from openscientist.webapp_components.components.common import STATUS_COLORS
 from openscientist.webapp_components.pages.admin import (
+    _admin_user_page,
     _build_admin_user_rows,
     _dashboard_view,
-    _filter_users_for_admin_table,
-    _render_admin_users_table,
     _render_dashboard_job_groups,
+    _setup_admin_users_table,
     admin_page,
     delete_user,
     revoke_review_token,
@@ -525,10 +525,10 @@ async def test_the_users_table_shows_who_is_a_priority_user(db_session: AsyncSes
     assert [row["is_priority"] for row in rows] == [True, False]
 
 
-def _table_events(mock_ui: MagicMock, reload_users: AsyncMock) -> dict[str, Callable[..., Any]]:
-    """Render the users table and return its event handlers by event name."""
-    _render_admin_users_table(MagicMock(), [], reload_users)
-    table = mock_ui.table.return_value.classes.return_value
+def _table_events(reload_users: AsyncMock) -> dict[str, Callable[..., Any]]:
+    """Set up the users table and return its event handlers by event name."""
+    table = MagicMock()
+    _setup_admin_users_table(table, reload_users)
     return {call.args[0]: call.args[1] for call in table.on.call_args_list}
 
 
@@ -548,8 +548,8 @@ async def test_the_priority_buttons_change_a_users_priority(
     db_session.add(user)
     await db_session.commit()
     reload_users = AsyncMock()
-    with patch("openscientist.webapp_components.pages.admin.ui") as mock_ui:
-        events = _table_events(mock_ui, reload_users)
+    with patch("openscientist.webapp_components.pages.admin.ui"):
+        events = _table_events(reload_users)
         await events["prioritise-user"](SimpleNamespace(args={"id": str(user.id)}))
         await db_session.refresh(user)
         assert user.is_priority is True
@@ -574,7 +574,7 @@ async def test_a_priority_click_without_a_valid_user_changes_nothing(args: dict[
             AsyncMock(return_value=True),
         ),
     ):
-        events = _table_events(mock_ui, reload_users)
+        events = _table_events(reload_users)
         await events["prioritise-user"](SimpleNamespace(args=args))
     mock_ui.notify.assert_called_once_with("Invalid user selection", color="negative")
     reload_users.assert_not_awaited()
@@ -598,7 +598,7 @@ async def test_a_failed_priority_change_tells_the_admin():
             AsyncMock(return_value=True),
         ),
     ):
-        events = _table_events(mock_ui, reload_users)
+        events = _table_events(reload_users)
         await events["prioritise-user"](SimpleNamespace(args={"id": str(uuid4())}))
     mock_ui.notify.assert_called_once_with(
         "Failed to change the user's priority. Check server logs.", color="negative"
@@ -606,25 +606,18 @@ async def test_a_failed_priority_change_tells_the_admin():
     reload_users.assert_not_awaited()
 
 
-def test_filter_users_for_admin_table_hides_current_user():
-    """Users table data should not include the currently logged-in admin."""
-    current_user = User(
-        id=uuid4(),
-        email="current@example.com",
-        name="Current Admin",
-    )
-    other_user = User(
-        id=uuid4(),
-        email="other@example.com",
-        name="Other User",
-    )
+@pytest.mark.asyncio
+async def test_the_users_table_hides_the_admin_viewing_it(db_session: AsyncSession):
+    current_user = User(email=f"current-{uuid4().hex}@example.com", name="Current Admin")
+    other_user = User(email=f"other-{uuid4().hex}@example.com", name="Other User")
+    db_session.add_all([current_user, other_user])
+    await db_session.commit()
 
-    filtered = _filter_users_for_admin_table(
-        [current_user, other_user],
-        current_user_id=str(current_user.id),
-    )
+    page = await _admin_user_page(db_session, str(current_user.id), search="", offset=0, limit=1000)
 
-    assert [user.id for user in filtered] == [other_user.id]
+    listed = {row["id"] for row in page.rows}
+    assert str(other_user.id) in listed
+    assert str(current_user.id) not in listed
 
 
 def test_admin_page_defaults_to_users_tab():
