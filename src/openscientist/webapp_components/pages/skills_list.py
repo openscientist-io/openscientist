@@ -18,6 +18,7 @@ from openscientist.webapp_components.components.common import (
     format_relative_time,
     get_category_color,
     render_empty_state,
+    render_table_search,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.utils import get_event_value
@@ -162,11 +163,9 @@ async def skills_page() -> None:
 
     with ui.column().classes("w-full"):
         with ui.row().classes("w-full gap-4 mb-4 items-end flex-wrap"):
-            search_input = ui.input(
-                label="Search skills",
-                placeholder="Search by name, description, or content...",
-            ).classes("flex-grow min-w-64")
-            search_input.props("clearable outlined dense")
+            search_input = render_table_search(
+                "Search skills by name, description or content", on_search=lambda text: search(text)
+            )
 
             category_select = ui.select(
                 options=[],
@@ -202,10 +201,7 @@ async def skills_page() -> None:
         empty_container.set_visibility(False)
 
     def clear_search() -> None:
-        """Clear search and trigger async reload."""
-        search_input.value = ""
-        state["search"] = ""
-        ui.timer(0.1, load_skills, once=True)
+        search_input.set_value("")
 
     async def load_categories() -> None:
         """Load available categories and refresh category dropdown."""
@@ -237,15 +233,14 @@ async def skills_page() -> None:
             clear_search=clear_search,
         )
 
-    async def on_search_change(e: Any) -> None:
-        state["search"] = get_event_value(e) or ""
+    async def search(text: str) -> None:
+        state["search"] = text.strip()
         await load_skills()
 
     async def on_category_change(e: Any) -> None:
         state["category"] = get_event_value(e)
         await load_skills()
 
-    search_input.on("update:model-value", on_search_change)
     category_select.on("update:model-value", on_category_change)
 
     # NiceGUI sends an async page once it returns, so loading here puts the

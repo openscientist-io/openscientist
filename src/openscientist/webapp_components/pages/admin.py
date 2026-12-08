@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import app, ui
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin.administrators import grant_admin, revoke_admin
@@ -25,6 +25,7 @@ from openscientist.auth.middleware import get_current_user_id, require_admin, re
 from openscientist.budget import format_spend
 from openscientist.database.models import Administrator, Job, ReviewToken, Session, User
 from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.job.types import JobStatus
 from openscientist.settings import get_settings
 from openscientist.webapp_components.components.badges import render_job_id_badge
@@ -237,24 +238,25 @@ def _setup_orphaned_jobs_table(table: ui.table) -> None:
     table.on("assign", handle_assign)
 
 
-def orphaned_jobs_table(search_query: Callable[[], str]) -> PagedTable:
-    """The orphaned jobs matching ``search_query`` as it reads at each load,
-    a page at a time."""
+def orphaned_jobs_table() -> PagedTable:
+    """The orphaned jobs matching the text in the search box, a page at a time."""
 
-    async def load_page(offset: int, limit: int) -> TablePage | None:
+    async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         access = await admin_access()
         if access is None:
             return None
-        query = search_query()
         async with access.session() as session:
-            jobs = await list_orphaned_jobs(session, search_query=query, offset=offset, limit=limit)
-            total = await count_orphaned_jobs(session, search_query=query)
+            jobs = await list_orphaned_jobs(
+                session, search_query=search, offset=offset, limit=limit
+            )
+            total = await count_orphaned_jobs(session, search_query=search)
         return TablePage(_orphaned_job_rows(jobs), total)
 
     return PagedTable(
         load_page,
         columns=_ORPHANED_JOB_COLUMNS,
         row_key="full_id",
+        search_placeholder="Search orphaned jobs by ID or question",
         empty_message="No orphaned jobs found.",
         error_message="Error loading jobs. Check server logs for details.",
         setup=_setup_orphaned_jobs_table,
@@ -263,22 +265,7 @@ def orphaned_jobs_table(search_query: Callable[[], str]) -> PagedTable:
 
 async def render_orphaned_jobs_panel() -> None:
     """Render the orphaned jobs management panel."""
-    search_query = ""
-
-    async def search() -> None:
-        nonlocal search_query
-        search_query = search_input.value or ""
-        await jobs.show_first_page()
-
-    with ui.row().classes("w-full gap-4 items-end"):
-        search_input = ui.input(
-            label="Search jobs",
-            placeholder="Job ID or title...",
-        ).classes("flex-grow")
-        ui.button("Search", icon="search", on_click=search).props("color=primary")
-
-    jobs = orphaned_jobs_table(lambda: search_query)
-    await jobs.reload()
+    await orphaned_jobs_table().reload()
 
 
 async def show_assign_dialog(job_id: str) -> None:
@@ -831,13 +818,26 @@ async def _confirm_delete_user(
         ui.notify("Failed to delete user. Check server logs.", color="negative")
 
 
-async def _admin_user_page(
-    session: AsyncSession, current_user_id: str | None, *, offset: int, limit: int
-) -> TablePage:
-    """One page of the users table, newest first, without the admin viewing it."""
+def _admin_users_query(current_user_id: str | None, search: str) -> Select[tuple[User]]:
+    """The users whose name or email holds ``search``, without the admin viewing them."""
     listed = select(User)
     if current_user_id:
         listed = listed.where(User.id != UUID(current_user_id))
+    if search:
+        listed = listed.where(contains(User.name, search) | contains(User.email, search))
+    return listed
+
+
+async def _admin_user_page(
+    session: AsyncSession,
+    current_user_id: str | None,
+    *,
+    search: str,
+    offset: int,
+    limit: int,
+) -> TablePage:
+    """One page of the users table, newest first, without the admin viewing it."""
+    listed = _admin_users_query(current_user_id, search)
     total = await count_rows(session, listed)
     page = await session.execute(
         listed.order_by(User.created_at.desc(), User.id).offset(offset).limit(limit)
@@ -849,12 +849,14 @@ async def render_users_panel() -> None:
     """Render the users management panel."""
     current_user_id = _get_admin_current_user_id()
 
-    async def load_page(offset: int, limit: int) -> TablePage | None:
+    async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         access = await admin_access()
         if access is None:
             return None
         async with access.session() as session:
-            return await _admin_user_page(session, current_user_id, offset=offset, limit=limit)
+            return await _admin_user_page(
+                session, current_user_id, search=search, offset=offset, limit=limit
+            )
 
     with ui.column().classes("w-full gap-4"):
         ui.markdown("## All Users")
@@ -863,6 +865,7 @@ async def render_users_panel() -> None:
             load_page,
             columns=_admin_users_columns(),
             row_key="id",
+            search_placeholder="Search users by name or email",
             empty_message="No other users found." if current_user_id else "No users found.",
             error_message="Error loading users. Check server logs for details.",
             setup=lambda table: _setup_admin_users_table(table, users.reload),
@@ -1215,6 +1218,14 @@ def _review_token_columns() -> list[dict[str, Any]]:
     ]
 
 
+def _review_tokens_query(search: str) -> Select[tuple[ReviewToken]]:
+    """The review tokens whose label holds ``search``."""
+    listed = select(ReviewToken)
+    if search:
+        listed = listed.where(contains(ReviewToken.label, search))
+    return listed
+
+
 def _review_token_rows(tokens: list[ReviewToken]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for token in tokens:
@@ -1320,11 +1331,11 @@ async def render_review_tokens_panel() -> None:
                     "color=primary"
                 )
 
-        async def load_page(offset: int, limit: int) -> TablePage | None:
+        async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
             access = await admin_access()
             if access is None:
                 return None
-            listed = select(ReviewToken)
+            listed = _review_tokens_query(search)
             async with access.session() as session:
                 total = await count_rows(session, listed)
                 page = await session.execute(
@@ -1354,6 +1365,7 @@ async def render_review_tokens_panel() -> None:
             load_page,
             columns=_review_token_columns(),
             row_key="id",
+            search_placeholder="Search review tokens by label",
             empty_message="No review tokens yet. Create one to get started.",
             error_message="Failed to load review tokens. Check server logs.",
             setup=setup,

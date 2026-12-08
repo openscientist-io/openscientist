@@ -12,7 +12,7 @@ from uuid import UUID
 
 from nicegui import ui
 from pydantic_settings import BaseSettings
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 
 from openscientist.admin.usage_hints import Hint, load_hints
@@ -20,6 +20,7 @@ from openscientist.admin_settings import AdminSettingsValues, current_admin_sett
 from openscientist.auth import get_current_user_id, is_current_user_admin
 from openscientist.database.models import AdminSettingChange, AdminSettings, User
 from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.providers.foundry import azure_bill
 from openscientist.settings import (
     AirgapSettings,
@@ -425,16 +426,31 @@ async def _render_settings(container: ui.column) -> None:
         await _load_history(history)
 
 
-async def _history_page(offset: int, limit: int) -> TablePage | None:
+def _history_query(search: str) -> Select[tuple[AdminSettingChange, User]]:
+    """The setting changes whose setting, values or author holds ``search``."""
+    listed = select(AdminSettingChange, User).outerjoin(
+        User, User.id == AdminSettingChange.changed_by
+    )
+    if search:
+        listed = listed.where(
+            contains(AdminSettingChange.setting, search)
+            | contains(AdminSettingChange.old_value, search)
+            | contains(AdminSettingChange.new_value, search)
+            | contains(User.name, search)
+            | contains(User.email, search)
+        )
+    return listed
+
+
+async def _history_page(search: str, offset: int, limit: int) -> TablePage | None:
     access = await admin_access()
     if access is None:
         return None
+    listed = _history_query(search)
     async with access.session() as session:
-        total = await count_rows(session, select(AdminSettingChange))
+        total = await count_rows(session, listed)
         changes = await session.execute(
-            select(AdminSettingChange, User)
-            .outerjoin(User, User.id == AdminSettingChange.changed_by)
-            .order_by(AdminSettingChange.changed_at.desc(), AdminSettingChange.id.desc())
+            listed.order_by(AdminSettingChange.changed_at.desc(), AdminSettingChange.id.desc())
             .offset(offset)
             .limit(limit)
         )
@@ -465,6 +481,7 @@ async def _load_history(container: ui.column) -> None:
                 {"name": "new", "label": "New", "field": "new", "align": "left"},
             ],
             row_key="id",
+            search_placeholder="Search changes by setting, value or admin",
             empty_message="No settings have been changed yet.",
             error_message="Failed to load the change history. Check server logs.",
         )

@@ -1,5 +1,5 @@
 """A table that holds one page of rows and fetches every page from the database,
-so a long list never reaches the browser whole."""
+so a long list never reaches the browser whole, with the search box above it."""
 
 from __future__ import annotations
 
@@ -13,11 +13,16 @@ from nicegui import ui
 from nicegui.events import GenericEventArguments
 
 from openscientist.webapp_components.components.banners import render_alert_banner
-from openscientist.webapp_components.components.common import render_empty_state
+from openscientist.webapp_components.components.common import (
+    render_empty_state,
+    render_table_search,
+)
 
 logger = logging.getLogger(__name__)
 
 ROWS_PER_PAGE_OPTIONS = (25, 50, 100)
+
+NO_MATCH_MESSAGE = "Nothing matches this search."
 
 
 @dataclass(frozen=True)
@@ -28,9 +33,10 @@ class TablePage:
     total: int
 
 
-PageLoader = Callable[[int, int], Awaitable[TablePage | None]]
-"""Loads the page starting at the offset, holding at most the limit of rows,
-or None when the admin's access ended."""
+PageLoader = Callable[[str, int, int], Awaitable[TablePage | None]]
+"""Loads the rows matching the search text, the empty string matching every
+row, from the page starting at the offset and holding at most the limit of
+rows, or None when the admin's access ended."""
 
 
 def page_count(total: int, page_size: int) -> int:
@@ -53,9 +59,10 @@ def _requested_rows_per_page(pagination: object, current: int) -> int:
 
 
 class PagedTable:
-    """A ``ui.table`` showing the page ``load`` returns, or ``empty_message``
-    while there are no rows. ``setup`` adds the slots and event handlers to
-    the table when it is created."""
+    """A ``ui.table`` showing the page ``load`` returns for the text in the
+    search box above it, or ``empty_message`` while there are no rows at all.
+    ``setup`` adds the slots and event handlers to the table when it is
+    created."""
 
     def __init__(
         self,
@@ -63,6 +70,7 @@ class PagedTable:
         *,
         columns: list[dict[str, Any]],
         row_key: str,
+        search_placeholder: str,
         empty_message: str,
         error_message: str,
         setup: Callable[[ui.table], None] | None = None,
@@ -77,8 +85,15 @@ class PagedTable:
         self._dense = dense
         self._page = 1
         self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
+        self._search = ""
         self._table: ui.table | None = None
+        render_table_search(search_placeholder, on_search=self.search)
         self._container = ui.column().classes("w-full")
+
+    async def search(self, text: str) -> None:
+        """Show the first page of the rows matching ``text``."""
+        self._search = text.strip()
+        await self.show_first_page()
 
     async def show_first_page(self) -> None:
         """Show the first page, as after a new search."""
@@ -96,10 +111,10 @@ class PagedTable:
 
     async def _show(self, page: int, rows_per_page: int) -> None:
         try:
-            loaded = await self._load((page - 1) * rows_per_page, rows_per_page)
+            loaded = await self._load(self._search, (page - 1) * rows_per_page, rows_per_page)
             if loaded is not None and not loaded.rows and loaded.total > 0:
                 page = page_count(loaded.total, rows_per_page)
-                loaded = await self._load((page - 1) * rows_per_page, rows_per_page)
+                loaded = await self._load(self._search, (page - 1) * rows_per_page, rows_per_page)
         except Exception:
             logger.exception("Error loading a page of the %s table", self._row_key)
             self._replace(self._render_error)
@@ -108,7 +123,8 @@ class PagedTable:
             return
         self._page, self._rows_per_page = page, rows_per_page
         if loaded.total == 0:
-            self._replace(partial(render_empty_state, self._empty_message))
+            message = NO_MATCH_MESSAGE if self._search else self._empty_message
+            self._replace(partial(render_empty_state, message))
             return
         table = self._table or self._create_table()
         table.rows = loaded.rows

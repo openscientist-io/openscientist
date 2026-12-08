@@ -613,7 +613,7 @@ async def test_the_users_table_hides_the_admin_viewing_it(db_session: AsyncSessi
     db_session.add_all([current_user, other_user])
     await db_session.commit()
 
-    page = await _admin_user_page(db_session, str(current_user.id), offset=0, limit=1000)
+    page = await _admin_user_page(db_session, str(current_user.id), search="", offset=0, limit=1000)
 
     listed = {row["id"] for row in page.rows}
     assert str(other_user.id) in listed

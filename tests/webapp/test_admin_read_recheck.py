@@ -111,14 +111,13 @@ async def test_the_orphaned_job_search_reads_nothing_once_admin_rights_are_gone(
     revocation: str,
 ) -> None:
     holder: list[PagedTable] = []
-    query = ["Initial orphan"]
 
     async def build() -> None:
-        holder.append(admin_page.orphaned_jobs_table(lambda: query[0]))
+        holder.append(admin_page.orphaned_jobs_table())
 
     client = await signed_in_page(admin_records.token, build)
     with client:
-        await holder[0].show_first_page()
+        await holder[0].search("Initial orphan")
     assert "Initial orphan" in _texts(client)
 
     await _revoke(test_engine, admin_records.admin, revocation)
@@ -127,9 +126,8 @@ async def test_the_orphaned_job_search_reads_nothing_once_admin_rights_are_gone(
         assert orphan is not None
         orphan.research_question = "Fresh orphan secret"
         await session.commit()
-    query[0] = "Fresh orphan"
     with client:
-        await holder[0].show_first_page()
+        await holder[0].search("Fresh orphan")
 
     assert "Fresh orphan secret" not in _texts(client)
 

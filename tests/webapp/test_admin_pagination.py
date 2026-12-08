@@ -20,7 +20,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, CostRecord, Session, User
-from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.components.paged_table import (
+    NO_MATCH_MESSAGE,
+    PagedTable,
+    TablePage,
+)
 from openscientist.webapp_components.pages import billing
 from openscientist.webapp_components.pages.admin import render_users_panel
 from openscientist.webapp_components.utils.permissions import admin_access
@@ -158,16 +162,18 @@ async def test_the_cost_ledger_totals_every_record_while_the_table_holds_one_pag
 
 def _list_table(rows: list[dict[str, Any]], built: list[PagedTable]) -> Callable[[], Any]:
     """A page root holding a paged table over ``rows``, which a test may change
-    between loads."""
+    between loads. A row matches a search when its id holds the text."""
 
-    async def load(offset: int, limit: int) -> TablePage:
-        return TablePage(rows[offset : offset + limit], len(rows))
+    async def load(search: str, offset: int, limit: int) -> TablePage:
+        matching = [row for row in rows if search in str(row["id"])]
+        return TablePage(matching[offset : offset + limit], len(matching))
 
     async def root() -> None:
         table = PagedTable(
             load,
             columns=[{"name": "id", "label": "Id", "field": "id"}],
             row_key="id",
+            search_placeholder="Search ids",
             empty_message="Nothing listed",
             error_message="Listing failed",
         )
@@ -175,6 +181,41 @@ def _list_table(rows: list[dict[str, Any]], built: list[PagedTable]) -> Callable
         await table.reload()
 
     return root
+
+
+@pytest.mark.asyncio
+async def test_typing_in_the_search_box_shows_the_first_page_of_matches() -> None:
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(120)]
+    async with user_simulation(root=_list_table(rows, [])) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        table = _table(browser)
+        browser.find(ui.table).trigger("request", {"pagination": {"page": 3, "rowsPerPage": 25}})
+        await _eventually(lambda: table.pagination["page"] == 3)
+
+        browser.find(ui.input).type(" 7 ")
+
+        matches = [index for index in range(120) if "7" in str(index)]
+        await _eventually(lambda: [row["id"] for row in table.rows] == matches)
+        assert table.pagination == {"page": 1, "rowsPerPage": 25, "rowsNumber": len(matches)}
+
+
+@pytest.mark.asyncio
+async def test_a_search_without_matches_says_so_and_clearing_it_lists_everything() -> None:
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(3)]
+    built: list[PagedTable] = []
+    async with user_simulation(root=_list_table(rows, built)) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+
+        await built[0].search("9")
+        await browser.should_see(NO_MATCH_MESSAGE)
+        await browser.should_not_see("Nothing listed")
+        await browser.should_not_see(kind=ui.table)
+
+        await built[0].search("")
+        await browser.should_see(kind=ui.table)
+        assert [row["id"] for row in _table(browser).rows] == [0, 1, 2]
 
 
 @pytest.mark.asyncio
@@ -235,13 +276,14 @@ async def test_rows_arriving_after_the_empty_state_bring_the_table_back() -> Non
 
 @pytest.mark.asyncio
 async def test_a_failing_load_shows_the_error_in_place_of_the_table() -> None:
-    async def load(offset: int, limit: int) -> TablePage:
+    async def load(search: str, offset: int, limit: int) -> TablePage:
         raise RuntimeError("database gone")
 
     async def root() -> None:
         table = PagedTable(
             load,
             columns=[{"name": "id", "label": "Id", "field": "id"}],
+            search_placeholder="Search ids",
             row_key="id",
             empty_message="Nothing listed",
             error_message="Listing failed",

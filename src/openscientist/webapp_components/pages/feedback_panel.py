@@ -7,16 +7,22 @@ from functools import partial
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Select, delete, func, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.database.models import User, UserFeedback
+from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     render_dialog_actions,
     render_empty_state,
+    render_table_search,
 )
-from openscientist.webapp_components.components.paged_table import page_count
+from openscientist.webapp_components.components.paged_table import (
+    NO_MATCH_MESSAGE,
+    page_count,
+)
 from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import admin_access
 
@@ -34,12 +40,29 @@ class FeedbackEntry:
 FEEDBACK_PAGE_SIZE = 20
 
 
-async def list_feedback(session: AsyncSession, *, offset: int, limit: int) -> list[FeedbackEntry]:
-    """One page of messages with their senders, unread first and newest first
-    within each group."""
+def _feedback_query(search: str) -> Select[tuple[UserFeedback, User]]:
+    """The messages whose text or sender's name or email holds ``search``,
+    with their senders. The two matches are separate selects so each one
+    uses its own table's trigram index."""
+    listed = select(UserFeedback, User).outerjoin(User, User.id == UserFeedback.user_id)
+    if search:
+        matching = union(
+            select(UserFeedback.id).where(contains(UserFeedback.message, search)),
+            select(UserFeedback.id)
+            .join(User, User.id == UserFeedback.user_id)
+            .where(contains(User.name, search) | contains(User.email, search)),
+        )
+        listed = listed.where(UserFeedback.id.in_(matching))
+    return listed
+
+
+async def list_feedback(
+    session: AsyncSession, *, search: str = "", offset: int, limit: int
+) -> list[FeedbackEntry]:
+    """One page of the messages matching ``search`` with their senders, unread
+    first and newest first within each group."""
     result = await session.execute(
-        select(UserFeedback, User)
-        .outerjoin(User, User.id == UserFeedback.user_id)
+        _feedback_query(search)
         .order_by(
             UserFeedback.read_at.is_not(None), UserFeedback.created_at.desc(), UserFeedback.id
         )
@@ -47,6 +70,11 @@ async def list_feedback(session: AsyncSession, *, offset: int, limit: int) -> li
         .limit(limit)
     )
     return [FeedbackEntry(feedback, sender) for feedback, sender in result.tuples()]
+
+
+async def count_matching_feedback(session: AsyncSession, search: str) -> int:
+    """The number of messages matching ``search``."""
+    return await count_rows(session, _feedback_query(search))
 
 
 async def count_feedback(session: AsyncSession) -> tuple[int, int]:
@@ -141,12 +169,24 @@ async def render_feedback_panel(
 ) -> None:
     """Render the feedback panel for the admin ``page_user_id``, whose marks
     it records. ``on_unread`` hears the unread count after every load."""
+    search = ""
     with ui.column().classes("w-full gap-4"):
         ui.markdown("## Feedback")
         summary = ui.label().classes("text-sm text-gray-600")
+        render_table_search(
+            "Search feedback by message, sender name or email", on_search=lambda text: find(text)
+        )
         entries_container = ui.column().classes("w-full gap-3")
         pages = ui.pagination(1, 1, direction_links=True, on_change=lambda: load())
         pages.set_visibility(False)
+
+    async def find(text: str) -> None:
+        nonlocal search
+        search = text.strip()
+        if pages.value == 1:
+            await load()
+        else:
+            pages.set_value(1)
 
     async def load() -> None:
         access = await admin_access()
@@ -155,10 +195,14 @@ async def render_feedback_panel(
         try:
             async with access.session() as session:
                 unread, total = await count_feedback(session)
-                last_page = page_count(total, FEEDBACK_PAGE_SIZE)
+                matching = await count_matching_feedback(session, search) if search else total
+                last_page = page_count(matching, FEEDBACK_PAGE_SIZE)
                 page = min(pages.value or 1, last_page)
                 entries = await list_feedback(
-                    session, offset=(page - 1) * FEEDBACK_PAGE_SIZE, limit=FEEDBACK_PAGE_SIZE
+                    session,
+                    search=search,
+                    offset=(page - 1) * FEEDBACK_PAGE_SIZE,
+                    limit=FEEDBACK_PAGE_SIZE,
                 )
         except Exception:
             logger.exception("Error loading feedback")
@@ -180,7 +224,7 @@ async def render_feedback_panel(
         entries_container.clear()
         with entries_container:
             if not entries:
-                render_empty_state("No feedback yet.")
+                render_empty_state(NO_MATCH_MESSAGE if search else "No feedback yet.")
             for entry in entries:
                 _render_feedback_card(entry, toggle, remove)
 
