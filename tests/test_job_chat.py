@@ -24,7 +24,7 @@ from openscientist.agent.base import AbstractAgent, AgentConfig, IterationResult
 from openscientist.artifact_packager import artifact_file
 from openscientist.database.models import CostRecord, Job, JobChatMessage, User
 from openscientist.database.rls import set_current_user
-from openscientist.exceptions import BudgetExceededError
+from openscientist.exceptions import BudgetExceededError, ModelProfileUnavailableError
 from openscientist.job_chat import (
     ChatAdmissionError,
     _build_chat_request,
@@ -1265,3 +1265,29 @@ async def test_send_chat_message_refused_at_the_job_cap(
         await session.execute(delete(Job).where(Job.id == job_id))
         await session.execute(delete(User).where(User.email == owner.email))
         await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_send_chat_message_refused_on_an_unavailable_profile(
+    db_session: AsyncSession,
+    test_user: User,
+    test_job: Job,
+    temp_jobs_dir: Path,
+):
+    """A job whose model profile left the registry is refused before the container starts."""
+    _ = test_user
+    test_job.model_profile_id = "retired"
+    await db_session.commit()
+    job_dir = temp_jobs_dir / str(test_job.id)
+    job_dir.mkdir()
+
+    with (
+        patch(
+            "openscientist.job_chat._send_message_via_container", new_callable=AsyncMock
+        ) as container,
+        pytest.raises(ModelProfileUnavailableError, match="Model profile retired is not available"),
+    ):
+        await send_chat_message(db_session, test_job.id, "hi", job_dir)
+
+    container.assert_not_awaited()
+    assert await get_chat_history(db_session, test_job.id) == []
