@@ -112,6 +112,13 @@ class Job(UUIDv7Mixin, Base):
         comment="LLM configuration (model, temperature, etc.)",
     )
 
+    model_profile_id: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        server_default="default",
+        comment="Model profile the job runs on",
+    )
+
     data_summary: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB,
         nullable=True,

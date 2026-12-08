@@ -17,6 +17,7 @@ from openscientist.database.models.job_share import JobShare
 from openscientist.database.session import thread_safe_admin_session, thread_safe_user_session
 from openscientist.job.status import status_update_statement
 from openscientist.job.types import FailedPhase, JobStatus, JobStatusUpdateResult
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID
 
 
 @asynccontextmanager
@@ -47,6 +48,7 @@ async def create_job_row(
     space_group: str | None = None,
     llm_provider: str | None = None,
     llm_config: dict[str, Any] | None = None,
+    model_profile_id: str = DEFAULT_MODEL_PROFILE_ID,
 ) -> JobModel:
     """Create a job in the database."""
     async with _job_session(owner_id) as session:
@@ -65,6 +67,7 @@ async def create_job_row(
             space_group=space_group,
             llm_provider=llm_provider,
             llm_config=llm_config,
+            model_profile_id=model_profile_id,
         )
         session.add(job)
         await session.commit()
