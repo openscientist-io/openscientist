@@ -216,6 +216,7 @@ async def test_oidc_callback_signs_in_the_keycloak_subject(db_session: AsyncSess
     response = await _oidc_callback(
         db_session,
         {
+            "iss": "https://sso.example.com/realms/lab",
             "sub": "f3c9-kc-uuid",
             "email": "kc@example.com",
             "email_verified": True,
@@ -234,7 +235,7 @@ async def test_oidc_callback_signs_in_the_keycloak_subject(db_session: AsyncSess
             )
         )
     ).scalar_one()
-    assert account.provider_user_id == "f3c9-kc-uuid"
+    assert account.provider_user_id == "https://sso.example.com/realms/lab f3c9-kc-uuid"
     assert account.refresh_token == "kc-refresh"
 
 
@@ -244,7 +245,12 @@ async def test_oidc_callback_refuses_an_unverified_keycloak_email(db_session: As
     every other provider's."""
     response = await _oidc_callback(
         db_session,
-        {"sub": "f3c9-kc-uuid", "email": "kc@example.com", "email_verified": False},
+        {
+            "iss": "https://sso.example.com/realms/lab",
+            "sub": "f3c9-kc-uuid",
+            "email": "kc@example.com",
+            "email_verified": False,
+        },
     )
 
     assert response.status_code == 303

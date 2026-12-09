@@ -42,7 +42,7 @@ class OidcProvider:
 
         name = claims.get("name") or claims.get("preferred_username") or email
         return {
-            "provider_user_id": subject,
+            "provider_user_id": f"{claims['iss']} {subject}",
             "email": email,
             "name": str(name),
             "email_verified": email_verified,

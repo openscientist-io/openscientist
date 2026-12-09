@@ -19,8 +19,11 @@ class UserinfoEndpoint:
         return self.claims
 
 
-def _token(**claims: object) -> dict[str, object]:
-    return {"access_token": "kc-access", "userinfo": {"sub": "f3c9-kc-uuid", **claims}}
+ISSUER = "https://sso.lab.example/realms/science"
+
+
+def _token(iss: str = ISSUER, **claims: object) -> dict[str, object]:
+    return {"access_token": "kc-access", "userinfo": {"iss": iss, "sub": "f3c9-kc-uuid", **claims}}
 
 
 @pytest.mark.asyncio
@@ -31,12 +34,25 @@ async def test_a_verified_id_token_email_signs_in_without_the_userinfo_endpoint(
     )
 
     assert result == {
-        "provider_user_id": "f3c9-kc-uuid",
+        "provider_user_id": f"{ISSUER} f3c9-kc-uuid",
         "email": "ada@lab.example",
         "name": "Ada Lovelace",
         "email_verified": True,
     }
     assert endpoint.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_the_same_subject_from_another_issuer_is_another_identity() -> None:
+    first = await OidcProvider.get_user_info(
+        _token(email="alice@old.example", email_verified=True), UserinfoEndpoint({})
+    )
+    second = await OidcProvider.get_user_info(
+        _token(iss="https://sso.other.example", email="mallory@new.example", email_verified=True),
+        UserinfoEndpoint({}),
+    )
+
+    assert first["provider_user_id"] != second["provider_user_id"]
 
 
 @pytest.mark.asyncio

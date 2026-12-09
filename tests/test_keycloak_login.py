@@ -137,7 +137,9 @@ async def test_a_verified_keycloak_user_signs_in_and_lands_on_the_page_asked_for
     assert response.status_code == 307
     assert response.headers["location"] == "/jobs/42"
     account = await _signed_in(db_session, response)
-    assert account.provider_user_id == "5d0c8a4e-6b0f-4c39-9a51-0d6a3f0e2a11"
+    assert account.provider_user_id == (
+        f"{keycloak}/realms/science 5d0c8a4e-6b0f-4c39-9a51-0d6a3f0e2a11"
+    )
     assert account.refresh_token
     user = (await db_session.execute(select(User).where(User.id == account.user_id))).scalar_one()
     assert (user.email, user.name) == ("ada@lab.example", "Ada Lovelace")
@@ -167,7 +169,9 @@ async def test_an_email_kept_out_of_the_id_token_comes_from_the_userinfo_endpoin
 
     assert response.status_code == 307
     account = await _signed_in(db_session, response)
-    assert account.provider_user_id == "c47a9e05-1f3b-4d6e-8a2c-9b0d4e7f6a33"
+    assert account.provider_user_id == (
+        f"{keycloak}/realms/science-userinfo c47a9e05-1f3b-4d6e-8a2c-9b0d4e7f6a33"
+    )
     assert (account.email, account.name) == ("grace@lab.example", "Grace Hopper")
 
 
