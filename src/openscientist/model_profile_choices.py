@@ -1,6 +1,6 @@
 """The admin's choices per model profile, seeded once and checked before a job runs."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
@@ -12,6 +12,7 @@ from openscientist.exceptions import ModelProfileUnavailableError
 from openscientist.providers import provider_class
 from openscientist.providers.base import AirgapEgress
 from openscientist.settings import (
+    HARNESSES,
     MODEL_ROLE_FIELDS,
     JobProfile,
     ModelProfile,
@@ -114,8 +115,6 @@ async def new_job_profile() -> tuple[str, ProviderSettings]:
             disabled, cannot be air-gapped while air-gap is on, or holds a model
             or harness its profile no longer allows.
     """
-    from openscientist.agent.factory import agent_class_for_provider_id
-
     admin = await current_admin_settings()
     profile_id = admin.default_model_profile_id
     if profile_id is None:
@@ -128,19 +127,67 @@ async def new_job_profile() -> tuple[str, ProviderSettings]:
     choice = await _choice(profile_id)
     if choice is None:
         raise ModelProfileUnavailableError(profile_id, "is disabled")
-    for field in MODEL_ROLE_FIELDS:
-        model = getattr(choice, field)
-        if model is not None and model not in profile.models:
-            alias = ProviderSettings.model_fields[field].alias
-            raise ModelProfileUnavailableError(
-                profile_id, f"chooses {model} as {alias}, which is not one of its models"
-            )
+    if reason := invalid_choice(profile, choice_values(choice)):
+        raise ModelProfileUnavailableError(profile_id, reason)
     settings = chosen_settings(profile, choice)
-    try:
-        agent_class_for_provider_id(settings.provider_id, settings.harness)
-    except ValueError as error:
-        raise ModelProfileUnavailableError(
-            profile_id, f"chooses the {choice.harness} harness, which its provider refuses"
-        ) from error
     _require_usable(profile_id, choice, settings, admin.airgapped)
     return profile_id, settings
+
+
+def accepted_harnesses(provider_id: str) -> tuple[str, ...]:
+    """The harnesses ``agent/factory.py`` accepts for a provider, ``auto`` first."""
+    from openscientist.agent.factory import agent_class_for_provider_id
+
+    accepted: list[str] = []
+    for harness in HARNESSES:
+        try:
+            agent_class_for_provider_id(provider_id, harness)
+        except ValueError:
+            continue
+        accepted.append(harness)
+    return tuple(accepted)
+
+
+def choice_values(choice: ModelProfileChoice) -> dict[str, str | None]:
+    """A stored choice's models and harness keyed by field."""
+    values: dict[str, str | None] = {field: getattr(choice, field) for field in MODEL_ROLE_FIELDS}
+    values["harness"] = choice.harness
+    return values
+
+
+def invalid_choice(profile: ModelProfile, values: Mapping[str, str | None]) -> str | None:
+    """Why ``values`` is a choice ``profile`` no longer allows, None while it allows it."""
+    for field in MODEL_ROLE_FIELDS:
+        model = values[field]
+        if model is not None and model not in profile.models:
+            alias = ProviderSettings.model_fields[field].alias
+            return f"chooses {model} as {alias}, which is not one of its models"
+    harness = values["harness"]
+    if harness not in accepted_harnesses(profile.settings.provider_id):
+        return f"chooses the {harness} harness, which its provider refuses"
+    return None
+
+
+def choice_refusal(
+    profile: ModelProfile, values: Mapping[str, str | None], *, enabled: bool, airgapped: bool
+) -> str | None:
+    """Why the admin may not store ``values`` for ``profile``, None when every check passes.
+
+    Every model must be one of the profile's and match its provider's naming.
+    An enabled profile must also have a complete configuration and, while
+    air-gap is on, an air-gapped posture.
+    """
+    if reason := invalid_choice(profile, values):
+        return f"Model profile {profile.id} {reason}"
+    provider_cls = provider_class(profile.settings.provider_id)
+    for field in MODEL_ROLE_FIELDS:
+        if format_error := provider_cls.validate_model_format(values[field]):
+            return format_error
+    if not enabled:
+        return None
+    settings = profile.settings.model_copy(update=dict(values))
+    if config_errors := provider_cls.config_errors(settings):
+        return f"Model profile {profile.id} is not fully configured: {' '.join(config_errors)}"
+    if airgapped and cannot_be_airgapped(settings):
+        return f"Model profile {profile.id} cannot be air-gapped, and air-gap is on"
+    return None
