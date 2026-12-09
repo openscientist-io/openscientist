@@ -35,7 +35,8 @@ def _anthropic(profile_id: str, **provider_values: str) -> ModelProfile:
     return ModelProfile(
         id=profile_id,
         label=profile_id,
-        models=("claude-sonnet-4-5", "claude-haiku-4-5"),
+        # The env-declared profile takes its models unchecked, so one may be misnamed.
+        models=("claude-sonnet-4-5", "claude-haiku-4-5", "sonnet"),
         settings=provider,
     )
 
@@ -153,6 +154,11 @@ async def test_a_saved_choice_is_stored_with_one_history_row_per_field(
             {"harness": "codex"},
             "Model profile keyed chooses the codex harness, which its provider refuses",
         ),
+        (
+            "keyed",
+            {"model": "sonnet"},
+            "OPENSCIENTIST_MODEL='sonnet' does not look like an Anthropic model name",
+        ),
         ("keyless", {"enabled": True}, "Model profile keyless is not fully configured: "),
         ("retired", {"enabled": True}, "Model profile retired is not in the registry"),
     ],
@@ -266,6 +272,38 @@ async def test_the_default_refuses_a_profile_new_jobs_cannot_run_on(
     assert success is False
     assert message.startswith(refusal)
     assert await _default(db_session) == "keyed"
+    assert await _history(db_session) == []
+
+
+@pytest.mark.asyncio
+async def test_a_visitor_who_is_no_longer_admin_changes_nothing(
+    db_session: AsyncSession, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models_section, "is_current_user_admin", lambda: False)
+    spare = await _choice(db_session, "spare")
+    spare.enabled = True
+    await db_session.commit()
+
+    refusal = (False, "You are not authorized to save settings.")
+    assert await save_model_profile_choice(AdminAccess(), "keyed", {"harness": "omp"}) == refusal
+    assert await save_default_model_profile(AdminAccess(), "spare") == refusal
+    assert (await _choice(db_session, "keyed")).harness == "auto"
+    assert await _default(db_session) == "keyed"
+    assert await _history(db_session) == []
+
+
+@pytest.mark.asyncio
+async def test_saving_the_stored_values_again_writes_no_history(
+    db_session: AsyncSession, admin: User
+) -> None:
+    unchanged = (True, "No changes to save.")
+    assert (
+        await save_model_profile_choice(
+            AdminAccess(), "keyed", {"enabled": True, "model": "claude-sonnet-4-5"}
+        )
+        == unchanged
+    )
+    assert await save_default_model_profile(AdminAccess(), "keyed") == unchanged
     assert await _history(db_session) == []
 
 
