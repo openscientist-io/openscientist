@@ -586,6 +586,27 @@ class AuthSettings(BaseSettings):
         description="Client secret of the ORCID OAuth login provider.",
     )
 
+    oidc_issuer_url: str | None = Field(
+        default=None,
+        alias="OIDC_ISSUER_URL",
+        description="Issuer URL of the OpenID Connect login provider, for Keycloak https://<host>/realms/<realm>.",
+    )
+    oidc_client_id: str | None = Field(
+        default=None,
+        alias="OIDC_CLIENT_ID",
+        description="Client id of the OpenID Connect login provider.",
+    )
+    oidc_client_secret: str | None = Field(
+        default=None,
+        alias="OIDC_CLIENT_SECRET",
+        description="Client secret of the OpenID Connect login provider.",
+    )
+    oidc_display_name: str = Field(
+        default="Single sign-on",
+        alias="OIDC_DISPLAY_NAME",
+        description="Name the login page shows for the OpenID Connect provider.",
+    )
+
     bootstrap_admin_emails: str | None = Field(
         default=None,
         alias="BOOTSTRAP_ADMIN_EMAILS",
@@ -638,6 +659,20 @@ class AuthSettings(BaseSettings):
         if self.orcid_client_secret and not self.orcid_client_id:
             errors.append("ORCID_CLIENT_ID is required when ORCID_CLIENT_SECRET is set")
 
+        oidc = {
+            "OIDC_ISSUER_URL": self.oidc_issuer_url,
+            "OIDC_CLIENT_ID": self.oidc_client_id,
+            "OIDC_CLIENT_SECRET": self.oidc_client_secret,
+        }
+        if any(oidc.values()):
+            errors.extend(
+                f"{env} is required for the OpenID Connect login"
+                for env, value in oidc.items()
+                if not value
+            )
+        if self.oidc_issuer_url and not is_secure_or_local_url(self.oidc_issuer_url):
+            errors.append("OIDC_ISSUER_URL must use https unless it is on this machine")
+
         if errors:
             raise ValueError(
                 "OAuth configuration errors:\n" + "\n".join(f"  - {e}" for e in errors)
@@ -648,7 +683,12 @@ class AuthSettings(BaseSettings):
     @property
     def is_oauth_configured(self) -> bool:
         """Check if at least one OAuth provider is configured."""
-        return bool(self.google_client_id or self.github_client_id or self.orcid_client_id)
+        return bool(
+            self.google_client_id
+            or self.github_client_id
+            or self.orcid_client_id
+            or self.oidc_client_id
+        )
 
     @property
     def bootstrap_admin_emails_set(self) -> set[str]:
@@ -1137,6 +1177,11 @@ def is_local_http_url(url: str) -> bool:
     """Whether a URL is plain http on this machine, the only safe home for the dev-mode mock login."""
     parts = urlsplit(url)
     return parts.scheme == "http" and parts.hostname in _LOCAL_URL_HOSTS
+
+
+def is_secure_or_local_url(url: str) -> bool:
+    """Whether a URL is https, or plain http on this machine."""
+    return urlsplit(url).scheme == "https" or is_local_http_url(url)
 
 
 def is_loopback_address(address: str) -> bool:

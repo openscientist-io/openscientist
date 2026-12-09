@@ -55,7 +55,7 @@ def _public_url_tail(base_url: str) -> list[str]:
     tail = wizard_tail()
     tail[0] = base_url
     tail[8], tail[9] = "gh-client", "gh-secret"  # GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
-    del tail[12]  # OPENSCIENTIST_DEV_MODE is not asked for a public URL
+    del tail[16]  # OPENSCIENTIST_DEV_MODE is not asked for a public URL
     return tail
 
 
@@ -112,6 +112,10 @@ def test_setup_from_answers_writes_app_url(checkout: Path):
             "github_client_secret": "gh-secret",
             "orcid_client_id": "",
             "orcid_client_secret": "",
+            "oidc_issuer_url": "",
+            "oidc_client_id": "",
+            "oidc_client_secret": "",
+            "oidc_display_name": "",
             "dev_mode": "",
             "bootstrap_admin_emails": "",
         },
@@ -167,7 +171,7 @@ def test_second_setup_offers_current_values_and_keeps_secrets(checkout: Path):
     before = {name: (checkout / name).read_bytes() for name in (".env", ".env.db", ".env.owner")}
     # A re-run skips the provider choice (it is already set) and offers the current
     # values as defaults, so every prompt is answered with Enter.
-    second = runner.invoke(cli_app.app, ["setup"], input="\n" * 19)
+    second = runner.invoke(cli_app.app, ["setup"], input="\n" * 23)
     assert second.exit_code == 0
     for name, content in before.items():
         assert (checkout / name).read_bytes() == content, name

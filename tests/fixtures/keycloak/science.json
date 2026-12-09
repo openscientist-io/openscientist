@@ -1,0 +1,37 @@
+{
+  "realm": "science",
+  "enabled": true,
+  "clients": [
+    {
+      "clientId": "openscientist",
+      "secret": "openscientist-test-secret",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8765/auth/oidc/callback"],
+      "attributes": {"pkce.code.challenge.method": "S256"}
+    }
+  ],
+  "users": [
+    {
+      "id": "5d0c8a4e-6b0f-4c39-9a51-0d6a3f0e2a11",
+      "username": "ada",
+      "email": "ada@lab.example",
+      "emailVerified": true,
+      "firstName": "Ada",
+      "lastName": "Lovelace",
+      "enabled": true,
+      "credentials": [{"type": "password", "value": "ada-password", "temporary": false}]
+    },
+    {
+      "id": "8f3e1b27-2c4d-4e8a-b6f1-3a9d7c5e0b22",
+      "username": "bob",
+      "email": "bob@lab.example",
+      "emailVerified": false,
+      "firstName": "Bob",
+      "lastName": "Unverified",
+      "enabled": true,
+      "credentials": [{"type": "password", "value": "bob-password", "temporary": false}]
+    }
+  ]
+}
