@@ -3,7 +3,7 @@
 import asyncio
 import threading
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,8 +28,12 @@ from openscientist.job_manager import (
     run_budget_queue_recheck,
 )
 from openscientist.providers.base import CostInfo
-from openscientist.settings import ModelProfile, ProviderSettings
-from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID, ModelProfile, ProviderSettings
+from tests.admin_row import (
+    reset_admin_settings_row,
+    set_admin_settings_row,
+    set_model_profile_choice,
+)
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -168,13 +172,25 @@ def _new_manager(tmp_path: Path) -> JobManager:
         return JobManager(jobs_dir=tmp_path)
 
 
-def _starting_profile_settings(profile_id: str = "lab", **provider_values: str) -> SimpleNamespace:
-    """Settings whose starting model profile holds ``provider_values``."""
+def _registry(*profiles: ModelProfile) -> AbstractContextManager[object]:
+    """The model profile registry holding exactly ``profiles``."""
+    return patch(
+        "openscientist.settings.get_settings",
+        return_value=SimpleNamespace(model_profiles=profiles),
+    )
+
+
+def _anthropic_profile(
+    profile_id: str, models: tuple[str, ...] = (), **provider_values: str
+) -> ModelProfile:
     provider = ProviderSettings.model_validate(
         {"OPENSCIENTIST_PROVIDER": "anthropic", **provider_values}
     )
-    profile = ModelProfile(id=profile_id, label=profile_id, models=(), settings=provider)
-    return SimpleNamespace(model_profiles=(profile,), job_dir=None)
+    return ModelProfile(id=profile_id, label=profile_id, models=models, settings=provider)
+
+
+#: The env profile with a key, so it runs air-gapped through the proxy.
+_KEYED_DEFAULT = _anthropic_profile(DEFAULT_MODEL_PROFILE_ID, ANTHROPIC_API_KEY="sk-test")
 
 
 class TestJobManagerInit:
@@ -661,13 +677,7 @@ class TestJobManagerCreationSafety:
         provider = SimpleNamespace(id="anthropic", get_cost_info=lambda lookback_hours=24: info)
         budget_mod._billed = None
         budget_mod._billed_at = 0.0
-        with (
-            patch("openscientist.budget.provider_for", return_value=provider),
-            patch(
-                "openscientist.job_manager.get_settings",
-                return_value=_starting_profile_settings(OPENSCIENTIST_MODEL="claude-sonnet-4-6"),
-            ),
-        ):
+        with patch("openscientist.budget.provider_for", return_value=provider):
             await set_admin_settings_row(test_engine, max_project_spend_month_usd=100.0)
             with pytest.raises(
                 BudgetExceededError, match=r"Project monthly spend limit of \$100\.00"
@@ -692,10 +702,8 @@ class TestJobManagerCreationSafety:
         so that is what the unpriced check looks up."""
         manager = _new_manager(tmp_path)
         default_provider = SimpleNamespace(effective_model_name=lambda: "no-such-model-12345")
-        settings = _starting_profile_settings()
         with (
             patch("openscientist.job_manager.provider_for", return_value=default_provider),
-            patch("openscientist.job_manager.get_settings", return_value=settings),
             pytest.raises(BudgetExceededError, match="no-such-model-12345"),
         ):
             await set_admin_settings_row(test_engine, max_job_cost_usd=100.0)
@@ -741,10 +749,18 @@ class TestJobManagerCreationSafety:
             status=JobStatus.PENDING,
             created_at="2026-01-01T00:00:00",
         )
-        settings = _starting_profile_settings(
-            OPENSCIENTIST_PROVIDER="Anthropic",
-            ANTHROPIC_DEFAULT_SONNET_MODEL="claude-sonnet-4-5",
-            ANTHROPIC_CHAT_MODEL="claude-haiku-4-5",
+        lab = _anthropic_profile(
+            "lab",
+            ("claude-sonnet-4-5", "claude-haiku-4-5"),
+            ANTHROPIC_DEFAULT_OPUS_MODEL="claude-opus-4-5",
+        )
+        await set_admin_settings_row(test_engine, default_model_profile_id="lab")
+        await set_model_profile_choice(
+            test_engine,
+            "lab",
+            model="claude-sonnet-4-5",
+            anthropic_default_sonnet_model="claude-sonnet-4-5",
+            anthropic_chat_model="claude-haiku-4-5",
         )
 
         with (
@@ -757,7 +773,7 @@ class TestJobManagerCreationSafety:
                 return_value=BudgetVerdict(ok=True, limit=None, message=None),
             ),
             patch.object(manager, "_create_job_files"),
-            patch("openscientist.job_manager.get_settings", return_value=settings),
+            _registry(lab),
         ):
             await manager.create_job(
                 job_id=job_id,
@@ -770,6 +786,7 @@ class TestJobManagerCreationSafety:
             row = await session.get_one(Job, UUID(job_id))
             await session.delete(row)
             await session.commit()
+        # The stored choices win over the profile's own opus model.
         assert row.model_profile_id == "lab"
         assert row.llm_provider == "anthropic"
         assert row.llm_config == {
@@ -791,7 +808,6 @@ class TestJobManagerCreationSafety:
             status=JobStatus.PENDING,
             created_at="2026-01-01T00:00:00",
         )
-        settings = _starting_profile_settings(ANTHROPIC_DEFAULT_SONNET_MODEL="claude-sonnet-4-5")
         starts: list[tuple[str, int]] = []
 
         def record_start(jid: str) -> None:
@@ -809,7 +825,6 @@ class TestJobManagerCreationSafety:
                 return_value=BudgetVerdict(ok=True, limit=None, message=None),
             ),
             patch.object(manager, "_create_job_files"),
-            patch("openscientist.job_manager.get_settings", return_value=settings),
             patch.object(manager, "_create_db_job_record", new_callable=AsyncMock),
             patch.object(manager, "start_job", side_effect=record_start),
         ):
@@ -824,6 +839,23 @@ class TestJobManagerCreationSafety:
         # An auto-started job is started, and its DB-bound launch runs off the loop thread.
         assert starts == [(job_id, starts[0][1])]
         assert starts[0][1] != loop_thread
+
+    async def test_create_job_refused_while_the_default_profile_left_the_registry(
+        self, tmp_path, test_engine: AsyncEngine
+    ):
+        manager = _new_manager(tmp_path)
+        job_id = str(uuid4())
+        await set_admin_settings_row(test_engine, default_model_profile_id="retired")
+        with pytest.raises(
+            ModelProfileUnavailableError, match="Model profile retired is not available"
+        ):
+            await manager.create_job(
+                job_id=job_id, research_question="Q?", data_files=[], auto_start=False
+            )
+
+        from openscientist.job_manager import get_job
+
+        assert await get_job(job_id) is None
 
 
 class TestJobManagerSummary:
@@ -1181,18 +1213,36 @@ class TestQueuedJobBudgetHold:
                 budget_mod._billed = None
         budget_mod._billed_at = 0.0
 
-    async def test_a_job_on_an_unavailable_profile_waits_and_the_next_one_starts(
-        self, tmp_path, test_engine: AsyncEngine
+    @pytest.mark.parametrize(
+        ("profile_id", "choices", "airgapped", "reason"),
+        [
+            ("retired", None, False, "Model profile retired is not available"),
+            ("lab", {"enabled": False}, False, "Model profile lab is disabled"),
+            ("lab", {}, True, "Model profile lab cannot be air-gapped"),
+        ],
+    )
+    async def test_a_job_on_an_unusable_profile_waits_and_the_next_one_starts(
+        self,
+        tmp_path,
+        test_engine: AsyncEngine,
+        profile_id: str,
+        choices: dict[str, object] | None,
+        airgapped: bool,
+        reason: str,
     ):
         manager = _new_manager(tmp_path)
+        await set_admin_settings_row(test_engine, airgapped=airgapped)
+        if choices is not None:
+            await set_model_profile_choice(test_engine, profile_id, **choices)
         with (
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send,
             patch.object(manager, "_run_job"),
+            _registry(_KEYED_DEFAULT, _anthropic_profile("lab")),
         ):
             async with self._committed(test_engine) as session:
                 owner = await self._owner(session)
                 held = await self._job(
-                    session, owner, "claude-sonnet-4-6", model_profile_id="retired"
+                    session, owner, "claude-sonnet-4-6", model_profile_id=profile_id
                 )
                 behind = await self._job(session, owner, "claude-sonnet-4-6", clear=False)
             try:
@@ -1201,11 +1251,32 @@ class TestQueuedJobBudgetHold:
                 assert str(behind.id) in manager._running_jobs
                 row = await self._row(test_engine, held.id)
                 assert row["status"] == "queued"
-                assert row["queue_reason"] == "Model profile retired is not available"
+                assert row["queue_reason"] == reason
                 assert send.call_count == 0
             finally:
                 await self._cleanup(test_engine, owner, held)
                 await self._cleanup(test_engine, owner, behind)
+
+    async def test_starting_a_job_on_a_disabled_profile_holds_it_in_the_queue(
+        self, tmp_path, test_engine: AsyncEngine
+    ):
+        manager = _new_manager(tmp_path)
+        await set_model_profile_choice(test_engine, "lab", enabled=False)
+        with (
+            patch.object(manager, "_run_job"),
+            _registry(_KEYED_DEFAULT, _anthropic_profile("lab")),
+        ):
+            async with self._committed(test_engine) as session:
+                owner = await self._owner(session)
+                job = await self._job(session, owner, "claude-sonnet-4-6", model_profile_id="lab")
+            try:
+                await asyncio.to_thread(manager.start_job, str(job.id))
+                assert str(job.id) not in manager._running_jobs
+                row = await self._row(test_engine, job.id)
+                assert row["status"] == "queued"
+                assert row["queue_reason"] == "Model profile lab is disabled"
+            finally:
+                await self._cleanup(test_engine, owner, job)
 
     async def test_cancelling_a_held_job_clears_the_reason(
         self, tmp_path, test_engine: AsyncEngine

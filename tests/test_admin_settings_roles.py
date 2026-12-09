@@ -29,6 +29,11 @@ _FULL_SETTINGS_INSERT = (
 )
 
 
+_CHOICE_INSERT = (
+    "INSERT INTO model_profile_choices (profile_id, enabled, harness) VALUES ('lab', true, 'auto')"
+)
+
+
 async def _connect(database_url: str) -> asyncpg.Connection:
     url = make_url(database_url)
     return await asyncpg.connect(
@@ -48,12 +53,16 @@ async def test_the_app_role_reads_the_row_and_cannot_write_it(
     try:
         await conn.execute("SET ROLE openscientist_app")
         await conn.fetchval("SELECT count(*) FROM admin_settings")
+        await conn.fetchval("SELECT count(*) FROM model_profile_choices")
         for statement in (
             "UPDATE admin_settings SET airgapped = true",
             "DELETE FROM admin_settings",
             _FULL_SETTINGS_INSERT,
             "SELECT 1 FROM admin_setting_changes LIMIT 1",
             "INSERT INTO admin_setting_changes (setting) VALUES ('airgapped')",
+            "UPDATE model_profile_choices SET enabled = false",
+            "DELETE FROM model_profile_choices",
+            _CHOICE_INSERT,
         ):
             with pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError):
                 await conn.execute(statement)
@@ -82,6 +91,8 @@ async def test_the_agent_role_touches_neither_table(
                 _FULL_SETTINGS_INSERT,
                 "SELECT 1 FROM admin_setting_changes LIMIT 1",
                 "INSERT INTO admin_setting_changes (setting) VALUES ('airgapped')",
+                "SELECT 1 FROM model_profile_choices LIMIT 1",
+                _CHOICE_INSERT,
             ):
                 with pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError):
                     await conn.execute(statement)
