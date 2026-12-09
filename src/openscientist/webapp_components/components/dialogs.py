@@ -13,7 +13,10 @@ from openscientist.database.models import Job, JobShare, User
 from openscientist.database.session import get_admin_session
 from openscientist.share_service import find_share_target_by_email
 from openscientist.webapp_components.components.badges import render_job_id_badge
-from openscientist.webapp_components.components.common import render_dialog_actions
+from openscientist.webapp_components.components.common import (
+    render_dialog_actions,
+    render_field_row,
+)
 from openscientist.webapp_components.utils.client_guard import in_page_client
 from openscientist.webapp_components.utils.permissions import (
     current_job_access,
@@ -398,11 +401,12 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
         shares_container = ui.column().classes("w-full mb-4")
         ui.separator()
         ui.label("Add New Share").classes("text-subtitle2 font-bold mb-2")
-        with ui.row().classes("w-full items-end gap-2"):
-            email_input = ui.input("Email", placeholder="user@example.com").classes("w-full")
+        with render_field_row():
+            email_input = ui.input("Email", placeholder="user@example.com").classes("flex-grow")
+            email_input.props("outlined dense")
             add_button = ui.button("Add", icon="person_search").props("color=primary")
         selected_user_container = ui.column().classes("w-full")
-        share_action_row = ui.row().classes("w-full gap-4 items-end hidden")
+        share_action_row = render_field_row().classes("hidden")
 
         with share_action_row:
             permission_select = ui.select(

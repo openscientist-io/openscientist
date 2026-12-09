@@ -19,6 +19,7 @@ from openscientist.webapp_components.components.common import (
     format_relative_time,
     render_dialog_actions,
     render_empty_state,
+    render_field_row,
     render_table_search,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
@@ -446,7 +447,7 @@ async def api_keys_page() -> None:
 
         with ui.card().classes("w-full"):
             ui.label("Create New API Key").classes("text-lg font-bold mb-2")
-            with ui.row().classes("w-full gap-4 items-end"):
+            with render_field_row():
                 key_name_input = ui.input(
                     label="Key Name",
                     placeholder="e.g., my-script, ci-pipeline",

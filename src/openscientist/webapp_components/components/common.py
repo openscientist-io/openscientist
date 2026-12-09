@@ -195,6 +195,16 @@ def render_table_search(
     return search
 
 
+def render_field_row() -> ui.row:
+    """The row holding outlined dense fields and the buttons acting on them.
+
+    Its children line up with the top of the field boxes and its buttons take
+    their 40px height, so the space a field keeps for its validation message
+    never pushes a button down.
+    """
+    return ui.row().classes("os-field-row w-full gap-4")
+
+
 def render_permission_badge_slot() -> str:
     """Quasar slot template rendering the permission level as a colored badge."""
     return r"""
@@ -359,8 +369,18 @@ async def render_user_search(
     return search_input, results_container
 
 
+FIELD_ROW_STYLES = """
+<style>
+.os-field-row > .q-btn {
+    box-sizing: border-box;
+    height: 40px;
+}
+</style>
+"""
+
+
 def _inject_density_styles() -> None:
-    """Register the shared density CSS: compact cards and a wrapped environment tooltip.
+    """Register the shared density CSS for compact cards, field rows and the env tooltip.
 
     Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
     """
@@ -396,6 +416,7 @@ def _inject_density_styles() -> None:
         """,
         shared=True,
     )
+    ui.add_head_html(FIELD_ROW_STYLES, shared=True)
 
 
 def _inject_thinking_status_styles() -> None:
