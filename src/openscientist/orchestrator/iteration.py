@@ -27,6 +27,16 @@ logger = logging.getLogger(__name__)
 FEEDBACK_TIMEOUT_SECONDS = 15 * 60  # 15 minutes
 
 
+def _format_job_description_section(description: str | None) -> str:
+    """Return optional user-provided job context for prompts."""
+    if not description:
+        return ""
+    return f"""Additional job context provided by the scientist:
+
+{description}
+"""
+
+
 class FeedbackWaitResult(TypedDict):
     """Outcome for co-investigate feedback waiting."""
 
@@ -39,8 +49,10 @@ def build_initial_prompt(
     max_iterations: int,
     data_files: list[str],
     ks: KnowledgeState,
+    description: str | None = None,
 ) -> str:
     """Build the prompt for iteration 1."""
+    description_context = _format_job_description_section(description)
     if data_files:
         data_context = (
             f"Data summary:\n"
@@ -56,8 +68,9 @@ def build_initial_prompt(
     return f"""Begin autonomous discovery for this research question:
 
 {research_question}
+{description_context}
 
-You will run for a maximum of {max_iterations} iterations.
+**You are now on iteration 1 of {max_iterations}.** When writing summaries, always refer to this as "Iteration 1".
 
 {data_context}
 
@@ -83,8 +96,10 @@ def build_iteration_prompt(
     max_iterations: int,
     ks: KnowledgeState,
     pending_feedback: str | None = None,
+    description: str | None = None,
 ) -> str:
     """Build the prompt for iterations 2-N."""
+    description_context = _format_job_description_section(description)
     feedback_section = ""
     if pending_feedback:
         feedback_section = f"""
@@ -97,8 +112,11 @@ the scientist's suggestions with your own analysis of what will be most producti
 
 ---
 """
-    return f"""# Iteration {iteration}/{max_iterations}
+    return f"""# Iteration {iteration} of {max_iterations}
+
+**You are now on iteration {iteration}.** When writing summaries, always refer to this as "Iteration {iteration}".
 {feedback_section}
+{description_context}
 {ks.get_summary()}
 
 ---
@@ -112,37 +130,74 @@ Call set_status before every significant action so users can follow your progres
 At the end of this iteration, call save_iteration_summary with a brief summary of what you investigated and learned."""
 
 
-def build_report_prompt(research_question: str, ks: KnowledgeState) -> str:
+def build_report_prompt(
+    research_question: str,
+    ks: KnowledgeState,
+    *,
+    job_dir: Path | None = None,
+    description: str | None = None,
+) -> str:
     """Build the prompt for the final report generation iteration.
 
     The agent starts a fresh session, so all context comes from the summary
     below and the files on disk.  The prompt must be explicit that the agent
     should write the FULL report content — not a summary or table of contents.
+
+    Args:
+        research_question: The research question that drives the agent.
+        ks: KnowledgeState for the job, providing the report outline.
+        job_dir: Absolute path to the job directory.  When provided the prompt
+            tells the agent the exact file path to write (the Write tool
+            requires an absolute path).
+        description: Optional user-provided job context.
     """
+    if job_dir is not None:
+        report_path = str(job_dir.resolve() / "final_report.md")
+    else:
+        report_path = "./final_report.md"
+
+    # Build figure inventory section if plots are available
+    figure_section = ""
+    if job_dir is not None:
+        from openscientist.report.figures import (
+            build_figure_inventory,
+            format_figure_inventory_prompt,
+        )
+
+        cards = build_figure_inventory(job_dir)
+        figure_section = format_figure_inventory_prompt(cards)
+
     return f"""All iterations are complete. Write the final report for this research question:
 
 {research_question}
 
+{_format_job_description_section(description)}
+
 {ks.get_report_outline()}
+
+{figure_section}
 
 ---
 
 ## Instructions
 
-**CRITICAL:** You must write the COMPLETE report directly into `final_report.md`.
-The file must contain the FULL text of every section — not a table of contents,
-not a summary of sections, not a pointer to another file.  If `final_report.md`
-already exists, overwrite it entirely.
+**CRITICAL — file path:** Write the report to exactly this path:
+`{report_path}`
+Do NOT write to `/tmp/`, `~/`, or any other location — the system will not find it.
+
+**CRITICAL — content:** The file must contain the COMPLETE, FULL text of every
+section — not a table of contents, not a summary of sections, not a pointer to
+another file.  If `final_report.md` already exists, overwrite it entirely.
 
 Use the provided knowledge summary below for findings, hypotheses, literature,
 and iteration summaries.
 
-1. **Write the full report** to `final_report.md` in the current directory.
+1. **Write the full report** to `{report_path}`.
    The report should be comprehensive and detailed — typically 2,000+ words for
    a multi-iteration investigation.  Every section must contain its actual content.
 
 2. **Report structure:**
-   - **Executive Summary** (2-3 paragraphs) — key takeaways for busy readers
+   - **Summary** (2-3 paragraphs) — key takeaways for busy readers
    - **Key Findings** — each finding with its statistical evidence, expanded into
      full prose paragraphs (not just bullet points from the knowledge state)
    - **Mechanistic Model/Interpretation** — synthesize findings into a coherent
@@ -161,10 +216,21 @@ and iteration summaries.
    - Quantify findings (e.g., "3 of 5 studies found...")
    - Acknowledge limitations and uncertainty clearly
 
-4. **After writing the report**, call `set_consensus_answer` with a direct 1-3 sentence
+4. **Embedding figures:**
+   - To include a plot in the report, use this syntax: `{{{{figure:filename.png|caption=Your caption here}}}}`
+   - Select the most informative plots — aim for ~1 figure per major finding
+   - Place figures near the text that discusses them
+   - Only reference figures listed in the "Available Figures" section above
+
+5. **Citation integrity:**
+   - For each finding, use the provided citation snippets as the basis for your references — do not re-derive which papers support which claims from the literature list
+   - Only attribute claims to papers based on the abstracts or citation snippets provided in the knowledge outline above — do not infer paper content from titles alone
+   - **Before writing any `Surname et al. Year (PMID: ...)` attribution, call `validate_citation(author, pmid, year)`** and use the returned `suggested_citation` if anything is flagged. Catches wrong-author citations at composition time so the post-process gate doesn't have to rewrite them.
+
+6. **After writing the report**, call `set_consensus_answer` with a direct 1-3 sentence
    answer to the research question.  Be direct — no citations or hedging.
 
-**Remember:** The content of `final_report.md` IS the deliverable the user receives.
+**Remember:** The content of `{report_path}` IS the deliverable the user receives.
 It must be a complete, self-contained document — not a summary or index.
 """
 
@@ -226,7 +292,7 @@ async def _persist_job_status(
                 job.error_message = error_message
 
             owner_id = job.owner_id
-            job_title = job.short_title or job.title
+            job_title = job.short_title or job.research_question
             try:
                 current_iteration = int(job.current_iteration)
                 if current_iteration < 1:

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from openscientist.exceptions import ProviderError
-from openscientist.providers.base import BaseProvider, CostInfo
+from openscientist.providers.base import ClaudeCompatible, CostInfo
 from openscientist.settings import get_settings
 
 from ._anthropic_common import (
@@ -22,14 +22,18 @@ from ._env_cleanup import clear_env_vars, clear_provider_mode_flags
 logger = logging.getLogger(__name__)
 
 
-class VertexProvider(BaseProvider):
+class VertexProvider(ClaudeCompatible):
     """Google Cloud Vertex AI provider."""
 
     @property
-    def name(self) -> str:
+    def id(self) -> str:
+        return "vertex"
+
+    @property
+    def display_name(self) -> str:
         return "Vertex AI"
 
-    def _validate_required_config(self) -> list[str]:
+    def validate_required_config(self) -> list[str]:
         """Check required Vertex AI configuration."""
         errors = []
         settings = get_settings()
@@ -54,13 +58,37 @@ class VertexProvider(BaseProvider):
 
         return errors
 
+    def claude_sdk_env(self) -> dict[str, str]:
+        """Vertex routing/auth env vars the claude-agent-sdk CLI must see.
+
+        Mirrors `ProviderSettings._apply_vertex_env_vars` so the explicit
+        per-provider env stays consistent with the container-env builder.
+        """
+        p = get_settings().provider
+        env: dict[str, str] = {"CLAUDE_CODE_USE_VERTEX": "1"}
+        for key, value in (
+            ("ANTHROPIC_VERTEX_PROJECT_ID", p.anthropic_vertex_project_id),
+            ("GCP_BILLING_ACCOUNT_ID", p.gcp_billing_account_id),
+            ("CLOUD_ML_REGION", p.cloud_ml_region),
+            ("VERTEX_REGION_CLAUDE_4_5_SONNET", p.vertex_region_claude_4_5_sonnet),
+            ("VERTEX_REGION_CLAUDE_4_5_HAIKU", p.vertex_region_claude_4_5_haiku),
+            ("GOOGLE_APPLICATION_CREDENTIALS", p.google_application_credentials),
+        ):
+            if value:
+                env[key] = value
+        return env
+
+    def claude_model_name(self) -> str:
+        """Model name for ClaudeAgentOptions.model."""
+        return get_settings().provider.model or "claude-sonnet-4-5@20250929"
+
     def _validate_optional_config(self) -> list[str]:
         """Check optional Vertex AI configuration."""
         warnings = []
         settings = get_settings()
 
-        if not settings.provider.anthropic_model:
-            warnings.append("ANTHROPIC_MODEL not set (will use claude-sonnet-4-5@20250929)")
+        if not settings.provider.model:
+            warnings.append("OPENSCIENTIST_MODEL not set (will use claude-sonnet-4-5@20250929)")
 
         if not settings.provider.vertex_region_claude_4_5_sonnet:
             warnings.append("VERTEX_REGION_CLAUDE_4_5_SONNET not set (may cause region issues)")
@@ -210,7 +238,7 @@ class VertexProvider(BaseProvider):
             messages=messages,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-5@20250929",
             max_tokens=max_tokens,
         )
@@ -249,7 +277,7 @@ class VertexProvider(BaseProvider):
             tools=tools,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-5@20250929",
             max_tokens=max_tokens,
             tool_use_block_type=ToolUseBlock,

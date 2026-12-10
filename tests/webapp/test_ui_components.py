@@ -8,10 +8,18 @@ from unittest.mock import Mock, patch
 
 from openscientist.job_manager import JobStatus
 from openscientist.webapp_components.ui_components import (
+    OPENSCIENTIST_GITHUB_URL,
+    OPENSCIENTIST_PAPER_URL,
+    OPENSCIENTIST_RELEASE_URL,
     STATUS_COLORS,
     STATUS_ICONS,
+    _get_job_id_badge_html,
+    _get_pubmed_badge_html,
+    get_project_resource_links,
     get_status_badge_props,
+    render_job_id_slot,
     render_status_cell_slot,
+    transform_pmid_references,
 )
 
 
@@ -29,6 +37,19 @@ class TestStatusConstants:
         for status in JobStatus:
             assert status in STATUS_ICONS
             assert isinstance(STATUS_ICONS[status], str)
+
+
+class TestProjectResourceLinks:
+    """Tests for shared public resource links."""
+
+    def test_links_expose_repo_paper_and_release(self):
+        """Resource strip should expose only links reachable without auth."""
+        assert OPENSCIENTIST_PAPER_URL is not None
+        assert get_project_resource_links() == [
+            ("GitHub", OPENSCIENTIST_GITHUB_URL),
+            ("Paper", OPENSCIENTIST_PAPER_URL),
+            ("Latest Release", OPENSCIENTIST_RELEASE_URL),
+        ]
 
 
 class TestGetStatusBadgeProps:
@@ -208,7 +229,7 @@ class TestPmidLinkParsing:
     """Tests for PMID link parsing in render_text_with_pmid_links."""
 
     # Regex pattern used in render_text_with_pmid_links
-    PMID_PATTERN = re.compile(r"(PMID[:\s]+)(\d{1,8}(?:\s*,\s*\d{1,8})*)", re.IGNORECASE)
+    PMID_PATTERN = re.compile(r"(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)", re.IGNORECASE)
 
     def test_single_pmid_with_colon(self):
         """Test matching single PMID with colon format."""
@@ -277,13 +298,13 @@ class TestPmidLinkParsing:
         assert matches[0].end() == len(text)
 
     def test_pmid_boundary_lengths(self):
-        """Test PMIDs at boundary lengths (1 to 8 digits)."""
-        # Minimum: 1 digit
-        matches = list(self.PMID_PATTERN.finditer("PMID: 1"))
+        """Test PMIDs at boundary lengths (5 to 8 digits)."""
+        # Minimum supported length: 5 digits
+        matches = list(self.PMID_PATTERN.finditer("PMID: 12345"))
         assert len(matches) == 1
-        assert matches[0].group(2) == "1"
+        assert matches[0].group(2) == "12345"
 
-        # Maximum: 8 digits
+        # Maximum supported length: 8 digits
         matches = list(self.PMID_PATTERN.finditer("PMID: 12345678"))
         assert len(matches) == 1
         assert matches[0].group(2) == "12345678"
@@ -294,6 +315,11 @@ class TestPmidLinkParsing:
         assert len(matches) == 1
         # The regex will match 12345678 and leave 9 behind
         assert matches[0].group(2) == "12345678"
+
+    def test_short_year_like_number_is_not_treated_as_pmid(self):
+        """Test that short 4-digit year-like numbers do not match."""
+        matches = list(self.PMID_PATTERN.finditer("PMID: 2025"))
+        assert len(matches) == 0
 
     def test_html_escape_in_text(self):
         """Test that special characters would be escaped properly."""
@@ -317,3 +343,36 @@ class TestPmidLinkParsing:
         pmid = "12345678"
         url = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
         assert url == "https://pubmed.ncbi.nlm.nih.gov/12345678/"
+
+    def test_transform_pmid_references_leaves_years_plain(self):
+        """A 4-digit year after PMID should stay as plain text, not a badge."""
+        transformed = transform_pmid_references("Background note PMID: 2025")
+
+        assert "pubmed-badge" not in transformed
+        assert transformed == "Background note PMID: 2025"
+
+
+class TestInlineBadgeMarkup:
+    """Inline badges should keep icon and text on one line."""
+
+    def test_pubmed_badge_html_keeps_inline_layout(self):
+        badge_html = _get_pubmed_badge_html("12345678")
+
+        assert 'class="pubmed-badge"' in badge_html
+        assert "display:inline-flex" in badge_html
+        assert "white-space:nowrap" in badge_html
+        assert "display:inline !important" in badge_html
+
+    def test_job_id_badge_html_keeps_inline_layout(self):
+        badge_html = _get_job_id_badge_html("12345678-1234-1234-1234-1234567890ab")
+
+        assert 'class="job-id-badge"' in badge_html
+        assert "display:inline-flex" in badge_html
+        assert "white-space:nowrap" in badge_html
+        assert "display:inline !important" in badge_html
+
+    def test_job_id_slot_keeps_icon_inline(self):
+        template = render_job_id_slot()
+
+        assert "display:inline-flex" in template
+        assert "display:inline !important" in template

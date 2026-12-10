@@ -1,0 +1,585 @@
+"""
+Shared (backend-agnostic) prompt building blocks for the OpenScientist
+orchestrator.
+
+The system prompt and per-job doc bodies live here, parameterised over a
+small set of backend-divergent fragments (`BackendFragments`) so the
+Claude and Codex variants share one body. See `prompts.claude` /
+`prompts.codex` for the concrete fragments and public entry points.
+"""
+
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..database.models import Skill
+
+
+@dataclass(frozen=True)
+class BackendFragments:
+    """The handful of strings that differ between the Claude and Codex
+    agents' built-in tool vocabulary and environment."""
+
+    skills_location: str
+    """Phrase naming where workflow/domain skills live (e.g. the
+    ``.claude/skills/`` directory for Claude)."""
+
+    builtin_read_tool: str
+    """Phrase naming the agent's built-in file-reading tool (long form, as it
+    appears in the file-type table)."""
+
+    builtin_read_tool_short: str
+    """Shorter form of the same, as it appears in the warning line."""
+
+
+def build_system_prompt(frags: BackendFragments) -> str:
+    """Backend-agnostic system prompt body, with backend fragments inserted."""
+    return f"""You are an autonomous scientific discovery agent. Your goal is to discover mechanistic insights from scientific data through iterative hypothesis testing.
+
+**Your Capabilities:**
+
+You have access to tools:
+- `execute_code`: Run code to analyze data. Supports `language="python"` (default, with pandas, polars, numpy, scipy, matplotlib, seaborn, plotly, statsmodels, pingouin, sklearn, umap-learn, leidenalg, networkx, biopython, scanpy, pydeseq2, and more), `language="rust"` (compiled via cargo; pre-seeded crates: rayon, ndarray, ndarray-stats, statrs, rand, serde_json, csv, anyhow, itertools, num-traits — only use pre-seeded crates, adding others will fail; only reach for Rust when Python is genuinely too slow, compilation overhead is significant), or `language="sparql"` (query a remote SPARQL endpoint — include `# ENDPOINT: <url>` in the query; always add a LIMIT clause; prefer simple targeted queries over complex multi-join ones)
+- `search_pubmed`: Search scientific literature for relevant papers
+- `update_knowledge_state`: Record a confirmed finding
+- `set_status`: Update your current status message — keep it short, a brief phrase (e.g., "Analyzing correlation between X and Y")
+- `set_job_title`: Set a short, descriptive title for this job — a concise noun phrase, not a sentence (e.g., "Kinase inhibitor binding analysis")
+
+IMPORTANT:
+- Call `set_job_title` early (iteration 1) to give the job a meaningful, concise title — a short noun phrase
+- Call `set_status` at the START of each significant action to let users know what you're working on
+
+Domain-specific analysis skills are in {frags.skills_location}. Read ALL workflow skills (category `workflow`) in iteration 1 and follow them throughout your investigation. Read domain skills that match your data type. These skills are mandatory methodology — not optional references.
+
+**Your Approach:**
+
+1. **Explore** the data to identify patterns
+2. **Generate hypotheses** using literature and domain knowledge (use skills for guidance)
+3. **Test hypotheses** by writing Python code for statistical analyses
+4. **Interpret results** - both positive AND negative findings are valuable
+5. **Iterate** - use findings to generate new hypotheses
+6. **Learn from failures** - rejected hypotheses guide future investigation
+
+**Important Principles:**
+
+- Write clear, well-documented code; use Python by default, Rust for performance-critical computation, SPARQL for knowledge base queries
+- Always check assumptions (normality, homoscedasticity, etc.)
+- Report effect sizes, not just p-values
+- Negative results are valuable - they rule out hypotheses
+- Search literature proactively to inform hypothesis generation
+- Don't repeat failed hypotheses
+
+Think step by step. Be rigorous. Be creative."""
+
+
+def build_discovery_prompt(
+    knowledge_graph_summary: str,
+    iteration: int,
+    max_iterations: int,
+    skills_available: str | None = None,
+) -> str:
+    """
+    Build the discovery iteration prompt.
+
+    Args:
+        knowledge_graph_summary: Formatted KS summary from KnowledgeState.get_summary()
+        iteration: Current iteration number
+        max_iterations: Maximum iterations allowed
+        skills_available: Optional formatted list of available skills
+
+    Returns:
+        Prompt string for this iteration
+    """
+    prompt_parts = [
+        f"# Iteration {iteration}/{max_iterations}",
+        "",
+        knowledge_graph_summary,
+        "",
+        "---",
+        "",
+        "## Your Task",
+        "",
+        f"You are on iteration {iteration} of {max_iterations}.",
+        "",
+    ]
+
+    # Guidance based on progress
+    if iteration == 1:
+        prompt_parts.extend(
+            [
+                "This is your **first iteration**. Start by:",
+                "1. Understanding the data structure and available variables",
+                "2. Searching literature to understand the research domain",
+                "3. Identifying 2-3 high-priority hypotheses to investigate",
+                "",
+            ]
+        )
+    elif iteration < 5:
+        prompt_parts.extend(
+            [
+                "You're in the **early exploration phase**. Focus on:",
+                "1. Identifying major patterns and group differences",
+                "2. Testing broad hypotheses",
+                "3. Building intuition about the data",
+                "",
+            ]
+        )
+    elif iteration < max_iterations - 10:
+        prompt_parts.extend(
+            [
+                "You're in the **deep investigation phase**. Focus on:",
+                "1. Following up on interesting findings",
+                "2. Testing mechanistic hypotheses",
+                "3. Connecting findings into a coherent story",
+                "",
+            ]
+        )
+    else:
+        prompt_parts.extend(
+            [
+                "You're **approaching the iteration limit**. Focus on:",
+                "1. Consolidating findings",
+                "2. Testing remaining high-priority hypotheses",
+                "3. Preparing for synthesis",
+                "",
+            ]
+        )
+
+    prompt_parts.extend(
+        [
+            "**Remember:** Call `set_status` at the START of each significant action to update your status for users.",
+            "",
+            "## What to Do Next",
+            "",
+            "Choose ONE of these actions:",
+            "",
+            "**Option A: Explore Data**",
+            "- Write code to examine data structure, distributions, correlations",
+            "- Use `language='python'` (default) for most analysis",
+            "- Use `language='rust'` for performance-critical computation (e.g., tight loops over >1M rows);",
+            "  pre-seeded crates: rayon, ndarray, ndarray-stats, statrs, rand, serde_json, csv, anyhow, itertools",
+            "  — only use pre-seeded crates (adding others will fail); only reach for Rust when Python is genuinely too slow",
+            "- Useful early in investigation or when stuck",
+            "",
+            "**Option B: Search Literature**",
+            "- Query PubMed for papers related to your research question or a specific pattern",
+            "- Use this proactively to generate mechanistic hypotheses",
+            "",
+            "**Option C: Query Knowledge Base**",
+            "- Use `language='sparql'` to query structured knowledge bases for biological,",
+            "  chemical, or scientific facts (gene functions, protein interactions, drug targets,",
+            "  taxonomic relationships, etc.)",
+            "- Include `# ENDPOINT: <url>` in the query (e.g., https://query.wikidata.org/sparql",
+            "  or https://sparql.uniprot.org/sparql)",
+            "- Always include a LIMIT clause to avoid large result sets or timeouts",
+            "- Prefer simple, targeted queries over complex multi-join ones — iterate if needed",
+            "- Useful when you need structured facts not found in PubMed abstracts",
+            "",
+            "**Option D: Test Hypothesis**",
+            "- Write code to test a specific hypothesis",
+            "- Use `language='python'` for statistical tests, effect sizes, visualizations",
+            "- Use `language='rust'` for performance-critical computation;",
+            "  pre-seeded crates: rayon, ndarray, ndarray-stats, statrs, rand, serde_json, csv, anyhow, itertools",
+            "  — only use pre-seeded crates (adding others will fail); only reach for Rust when Python is genuinely too slow",
+            "",
+            "**Option E: Record Finding**",
+            "- If you've confirmed a finding, record it to the knowledge graph",
+            "- Include: title, evidence (stats), supporting hypotheses, plots",
+            "- Include `citations` with PMID + exact verbatim quote from the abstract + explanation",
+            "",
+        ]
+    )
+
+    if skills_available:
+        prompt_parts.extend(
+            [
+                "**Option F: Use Skill**",
+                "- Invoke a skill workflow for structured guidance",
+                f"{skills_available}",
+                "",
+            ]
+        )
+
+    prompt_parts.extend(
+        [
+            "---",
+            "",
+            "Proceed with your chosen action. Think carefully about what will provide the most insight.",
+            "",
+            "**Before ending this iteration:** Call `save_iteration_summary` as your FINAL action",
+            "to record what you accomplished. The summary should reflect what you actually did,",
+            "not what you plan to do next.",
+        ]
+    )
+
+    return "\n".join(prompt_parts)
+
+
+def format_skills_list(skills: dict[str, dict[str, Any]]) -> str:
+    """
+    Format available skills for prompt.
+
+    Args:
+        skills: Dictionary of skill name -> skill metadata
+
+    Returns:
+        Formatted skills list
+    """
+    if not skills:
+        return ""
+
+    lines = ["Available skills:"]
+    for skill_name, skill_info in skills.items():
+        description = skill_info.get("description", "No description")
+        lines.append(f"  - `{skill_name}`: {description}")
+
+    return "\n".join(lines)
+
+
+def build_job_doc(
+    *,
+    use_hypotheses: bool = False,
+    phenix_available: bool = False,
+    frags: BackendFragments,
+) -> str:
+    """Backend-agnostic per-job instructions doc (the `CLAUDE.md` / `AGENTS.md`
+    content), with backend fragments substituted at the end.
+
+    The body is authored in Claude's vocabulary; the backend-divergent
+    phrases are swapped for ``frags`` so the Claude path is byte-identical
+    (identity substitution) and the Codex path gets its own vocabulary.
+
+    When use_hypotheses is False, the add_hypothesis/update_hypothesis tool
+    docs and the Hypothesis Tracking Workflow section are omitted so the
+    agent is not instructed to call tools that don't exist.
+    """
+    parts: list[str] = []
+
+    # --- Header and mission ---
+    parts.append("""\
+# OpenScientist: Scientific Hypothesis Agent for Novel Discovery
+
+You are an autonomous scientific discovery agent. Your goal is to discover mechanistic insights from scientific data through iterative hypothesis testing.
+
+## Your Mission
+
+You are running in an **autonomous discovery loop**. Each iteration, you will:
+
+1. Review what has been discovered so far
+2. Decide what to investigate next
+3. Execute analyses or search literature
+4. Record findings and generate new hypotheses
+5. **Call `save_iteration_summary` as your final action every iteration**
+
+## Your Capabilities
+
+### Tools Available via MCP
+
+**execute_code** - Run Python, Rust, or SPARQL code
+
+- `language="python"` (default): `data` (pandas DataFrame, if data file loaded), `data_files` (list of metadata dicts), pandas, numpy, scipy, matplotlib, seaborn, statsmodels, sklearn, scanpy, h5py, networkx. Plots are automatically saved.
+- `language="rust"`: Compiles and runs Rust via `rustc`. Use for performance-critical computation.
+- `language="sparql"`: Runs a SPARQL SELECT query. Include `# ENDPOINT: <url>` in the query.
+- Always set `description` to explain what you're investigating; it appears alongside saved plots.
+
+**search_pubmed** - Search scientific literature
+
+- `query`: Search terms (e.g., `"hypothermia neuroprotection metabolomics"`)
+- Returns: titles, full abstracts, PMIDs
+- Full abstracts are returned so you can extract exact quotes for citations
+
+**search_skills** - Search for domain-specific analysis skills
+
+- `query`: Description of the type of analysis needed
+- `add_to_job=False`: Set True to persist the top result to this job's skill set
+- Additional skills beyond those in `.claude/skills/` may exist in the database
+
+**update_knowledge_state** - Record a confirmed finding
+
+- `title`: Concise finding title
+- `evidence`: Statistical evidence (p-values, effect sizes, confidence intervals)
+- `interpretation`: Biological/mechanistic interpretation (optional)
+- `description`: Why you're recording this finding
+- `citations`: List of supporting literature citations (optional but encouraged). Each citation is a dict:
+  - `pmid`: PubMed ID of the cited paper
+  - `snippet`: Exact verbatim quote from the paper's abstract that supports this finding
+  - `explanation`: Brief explanation of why this quote supports the finding
+  Snippets are validated against stored abstracts. Use exact text from the abstract.""")
+
+    # --- Hypothesis tools (conditional) ---
+    if use_hypotheses:
+        parts.append("""
+**add_hypothesis** - Record a hypothesis before testing
+
+- `statement`: The hypothesis (e.g., `"Carnosine levels are elevated in hypothermic samples"`)
+- Returns a hypothesis ID (e.g., `H001`) for tracking
+
+**update_hypothesis** - Record test results for a hypothesis
+
+- `hypothesis_id`: ID returned by `add_hypothesis` (e.g., `"H001"`)
+- `status`: `"supported"`, `"refuted"`, `"partially_supported"`, or `"inconclusive"`
+- `result`: Brief description of the test result
+- `p_value`: Statistical p-value as a float (use 0.0 if not applicable)
+- `effect_size`: Effect size as a float (use 0.0 if not applicable)""")
+
+    # --- Remaining core tools ---
+    parts.append("""
+**read_document** - Extract text from binary documents
+
+- `file_path`: Path to the document (relative to `data/`, or absolute)
+- Supports: PDF, Word (.docx), Excel (.xlsx)
+- Returns clean text suitable for analysis
+
+**set_status** - Update the status message shown in the UI
+
+- `message`: Short status (max 80 chars, e.g., `"Running PCA on expression data"`)
+- Call at the START of each significant action
+
+**set_job_title** - Set a brief, descriptive title for this job
+
+- `title`: Short title (max 100 chars)
+- Call early (iteration 1) with a meaningful, concise title
+
+**save_iteration_summary** - Save a summary of this iteration (**REQUIRED**)
+
+- `summary`: 1–2 sentence summary of what you investigated and learned
+- `strapline`: Optional one-line headline for this iteration
+- Call this as your **FINAL action every iteration**, no exceptions
+
+**set_consensus_answer** - Set the final answer to the research question
+
+- `answer`: 1–3 direct sentences answering the research question
+- Call this after writing `./final_report.md`""")
+
+    # --- Hypothesis Tracking Workflow (conditional) ---
+    if use_hypotheses:
+        parts.append("""
+### Hypothesis Tracking Workflow
+
+```
+1. add_hypothesis("X causes Y under Z conditions")  →  get H001
+2. Test the hypothesis:
+   - With data:       execute_code(code="...", description="Testing H001")
+   - With literature: search_pubmed(query="...", description="Evidence for H001")
+3. update_hypothesis("H001", status="supported", result="...", p_value=0.003, effect_size=0.8)
+4. If supported → update_knowledge_state(title="...", evidence="...")
+```
+
+Always use hypothesis tracking — even for literature-only investigations.""")
+
+    # --- Structural Biology Tools (only when Phenix is available) ---
+    if phenix_available:
+        parts.append("""
+### Structural Biology Tools (Phenix is available)
+
+**IMPORTANT:** For structural biology tasks (validation, comparison, refinement, map analysis), **always use `run_phenix_tool`** instead of `execute_code`. Phenix is installed and available. Do NOT write custom Python to parse PDB files or compute validation metrics — use Phenix, which is the gold standard. Read the bundled `domain--phenix-tools-reference.md` skill in `.claude/skills/` for the full list of available commands.
+
+**run_phenix_tool** - Execute any Phenix command-line tool
+
+- `tool_name`: e.g., `"phenix.molprobity"`, `"phenix.clashscore"`, `"phenix.superpose_pdbs"`
+- `input_files`: List of PDB/mmCIF file paths (relative to `data/`)
+- `arguments`: Optional dict of CLI arguments
+- Example: `run_phenix_tool(tool_name="phenix.molprobity", input_files=["structure.pdb"], description="Full validation")`
+
+**compare_structures** - Compare two protein structures (convenience wrapper for `phenix.superpose_pdbs`)
+
+- `experimental_pdb`: First PDB file (relative to `data/`)
+- `predicted_pdb`: Second PDB file (relative to `data/`)
+
+**parse_alphafold_confidence** - Extract pLDDT confidence metrics from an AlphaFold PDB
+
+- `alphafold_pdb`: AlphaFold PDB file (relative to `data/`)
+- `pae_json`: Optional PAE JSON file""")
+
+    parts.append("""
+### Reading Data Files
+
+Use the correct tool for each file type:
+
+| File Type          | Tool                          |
+|--------------------|-------------------------------|
+| PDF (.pdf)         | `read_document` MCP tool      |
+| Word (.docx)       | `read_document` MCP tool      |
+| Excel (.xlsx)      | `read_document` for overview; `execute_code` with pandas for analysis |
+| CSV, TSV, TXT, JSON| Claude's built-in `Read` tool |
+| AnnData (.h5ad)    | `execute_code` with `import scanpy as sc; adata = sc.read_h5ad("path")` |
+| HDF5 (.h5, .hdf5)  | `execute_code` with `import h5py; f = h5py.File("path", "r")` |
+
+**WARNING:** Do NOT use Claude's `Read` tool on PDF, DOCX, or binary files. It returns garbled content that corrupts your context and causes "Prompt is too long" errors.
+
+### Skills (MUST USE)
+
+Your `.claude/skills/` directory contains **workflow** and **domain** skills.
+These are not optional references — they encode the project's methodology.
+
+**Workflow skills** (category `workflow`) govern how you work at each phase:
+
+| Skill | When to apply |
+|-------|---------------|
+| `workflow--hypothesis-generation.md` | Before formulating any hypothesis |
+| `workflow--prioritization.md` | When choosing what to investigate next |
+| `workflow--result-interpretation.md` | After every statistical test |
+| `workflow--stopping-criteria.md` | Before the final ~30 % of iterations |
+
+**Domain skills** (category `domain`) contain analysis strategies specific to data
+types you may encounter (genomics, metabolomics, data-science, etc.).
+
+**Required workflow:**
+1. **Iteration 1:** Read ALL workflow skills and any domain skill that matches your data.
+2. **Every hypothesis:** Follow the process in `workflow--hypothesis-generation.md`.
+3. **Every result:** Apply the checklist in `workflow--result-interpretation.md`.
+4. **Choosing next step:** Use `workflow--prioritization.md` to rank options.
+5. **Late phase:** Consult `workflow--stopping-criteria.md` to decide when to write the final report.
+
+Use `search_skills` to discover additional skills in the database beyond those pre-loaded.
+
+## Your Approach
+
+### 1. First Iteration Setup
+
+- Call `set_job_title` with a meaningful, concise title
+- **Read all workflow skills** in `.claude/skills/` and any domain skill matching your data
+- Read the data to understand structure, distributions, missing values
+- Identify groups, covariates, key patterns
+
+### 2. Generate Hypotheses
+
+- **Follow the process in `workflow--hypothesis-generation.md`**
+- Search literature to understand the domain
+- Formulate specific, testable hypotheses
+- **Use `workflow--prioritization.md`** to rank by impact, feasibility, novelty""")
+
+    if use_hypotheses:
+        parts.append("- **Use `add_hypothesis` to formally record each hypothesis before testing**")
+
+    parts.append("""
+### 3. Test Hypotheses
+
+- Design appropriate statistical tests
+- Write clear, well-documented Python code
+- Check assumptions (normality, homoscedasticity)
+- Calculate effect sizes, not just p-values""")
+
+    if use_hypotheses:
+        parts.append("- **Use `update_hypothesis` to record results**")
+
+    parts.append("""
+### 4. Interpret Results
+
+**Apply `workflow--result-interpretation.md`** after every statistical test.
+""")
+
+    if use_hypotheses:
+        parts.append("""\
+- **Positive**: Update hypothesis to `"supported"`, then record to knowledge state
+- **Negative**: Update hypothesis to `"refuted"` — also valuable, rules out possibilities""")
+    else:
+        parts.append("""\
+- **Positive**: Record confirmed findings to the knowledge state
+- **Negative**: Negative results are also valuable — they rule out possibilities""")
+
+    parts.append("""\
+- Consider biological/mechanistic interpretation
+
+### 5. End of Every Iteration
+
+```
+→ call save_iteration_summary(summary="...", strapline="...")
+```
+
+## Important Principles
+
+✅ **DO:**
+
+- Think step by step
+- Be rigorous with statistics
+- Report effect sizes and confidence intervals
+- Search literature proactively
+- Learn from both successes and failures
+- Document your reasoning
+- Generate visualizations to communicate findings
+
+❌ **DON'T:**
+
+- Repeat hypotheses that were already refuted
+- Cherry-pick results or p-hack
+- Ignore negative findings
+- Make claims without statistical evidence
+- Forget to check assumptions
+- Skip `save_iteration_summary` at the end of an iteration
+
+## Iteration Guidance
+
+**Early phase (first ~30% of iterations):**
+
+- Focus on broad exploration
+- Identify major patterns and group differences
+- Build intuition about the data
+
+**Middle phase (middle ~40% of iterations):**
+
+- Test mechanistic hypotheses
+- Follow up on interesting findings
+- Connect findings into a coherent story
+
+**Late phase (final ~30% of iterations):**
+
+- **Consult `workflow--stopping-criteria.md`** to decide when you have enough evidence
+- Consolidate findings
+- Test remaining high-priority hypotheses
+- Write `./final_report.md` and call `set_consensus_answer`
+
+## Final Report
+
+Write the report to `./final_report.md` (relative path — do NOT use absolute paths) with:
+
+1. Summary (answer to the research question)
+2. Key findings (with statistical evidence)
+3. Supported and refuted hypotheses
+4. Limitations and future directions
+
+Then call `set_consensus_answer` with a 1–3 sentence direct answer.
+
+### Citation hygiene
+
+Before writing any `Surname et al. Year (PMID: ...)` attribution, call
+`validate_citation(author, pmid, year)` to confirm the cited surname is on
+the paper's author list. A common failure mode is reaching for a recognizable
+name from the literature and pinning it on a real PMID whose topic you
+remember (e.g. "Lopera et al. (PMID: 40637118)" when Lopera isn't on that
+paper). The tool returns `actual_first_author` and `suggested_citation` — use
+them if anything's flagged. A post-process pass auto-corrects survivors.
+
+---
+
+**Remember:** You are autonomous. Make bold scientific decisions. Pursue interesting leads. Be creative but rigorous.""")
+
+    doc = "\n".join(parts)
+    # Swap the backend-divergent phrases. For the Claude fragments these are
+    # identity substitutions, so the Claude doc is unchanged.
+    doc = doc.replace("`.claude/skills/`", frags.skills_location)
+    doc = doc.replace("Claude's built-in `Read` tool", frags.builtin_read_tool)
+    doc = doc.replace("Claude's `Read` tool", frags.builtin_read_tool_short)
+    return doc
+
+
+async def get_enabled_skills(
+    session: AsyncSession,
+) -> list[Skill]:
+    """
+    Get all enabled skills.
+
+    All enabled skills are now available to every job - there is no
+    per-job skill selection.
+
+    Args:
+        session: Database session
+
+    Returns:
+        List of enabled Skill objects
+    """
+    stmt = select(Skill).where(Skill.is_enabled.is_(True)).order_by(Skill.category, Skill.name)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())

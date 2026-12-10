@@ -21,12 +21,13 @@ from openscientist.async_tasks import run_sync
 from openscientist.auth import get_current_user_id, require_auth
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session_ctx
-from openscientist.job.types import JobStatus
+from openscientist.job.types import JobInfo, JobStatus
 from openscientist.job_chat import get_chat_history, send_chat_message
 from openscientist.job_manager import _db_get_job, _db_get_share_permission
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import update_job_status
 from openscientist.pdf_generator import markdown_to_pdf
+from openscientist.providers import agent_backend_for_provider
 from openscientist.webapp_components.error_handler import get_user_friendly_error
 from openscientist.webapp_components.ui_components import (
     STATUS_COLORS,
@@ -53,6 +54,23 @@ from openscientist.webapp_components.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _derive_progress_from_ks(
+    ks_data: dict[str, Any] | None,
+    status: str,
+    default_iterations: int,
+) -> tuple[int, int]:
+    """Derive iteration/findings counts from already-loaded KS data."""
+    if ks_data is None:
+        return default_iterations, 0
+    findings_count = len(ks_data.get("findings", []))
+    ks_iteration = int(ks_data.get("iteration", 1))
+    if status in ("running", "awaiting_feedback"):
+        iterations_completed = ks_iteration - 1 if ks_iteration > 1 else 0
+    else:
+        iterations_completed = ks_iteration
+    return iterations_completed, findings_count
 
 
 def _load_knowledge_state(job_id: str, user_id: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -140,8 +158,50 @@ def _action_card_class(tool_name: str) -> str:
     return "w-full mb-2 border-l-4 border-gray-300"
 
 
-def _render_analysis_log_details(entry: dict[str, Any], success: bool) -> None:
+@dataclass(frozen=True)
+class _AnalysisLogMetaLine:
+    text: str
+    italic: bool = False
+
+
+def _analysis_log_meta_lines(entry: dict[str, Any]) -> list[_AnalysisLogMetaLine]:
     action_type = entry.get("action", "")
+    lines: list[_AnalysisLogMetaLine] = []
+
+    if "search_pubmed" in action_type:
+        if query := entry.get("query"):
+            lines.append(_AnalysisLogMetaLine(f'Query: "{query}"'))
+        if (count := entry.get("results_count")) is not None:
+            lines.append(_AnalysisLogMetaLine(f"Papers found: {count}"))
+    elif "add_hypothesis" in action_type or "update_hypothesis" in action_type:
+        if statement := entry.get("statement"):
+            lines.append(_AnalysisLogMetaLine(statement, italic=True))
+        if status := entry.get("status"):
+            lines.append(_AnalysisLogMetaLine(f"Status: {status}"))
+        if summary := entry.get("result_summary"):
+            lines.append(_AnalysisLogMetaLine(summary))
+    elif "update_knowledge_state" in action_type:
+        if title := entry.get("title"):
+            lines.append(_AnalysisLogMetaLine(f"Finding: {title}"))
+    elif "run_phenix_tool" in action_type:
+        if tool_name := entry.get("tool_name"):
+            lines.append(_AnalysisLogMetaLine(f"Tool: {tool_name}"))
+
+    if "execute_code" in action_type and (exec_time := entry.get("execution_time")) is not None:
+        lines.append(_AnalysisLogMetaLine(f"Duration: {exec_time}s"))
+
+    return lines
+
+
+def _render_analysis_log_details(entry: dict[str, Any], success: bool) -> None:
+    meta = "text-xs text-gray-600 mt-1"
+    action_type = entry.get("action", "")
+
+    for line in _analysis_log_meta_lines(entry):
+        label = ui.label(line.text).classes(meta)
+        if line.italic:
+            label.style("font-style: italic")
+
     code = entry.get("code")
     if code and "execute_code" in action_type:
         with ui.expansion("Code", icon="code").classes("w-full mt-1"):
@@ -159,6 +219,8 @@ def _render_analysis_log_details(entry: dict[str, Any], success: bool) -> None:
             ).classes("text-xs")
     elif not success:
         ui.label(output_str).classes("text-xs text-red-600 mt-1")
+    else:
+        ui.label(output_str).classes(meta)
 
 
 def _render_analysis_log_actions(entries: list[Any]) -> None:
@@ -194,7 +256,7 @@ def _collect_iteration_plots(
         try:
             with open(metadata_file, encoding="utf-8") as metadata_handle:
                 metadata = json.load(metadata_handle)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             continue
         if metadata.get("iteration") == iter_num:
             plots.append((plot_file, metadata))
@@ -261,13 +323,23 @@ def _render_iteration_literature(
     if not literature_entries:
         return
 
+    all_iter_papers = [
+        lit
+        for lit in iter_ks_data.get("literature", [])
+        if lit.get("retrieved_at_iteration") == iter_num
+    ]
+
     total_papers = sum(entry.get("results_count", 0) for entry in literature_entries)
+    rendered_queries: set[str] = set()
     with ui.expansion(
-        f"Literature searched ({total_papers} papers)",
+        f"Literature searched ({total_papers or len(all_iter_papers)} papers)",
         icon="article",
     ).classes("w-full mt-2"):
         for entry in literature_entries:
             query = entry.get("query", "")
+            if not query:
+                continue
+            rendered_queries.add(query)
             matching = _matching_papers(iter_ks_data, query, iter_num)
             if matching:
                 with ui.expansion(f'"{query}" ({len(matching)} papers)').classes("w-full"):
@@ -275,6 +347,19 @@ def _render_iteration_literature(
                         _render_literature_paper(paper)
             else:
                 ui.label(f'"{query}" (0 results)').classes("text-sm text-gray-400 italic")
+
+        # Fallback: show papers whose search_query wasn't covered by analysis log entries
+        # (e.g. migrated jobs where query/results_count were not preserved)
+        remaining: dict[str, list[Any]] = {}
+        for paper in all_iter_papers:
+            sq = paper.get("search_query") or ""
+            if sq not in rendered_queries:
+                remaining.setdefault(sq, []).append(paper)
+        for sq, papers in remaining.items():
+            label = f'"{sq}" ({len(papers)} papers)' if sq else f"{len(papers)} papers"
+            with ui.expansion(label).classes("w-full"):
+                for paper in papers:
+                    _render_literature_paper(paper)
 
 
 _HYPOTHESIS_STATUS_CLASSES: dict[str, str] = {
@@ -476,11 +561,10 @@ def _render_timeline_content(timeline_ks: dict[str, Any], latest_job: Any, job_d
             )
 
 
-def _next_iteration_for_feedback(job_id: str, user_id: str) -> int:
-    latest_ks, _ = _load_knowledge_state(job_id, user_id)
-    if latest_ks is None:
+def _next_iteration_for_feedback(ks_data: dict[str, Any] | None) -> int:
+    if ks_data is None:
         return 1
-    return int(latest_ks.get("iteration", 1))
+    return int(ks_data.get("iteration", 1))
 
 
 def _submit_feedback_and_continue(
@@ -551,11 +635,12 @@ def _render_feedback_panel(
     job_id: str,
     user_id: str,
     active_timers: list[Any],
+    ks_data: dict[str, Any] | None = None,
 ) -> None:
     if latest_job.status != JobStatus.AWAITING_FEEDBACK:
         return
 
-    next_iter = _next_iteration_for_feedback(job_id, user_id)
+    next_iter = _next_iteration_for_feedback(ks_data)
     completed_iter = next_iter - 1 if next_iter > 1 else 1
     awaiting_since = latest_job.started_at
 
@@ -605,6 +690,7 @@ def _refresh_feedback_panel(
     can_edit: bool,
     job_dir: Path,
     active_timers: list[Any],
+    ks_data: dict[str, Any] | None = None,
 ) -> None:
     feedback_container.clear()
     latest_job = job_manager.get_job(job_id)
@@ -618,6 +704,7 @@ def _refresh_feedback_panel(
         job_id=job_id,
         user_id=user_id,
         active_timers=active_timers,
+        ks_data=ks_data,
     )
 
 
@@ -708,12 +795,15 @@ def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
         return None
 
     is_owner, can_edit = _resolve_job_permissions(job_id, user_id, db_job)
-    job_info = job_manager.get_job(job_id)
-    if job_info is None:
-        return None
 
     job_dir = job_manager.jobs_dir / job_id
     ks_data, ks_load_error = _load_knowledge_state(job_id, user_id)
+
+    # Derive progress from already-loaded KS data instead of loading it again via get_job()
+    iterations_completed, findings_count = _derive_progress_from_ks(
+        ks_data, db_job.status, db_job.current_iteration
+    )
+    job_info = JobInfo.from_db_model(db_job, iterations_completed, findings_count)
     active_timers = setup_timer_cleanup()
     share_dialog, delete_dialog, notifications_dialog = _create_page_dialogs(
         job_id,
@@ -762,6 +852,40 @@ def _render_job_status_notices(context: _JobDetailContext) -> None:
         _render_ks_loading_notice(context.ks_load_error)
 
 
+_AGENT_DISPLAY = {"codex": "Codex", "claude_code": "Claude Code"}
+
+_PROVIDER_DISPLAY = {
+    "anthropic": "Anthropic",
+    "cborg": "CBORG",
+    "vertex": "Vertex AI",
+    "bedrock": "AWS Bedrock",
+    "foundry": "Azure AI Foundry",
+    "openai": "OpenAI",
+}
+
+
+def _format_model_name(llm_model: str | None) -> str | None:
+    """Map a raw model id to a human-readable name, or None when unset.
+
+    Codex runs use the account/config default and store no model id, so the
+    page shows a provider badge instead of a model badge in that case.
+    """
+    if not llm_model:
+        return None
+
+    model_lower = llm_model.lower()
+    if "opus-4" in model_lower:
+        return "Claude Opus 4"
+    if "sonnet-4-5" in model_lower or "sonnet-4.5" in model_lower:
+        return "Claude Sonnet 4.5"
+    if "sonnet-4" in model_lower:
+        return "Claude Sonnet 4"
+    if "haiku-4" in model_lower:
+        return "Claude Haiku 4"
+
+    return llm_model
+
+
 def _stats_badges(latest_job: Any, lit_count: int, hyp_count: int = 0) -> list[Any]:
     status_color = STATUS_COLORS.get(latest_job.status, "gray")
     badges = [("Status", latest_job.status.value.replace("_", " "), status_color)]
@@ -778,6 +902,19 @@ def _stats_badges(latest_job: Any, lit_count: int, hyp_count: int = 0) -> list[A
     )
     if hyp_count:
         badges.append(("Hypotheses", hyp_count, "orange"))
+    provider_id = getattr(latest_job, "llm_provider", None)
+    if provider_id:
+        backend = agent_backend_for_provider(provider_id)
+        badges.append(("Agent", _AGENT_DISPLAY.get(backend, backend), "indigo"))
+    # Show the model when known. Otherwise (e.g. codex on the account default)
+    # fall back to a provider badge instead of mislabeling the provider as a model.
+    model_name = _format_model_name(getattr(latest_job, "llm_model", None))
+    if model_name:
+        badges.append(("Model", model_name, "cyan"))
+    elif provider_id:
+        badges.append(
+            ("Provider", _PROVIDER_DISPLAY.get(provider_id.lower(), provider_id.title()), "teal")
+        )
     return badges
 
 
@@ -785,11 +922,11 @@ def _render_job_stats_content(context: _JobDetailContext) -> None:
     if not is_client_connected():
         return
 
-    latest_job = context.job_manager.get_job(context.job_id)
+    latest_job = context.job_info
     if latest_job is None:
         return
 
-    latest_ks, _ = _load_knowledge_state(context.job_id, context.user_id)
+    latest_ks = context.ks_data
     lit_count = len(latest_ks.get("literature", [])) if latest_ks else 0
     hyp_count = len(latest_ks.get("hypotheses", [])) if latest_ks else 0
     render_stat_badges(_stats_badges(latest_job, lit_count, hyp_count))
@@ -827,8 +964,8 @@ def _render_timeline_content_for_context(context: _JobDetailContext) -> None:
     if not is_client_connected():
         return
 
-    timeline_ks, _ = _load_knowledge_state(context.job_id, context.user_id)
-    latest_job = context.job_manager.get_job(context.job_id)
+    timeline_ks = context.ks_data
+    latest_job = context.job_info
     if not timeline_ks or not latest_job:
         _show_no_timeline_activity()
         return
@@ -913,13 +1050,22 @@ def _check_and_refresh(
     render_timeline: Any,
     stats_timer_holder: dict[str, Any],
 ) -> None:
-    latest_job = context.job_manager.get_job(context.job_id)
-    if latest_job is None:
+    db_job = run_sync(_db_get_job(context.job_id))
+    if db_job is None:
         _handle_missing_job_during_poll(stats_timer_holder)
         return
 
     latest_ks, _ = _load_knowledge_state(context.job_id, context.user_id)
+
+    iters, findings = _derive_progress_from_ks(latest_ks, db_job.status, db_job.current_iteration)
+    latest_job = JobInfo.from_db_model(db_job, iters, findings)
+
     snapshot = _state_snapshot(latest_job, latest_ks)
+
+    # Update context before calling .refresh() so refreshables read fresh data
+    context.ks_data = latest_ks
+    context.job_info = latest_job
+
     if _stats_changed(context.state, snapshot):
         _update_state_fields(context.state, snapshot)
         render_job_stats.refresh()
@@ -954,6 +1100,7 @@ def _render_timeline_tab(context: _JobDetailContext) -> None:
         can_edit=context.can_edit,
         job_dir=context.job_dir,
         active_timers=context.active_timers,
+        ks_data=context.ks_data,
     )
 
     stats_timer_holder: dict[str, Any] = {"timer": None}
@@ -967,16 +1114,6 @@ def _render_timeline_tab(context: _JobDetailContext) -> None:
         context.active_timers.append(stats_timer_holder["timer"])
 
 
-def _start_report_regeneration(context: _JobDetailContext) -> None:
-    try:
-        context.job_manager.regenerate_report(context.job_id)
-    except ValueError as exc:
-        ui.notify(str(exc), type="negative")
-        return
-    ui.notify("Report regeneration started", type="positive")
-    ui.navigate.to(f"/job/{context.job_id}")
-
-
 def _download_artifacts_zip(job_dir: Path, job_id: str) -> None:
     try:
         zip_buffer = create_artifacts_zip(job_dir, job_id)
@@ -987,8 +1124,22 @@ def _download_artifacts_zip(job_dir: Path, job_id: str) -> None:
 
 
 def _download_pdf_report(report_path: Path, pdf_path: Path, job_id: str) -> None:
+    # Serve existing PDF if available (avoids overwriting WeasyPrint PDF with fpdf2)
+    if pdf_path.exists():
+        ui.download(pdf_path.read_bytes(), filename=f"{job_id}_report.pdf")
+        return
+    # Fallback: generate via fpdf2
     try:
-        markdown_to_pdf(report_path, pdf_path)
+        from openscientist.report.processor import strip_figure_tags
+
+        raw_md = report_path.read_text(encoding="utf-8")
+        stripped = strip_figure_tags(raw_md)
+        stripped_path = report_path.parent / "_final_report_stripped.md"
+        stripped_path.write_text(stripped, encoding="utf-8")
+        try:
+            markdown_to_pdf(stripped_path, pdf_path)
+        finally:
+            stripped_path.unlink(missing_ok=True)
         ui.download(pdf_path.read_bytes(), filename=f"{job_id}_report.pdf")
     except Exception as exc:
         logger.error("PDF generation failed: %s", exc, exc_info=True)
@@ -997,22 +1148,6 @@ def _download_pdf_report(report_path: Path, pdf_path: Path, job_id: str) -> None
 
 def _render_report_actions(context: _JobDetailContext, report_path: Path, pdf_path: Path) -> None:
     with ui.row().classes("w-full justify-end mb-4 gap-2"):
-        if context.can_edit and context.job_info.status in [JobStatus.COMPLETED, JobStatus.FAILED]:
-            ui.button(
-                "Regenerate Report",
-                on_click=lambda: _start_report_regeneration(context),
-                icon="refresh",
-            ).props("color=secondary outline")
-
-        ui.button(
-            "Download Markdown",
-            on_click=lambda: ui.download(
-                report_path.read_bytes(),
-                filename=f"{context.job_id}_report.md",
-            ),
-            icon="download",
-        ).props("color=secondary outline")
-
         if pdf_path.exists() or report_path.exists():
             ui.button(
                 "Download PDF",
@@ -1029,6 +1164,54 @@ def _render_report_actions(context: _JobDetailContext, report_path: Path, pdf_pa
         ).props("color=accent outline")
 
 
+def _render_report_html_iframe(job_dir: Path) -> None:
+    """Render HTML report in an iframe to avoid CSS leakage."""
+    from nicegui import app
+
+    html_path = job_dir / "final_report.html"
+    if not html_path.exists():
+        return
+
+    # Re-render with base64 images for browser display
+    try:
+        from openscientist.report.renderer import render_report_html
+
+        md_path = job_dir / "final_report.md"
+        html_content = render_report_html(md_path, job_dir, embed_images=True)
+    except Exception:
+        logger.warning("Failed to re-render HTML with base64 images, using on-disk version")
+        html_content = html_path.read_text(encoding="utf-8")
+
+    # Open external links in a new tab; leave #fragment links (TOC) alone
+    html_content = html_content.replace(
+        "</body>",
+        """<script>
+document.addEventListener('click', function(e) {
+  var a = e.target.closest('a');
+  if (!a) return;
+  var href = a.getAttribute('href') || '';
+  if (href.startsWith('#')) return;
+  e.preventDefault();
+  window.open(href, '_blank', 'noopener,noreferrer');
+});
+</script></body>""",
+        1,
+    )
+
+    # Serve as a static route and embed in iframe
+    route_path = f"/report-html/{job_dir.name}"
+
+    @app.get(route_path)
+    async def _serve_report_html():  # type: ignore[no-untyped-def]
+        from starlette.responses import HTMLResponse
+
+        return HTMLResponse(html_content)
+
+    ui.element("iframe").props(f'src="{route_path}" frameborder="0"').style(
+        "width: 100%; height: 80vh; border: 1px solid #ddd; border-radius: 8px;"
+    )
+
+
 def _render_report_markdown(report_path: Path) -> None:
     with open(report_path, encoding="utf-8") as report_file:
         report_content = report_file.read()
@@ -1041,28 +1224,33 @@ def _render_missing_report_state(context: _JobDetailContext) -> None:
         ui.label("Report is being generated...").classes("text-gray-500 italic")
         return
     if context.job_info.status in [JobStatus.COMPLETED, JobStatus.FAILED]:
-        with ui.column().classes("gap-2"):
-            ui.label("Report generation failed").classes("text-red-500")
-            if context.can_edit:
-                ui.button(
-                    "Regenerate Report",
-                    on_click=lambda: _start_report_regeneration(context),
-                    icon="refresh",
-                ).props("color=secondary outline")
+        ui.label("Report generation failed").classes("text-red-500")
         return
     ui.label("Report will be available when job completes").classes("text-gray-500 italic")
 
 
 def _render_report_tab(context: _JobDetailContext) -> None:
     report_path = context.job_dir / "final_report.md"
+    html_path = context.job_dir / "final_report.html"
     pdf_path = context.job_dir / "final_report.pdf"
 
     if context.job_info.status == JobStatus.GENERATING_REPORT:
-        render_thinking_status("Regenerating report...")
+        render_thinking_status("Generating report...")
+
+    # Only show the report when the job has finished. The agent may write
+    # final_report.md mid-run, but it is not ready for display until the
+    # orchestrator marks the job completed (or failed).
+    if context.job_info.status not in (JobStatus.COMPLETED, JobStatus.FAILED):
+        _render_missing_report_state(context)
+        return
 
     if report_path.exists():
         _render_report_actions(context, report_path, pdf_path)
-        _render_report_markdown(report_path)
+        # Prefer HTML report (with embedded figures) over raw markdown
+        if html_path.exists():
+            _render_report_html_iframe(context.job_dir)
+        else:
+            _render_report_markdown(report_path)
         return
 
     _render_missing_report_state(context)
