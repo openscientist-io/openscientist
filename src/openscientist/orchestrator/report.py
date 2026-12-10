@@ -200,6 +200,22 @@ async def _last_known_context_tokens(job_id: str) -> int | None:
         return None
 
 
+def _report_rules_skill(executor: AbstractAgent[Provider], job_dir: Path) -> str | None:
+    """Body of the ``report-rules`` workflow skill written into this job, or None.
+
+    The skill is optional, so a job without it gets the report prompt unchanged.
+    """
+    if executor.skills_subdir is None:
+        return None
+    root = job_dir / executor.skills_subdir
+    for path in (root / "workflow--report-rules.md", root / "workflow--report-rules" / "SKILL.md"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            start = text.find("\n## ")
+            return text[start + 1 :] if start >= 0 else text
+    return None
+
+
 async def _run_report_turn(
     executor: AbstractAgent[Provider],
     job_dir: Path,
@@ -222,6 +238,8 @@ async def _run_report_turn(
     file_write_tool = executor.file_write_tool
     budget_tokens = executor.model_profile.context_window_tokens
 
+    report_rules = _report_rules_skill(executor, job_dir)
+
     def report_prompt() -> str:
         return build_report_prompt(
             research_question,
@@ -230,6 +248,7 @@ async def _run_report_turn(
             description=description,
             file_write_tool=file_write_tool,
             context_window_tokens=budget_tokens,
+            report_rules=report_rules,
         )
 
     prompt = report_prompt()
