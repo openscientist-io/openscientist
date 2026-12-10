@@ -546,6 +546,25 @@ class TestDbCreateJobHypotheses:
         assert len(captured) == 1
         assert captured[0].use_hypotheses is False
 
+    async def test_creates_job_with_llm_metadata(self) -> None:
+        from openscientist.job_manager import _db_create_job
+
+        mock_cm, captured = self._make_session_mock()
+        job_id = str(uuid4())
+
+        with patch("openscientist.job_manager.AsyncSessionLocal", return_value=mock_cm):
+            await _db_create_job(
+                job_id,
+                "Research with model metadata",
+                max_iterations=3,
+                llm_provider="anthropic",
+                llm_config={"model": "claude-sonnet-4-5-20250929"},
+            )
+
+        assert len(captured) == 1
+        assert captured[0].llm_provider == "anthropic"
+        assert captured[0].llm_config == {"model": "claude-sonnet-4-5-20250929"}
+
 
 # ---------------------------------------------------------------------------
 # 9. job_detail page helpers — stats badges
@@ -561,12 +580,20 @@ class TestStatsBadgesHypotheses:
     def _get_badge(self, badges: list, label: str) -> tuple | None:
         return next((b for b in badges if b[0] == label), None)
 
-    def _make_job(self, status: str = "completed", findings: int = 0) -> Any:
+    def _make_job(
+        self,
+        status: str = "completed",
+        findings: int = 0,
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+    ) -> Any:
         return SimpleNamespace(
             status=JobStatus(status),
             iterations_completed=2,
             max_iterations=5,
             findings_count=findings,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
         )
 
     def test_no_hypotheses_badge_when_count_is_zero(self) -> None:
@@ -600,9 +627,116 @@ class TestStatsBadgesHypotheses:
         labels = self._get_labels(badges)
         assert "Hypotheses" not in labels
 
+    def test_model_badge_uses_human_readable_label(self) -> None:
+        from openscientist.webapp_components.pages.job_detail import _stats_badges
+
+        badges = _stats_badges(
+            self._make_job(
+                llm_provider="anthropic",
+                llm_model="claude-sonnet-4-5-20250929",
+            ),
+            lit_count=3,
+        )
+        badge = self._get_badge(badges, "Model")
+        assert badge is not None
+        assert badge[1] == "Claude Sonnet 4.5"
+        assert badge[2] == "cyan"
+
+    def test_model_badge_falls_back_to_provider_name(self) -> None:
+        from openscientist.webapp_components.pages.job_detail import _stats_badges
+
+        badges = _stats_badges(
+            self._make_job(
+                llm_provider="anthropic",
+                llm_model=None,
+            ),
+            lit_count=1,
+        )
+        badge = self._get_badge(badges, "Model")
+        assert badge is not None
+        assert badge[1] == "Anthropic"
+
 
 # ---------------------------------------------------------------------------
-# 10. job_detail page helpers — _render_iteration_hypotheses filtering
+# 10. job_detail page helpers — analysis log metadata
+# ---------------------------------------------------------------------------
+
+
+class TestAnalysisLogMetadata:
+    """Analysis log helpers should surface concise metadata for the timeline UI."""
+
+    def test_search_pubmed_metadata_includes_query_and_result_count(self) -> None:
+        from openscientist.webapp_components.pages.job_detail import _analysis_log_meta_lines
+
+        lines = _analysis_log_meta_lines(
+            {
+                "action": "search_pubmed",
+                "query": "hypothermia metabolomics",
+                "results_count": 7,
+            }
+        )
+
+        assert [line.text for line in lines] == [
+            'Query: "hypothermia metabolomics"',
+            "Papers found: 7",
+        ]
+        assert all(line.italic is False for line in lines)
+
+    def test_hypothesis_metadata_marks_statement_as_italic(self) -> None:
+        from openscientist.webapp_components.pages.job_detail import _analysis_log_meta_lines
+
+        lines = _analysis_log_meta_lines(
+            {
+                "action": "update_hypothesis",
+                "statement": "Cold exposure shifts the metabolome.",
+                "status": "supported",
+                "result_summary": "Observed in the treated cohort.",
+            }
+        )
+
+        assert [line.text for line in lines] == [
+            "Cold exposure shifts the metabolome.",
+            "Status: supported",
+            "Observed in the treated cohort.",
+        ]
+        assert [line.italic for line in lines] == [True, False, False]
+
+    def test_execute_code_metadata_adds_duration(self) -> None:
+        from openscientist.webapp_components.pages.job_detail import _analysis_log_meta_lines
+
+        lines = _analysis_log_meta_lines(
+            {
+                "action": "execute_code",
+                "execution_time": 3.5,
+            }
+        )
+
+        assert [line.text for line in lines] == ["Duration: 3.5s"]
+
+
+# ---------------------------------------------------------------------------
+# 11. job_detail page helpers — plot metadata loading
+# ---------------------------------------------------------------------------
+
+
+class TestCollectIterationPlots:
+    """Plot collection should skip unreadable metadata files instead of crashing."""
+
+    def test_skips_non_utf8_metadata_files(self, tmp_path: Path) -> None:
+        from openscientist.webapp_components.pages.job_detail import _collect_iteration_plots
+
+        plots_dir = tmp_path / "provenance"
+        plots_dir.mkdir()
+        (plots_dir / "plot.png").write_bytes(b"png")
+        (plots_dir / "plot.json").write_bytes(b"\xff\xfe\x00\x00")
+
+        plots = _collect_iteration_plots(plots_dir, 1)
+
+        assert plots == []
+
+
+# ---------------------------------------------------------------------------
+# 12. job_detail page helpers — _render_iteration_hypotheses filtering
 # ---------------------------------------------------------------------------
 
 
@@ -687,7 +821,7 @@ class TestRenderIterationHypothesesFiltering:
 
 
 # ---------------------------------------------------------------------------
-# 11. Per-iteration hypothesis count in _render_iteration_card
+# 13. Per-iteration hypothesis count in _render_iteration_card
 # ---------------------------------------------------------------------------
 
 
@@ -969,6 +1103,21 @@ class TestGenerateJobClaudeMd:
 
         assert isinstance(generate_job_claude_md(use_hypotheses=True), str)
         assert isinstance(generate_job_claude_md(use_hypotheses=False), str)
+
+    def test_phenix_section_includes_bundled_reference_skill_when_available(self) -> None:
+        from openscientist.prompts import generate_job_claude_md
+
+        content = generate_job_claude_md(phenix_available=True)
+        assert "### Structural Biology Tools (Phenix is available)" in content
+        assert "domain--phenix-tools-reference.md" in content
+        assert "run_phenix_tool" in content
+
+    def test_phenix_section_omitted_when_phenix_unavailable(self) -> None:
+        from openscientist.prompts import generate_job_claude_md
+
+        content = generate_job_claude_md(phenix_available=False)
+        assert "### Structural Biology Tools (Phenix is available)" not in content
+        assert "domain--phenix-tools-reference.md" not in content
 
     def test_both_variants_have_mission_and_footer(self) -> None:
         from openscientist.prompts import generate_job_claude_md

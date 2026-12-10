@@ -34,7 +34,7 @@ IMPORTANT:
 - Call `set_job_title` early (iteration 1) to give the job a meaningful, concise title — a short noun phrase
 - Call `set_status` at the START of each significant action to let users know what you're working on
 
-Domain-specific analysis skills are in `.claude/skills/`. List the directory and read relevant skill files before starting your analysis.
+Domain-specific analysis skills are in `.claude/skills/`. Read ALL workflow skills (category `workflow`) in iteration 1 and follow them throughout your investigation. Read domain skills that match your data type. These skills are mandatory methodology — not optional references.
 
 **Your Approach:**
 
@@ -170,6 +170,7 @@ def build_discovery_prompt(
             "**Option E: Record Finding**",
             "- If you've confirmed a finding, record it to the knowledge graph",
             "- Include: title, evidence (stats), supporting hypotheses, plots",
+            "- Include `citations` with PMID + exact verbatim quote from the abstract + explanation",
             "",
         ]
     )
@@ -220,7 +221,7 @@ def format_skills_list(skills: dict[str, dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def generate_job_claude_md(*, use_hypotheses: bool = False) -> str:
+def generate_job_claude_md(*, use_hypotheses: bool = False, phenix_available: bool = False) -> str:
     """
     Generate JOB_CLAUDE.md content for the discovery agent.
 
@@ -266,7 +267,8 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 **search_pubmed** - Search scientific literature
 
 - `query`: Search terms (e.g., `"hypothermia neuroprotection metabolomics"`)
-- Returns: titles, abstracts, PMIDs
+- Returns: titles, full abstracts, PMIDs
+- Full abstracts are returned so you can extract exact quotes for citations
 
 **search_skills** - Search for domain-specific analysis skills
 
@@ -279,7 +281,12 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 - `title`: Concise finding title
 - `evidence`: Statistical evidence (p-values, effect sizes, confidence intervals)
 - `interpretation`: Biological/mechanistic interpretation (optional)
-- `description`: Why you're recording this finding""")
+- `description`: Why you're recording this finding
+- `citations`: List of supporting literature citations (optional but encouraged). Each citation is a dict:
+  - `pmid`: PubMed ID of the cited paper
+  - `snippet`: Exact verbatim quote from the paper's abstract that supports this finding
+  - `explanation`: Brief explanation of why this quote supports the finding
+  Snippets are validated against stored abstracts. Use exact text from the abstract.""")
 
     # --- Hypothesis tools (conditional) ---
     if use_hypotheses:
@@ -324,7 +331,7 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 **set_consensus_answer** - Set the final answer to the research question
 
 - `answer`: 1–3 direct sentences answering the research question
-- Call this after writing `final_report.md`""")
+- Call this after writing `./final_report.md`""")
 
     # --- Hypothesis Tracking Workflow (conditional) ---
     if use_hypotheses:
@@ -342,27 +349,31 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 
 Always use hypothesis tracking — even for literature-only investigations.""")
 
-    # --- Structural Biology Tools ---
-    parts.append("""
-### Structural Biology Tools (when PHENIX_PATH is configured)
+    # --- Structural Biology Tools (only when Phenix is available) ---
+    if phenix_available:
+        parts.append("""
+### Structural Biology Tools (Phenix is available)
 
-**run_phenix_tool** - Execute a Phenix command-line tool
+**IMPORTANT:** For structural biology tasks (validation, comparison, refinement, map analysis), **always use `run_phenix_tool`** instead of `execute_code`. Phenix is installed and available. Do NOT write custom Python to parse PDB files or compute validation metrics — use Phenix, which is the gold standard. Read the bundled `domain--phenix-tools-reference.md` skill in `.claude/skills/` for the full list of available commands.
 
-- `tool_name`: e.g., `"phenix.clashscore"`, `"phenix.superpose_pdbs"`, `"phenix.cablam_validate"`
+**run_phenix_tool** - Execute any Phenix command-line tool
+
+- `tool_name`: e.g., `"phenix.molprobity"`, `"phenix.clashscore"`, `"phenix.superpose_pdbs"`
 - `input_files`: List of PDB/mmCIF file paths (relative to `data/`)
 - `arguments`: Optional dict of CLI arguments
+- Example: `run_phenix_tool(tool_name="phenix.molprobity", input_files=["structure.pdb"], description="Full validation")`
 
-**compare_structures** - Compare experimental and predicted protein structures
+**compare_structures** - Compare two protein structures (convenience wrapper for `phenix.superpose_pdbs`)
 
-- `experimental_pdb`: Experimental PDB file (relative to `data/`)
-- `predicted_pdb`: Predicted PDB file (relative to `data/`)
-- Runs `phenix.superpose_pdbs` and interprets RMSD values
+- `experimental_pdb`: First PDB file (relative to `data/`)
+- `predicted_pdb`: Second PDB file (relative to `data/`)
 
 **parse_alphafold_confidence** - Extract pLDDT confidence metrics from an AlphaFold PDB
 
 - `alphafold_pdb`: AlphaFold PDB file (relative to `data/`)
-- `pae_json`: Optional PAE JSON file
+- `pae_json`: Optional PAE JSON file""")
 
+    parts.append("""
 ### Reading Data Files
 
 Use the correct tool for each file type:
@@ -378,23 +389,47 @@ Use the correct tool for each file type:
 
 **WARNING:** Do NOT use Claude's `Read` tool on PDF, DOCX, or binary files. It returns garbled content that corrupts your context and causes "Prompt is too long" errors.
 
-### Skills Available
+### Skills (MUST USE)
 
-Domain-specific analysis skills are in `.claude/skills/`. List the directory and read relevant files before starting your analysis. Use `search_skills` to discover additional skills in the database beyond those pre-loaded.
+Your `.claude/skills/` directory contains **workflow** and **domain** skills.
+These are not optional references — they encode the project's methodology.
+
+**Workflow skills** (category `workflow`) govern how you work at each phase:
+
+| Skill | When to apply |
+|-------|---------------|
+| `workflow--hypothesis-generation.md` | Before formulating any hypothesis |
+| `workflow--prioritization.md` | When choosing what to investigate next |
+| `workflow--result-interpretation.md` | After every statistical test |
+| `workflow--stopping-criteria.md` | Before the final ~30 % of iterations |
+
+**Domain skills** (category `domain`) contain analysis strategies specific to data
+types you may encounter (genomics, metabolomics, data-science, etc.).
+
+**Required workflow:**
+1. **Iteration 1:** Read ALL workflow skills and any domain skill that matches your data.
+2. **Every hypothesis:** Follow the process in `workflow--hypothesis-generation.md`.
+3. **Every result:** Apply the checklist in `workflow--result-interpretation.md`.
+4. **Choosing next step:** Use `workflow--prioritization.md` to rank options.
+5. **Late phase:** Consult `workflow--stopping-criteria.md` to decide when to write the final report.
+
+Use `search_skills` to discover additional skills in the database beyond those pre-loaded.
 
 ## Your Approach
 
 ### 1. First Iteration Setup
 
 - Call `set_job_title` with a meaningful, concise title
+- **Read all workflow skills** in `.claude/skills/` and any domain skill matching your data
 - Read the data to understand structure, distributions, missing values
 - Identify groups, covariates, key patterns
 
 ### 2. Generate Hypotheses
 
+- **Follow the process in `workflow--hypothesis-generation.md`**
 - Search literature to understand the domain
 - Formulate specific, testable hypotheses
-- Prioritize by: impact, feasibility, novelty""")
+- **Use `workflow--prioritization.md`** to rank by impact, feasibility, novelty""")
 
     if use_hypotheses:
         parts.append("- **Use `add_hypothesis` to formally record each hypothesis before testing**")
@@ -412,6 +447,8 @@ Domain-specific analysis skills are in `.claude/skills/`. List the directory and
 
     parts.append("""
 ### 4. Interpret Results
+
+**Apply `workflow--result-interpretation.md`** after every statistical test.
 """)
 
     if use_hypotheses:
@@ -469,15 +506,16 @@ Domain-specific analysis skills are in `.claude/skills/`. List the directory and
 
 **Late phase (final ~30% of iterations):**
 
+- **Consult `workflow--stopping-criteria.md`** to decide when you have enough evidence
 - Consolidate findings
 - Test remaining high-priority hypotheses
-- Write `final_report.md` and call `set_consensus_answer`
+- Write `./final_report.md` and call `set_consensus_answer`
 
 ## Final Report
 
-Write `final_report.md` in the job directory with:
+Write the report to `./final_report.md` (relative path — do NOT use absolute paths) with:
 
-1. Executive summary (answer to the research question)
+1. Summary (answer to the research question)
 2. Key findings (with statistical evidence)
 3. Supported and refuted hypotheses
 4. Limitations and future directions
