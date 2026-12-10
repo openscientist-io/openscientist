@@ -2,6 +2,7 @@
 
 import pytest
 
+from openscientist.database.models.job import Job
 from openscientist.knowledge_state import KnowledgeState, _sanitize_for_json
 
 
@@ -103,6 +104,72 @@ class TestFindings:
         finding = ks.data["findings"][0]
         assert finding["supporting_hypotheses"] == []
         assert finding["plots"] == []
+        assert finding["citations"] == []
+
+    def test_finding_with_citations(self, ks):
+        ks.add_literature("12345678", "A Paper", "mHTT aggregates were observed in 89% of neurons")
+        ks.add_finding(
+            "HTT aggregation",
+            "p < 0.001",
+            citations=[
+                {
+                    "pmid": "12345678",
+                    "snippet": "mHTT aggregates were observed in 89% of neurons",
+                    "explanation": "Demonstrates aggregation",
+                }
+            ],
+        )
+        finding = ks.data["findings"][0]
+        assert len(finding["citations"]) == 1
+        assert finding["citations"][0]["validation_status"] == "verified"
+        assert finding["citations"][0]["pmid"] == "12345678"
+
+    def test_finding_without_citations_backwards_compatible(self, ks):
+        ks.add_finding("Old finding", "some evidence")
+        finding = ks.data["findings"][0]
+        assert finding["citations"] == []
+
+
+class TestValidateCitation:
+    """Tests for citation validation."""
+
+    def test_verified_exact_match(self, ks):
+        ks.add_literature("111", "Paper", "The protein was detected in all samples.")
+        result = ks.validate_citation({"pmid": "111", "snippet": "detected in all samples"})
+        assert result["validation_status"] == "verified"
+
+    def test_verified_normalized(self, ks):
+        ks.add_literature("222", "Paper", "The  protein\nwas   detected.")
+        result = ks.validate_citation({"pmid": "222", "snippet": "the protein was detected."})
+        assert result["validation_status"] == "verified_normalized"
+
+    def test_mismatch(self, ks):
+        ks.add_literature("333", "Paper", "The protein was detected.")
+        result = ks.validate_citation({"pmid": "333", "snippet": "completely unrelated text"})
+        assert result["validation_status"] == "mismatch"
+
+    def test_unchecked_pmid_not_found(self, ks):
+        result = ks.validate_citation({"pmid": "999", "snippet": "some text"})
+        assert result["validation_status"] == "unchecked"
+
+    def test_normalized_strips_trailing_punctuation(self, ks):
+        """Snippet missing trailing period + has a case difference."""
+        ks.add_literature("555", "Paper", "The Pathway is active in neurons.")
+        result = ks.validate_citation(
+            {"pmid": "555", "snippet": "the pathway is active in neurons"}
+        )
+        assert result["validation_status"] == "verified_normalized"
+
+    def test_normalized_strips_leading_punctuation(self, ks):
+        """Snippet includes quotes that aren't in the abstract text."""
+        ks.add_literature("666", "Paper", "She noted the pathway is active in her review.")
+        result = ks.validate_citation({"pmid": "666", "snippet": '"the Pathway is active"'})
+        assert result["validation_status"] == "verified_normalized"
+
+    def test_empty_snippet_is_mismatch(self, ks):
+        ks.add_literature("444", "Paper", "Some abstract text.")
+        result = ks.validate_citation({"pmid": "444", "snippet": ""})
+        assert result["validation_status"] == "mismatch"
 
 
 class TestLiterature:
@@ -222,6 +289,49 @@ class TestVersionInfo:
     def test_set_version_info(self, ks):
         ks.set_version_info({"claude_model": "claude-4", "openscientist_commit": "abc123"})
         assert ks.data["config"]["version_info"]["claude_model"] == "claude-4"
+
+    async def test_save_to_database_persists_version_info(self, ks, db_session):
+        job = Job(research_question="What drives metabolite X?", status="running")
+        db_session.add(job)
+        await db_session.commit()
+
+        ks.set_version_info({"claude_code_version": "2.0.14", "claude_agent_sdk_version": "0.1.4"})
+        await ks.save_to_database(str(job.id), session=db_session)
+        await db_session.refresh(job)
+
+        assert job.version_info == {
+            "claude_code_version": "2.0.14",
+            "claude_agent_sdk_version": "0.1.4",
+        }
+
+    async def test_save_to_database_without_version_info_leaves_null(self, ks, db_session):
+        job = Job(research_question="What drives metabolite X?", status="running")
+        db_session.add(job)
+        await db_session.commit()
+
+        await ks.save_to_database(str(job.id), session=db_session)
+        await db_session.refresh(job)
+
+        assert job.version_info is None
+
+    async def test_reloaded_state_does_not_null_recorded_version_info(self, ks, db_session):
+        job = Job(research_question="What drives metabolite X?", status="running")
+        db_session.add(job)
+        await db_session.commit()
+
+        recorded = {"agent_harness": "omp", "agent_harness_version": "17.4.0"}
+        ks.set_version_info(recorded)
+        await ks.save_to_database(str(job.id), session=db_session)
+        await db_session.refresh(job)
+
+        # Report regeneration reloads state from the DB (its config carries no
+        # version_info) and saves again. The recorded provenance must survive.
+        reloaded = KnowledgeState._new_from_job_record(str(job.id), job)
+        assert "version_info" not in reloaded.data["config"]
+        await reloaded.save_to_database(str(job.id), session=db_session)
+        await db_session.refresh(job)
+
+        assert job.version_info == recorded
 
 
 class TestGetReportSummary:
@@ -437,6 +547,101 @@ class TestSanitizeForJson:
     def test_empty_containers(self):
         assert _sanitize_for_json({}) == {}
         assert _sanitize_for_json([]) == []
+
+
+class TestGetReportOutline:
+    """Tests for get_report_outline() — used by the report-writing agent."""
+
+    def test_includes_short_abstract_in_full(self, ks):
+        abstract = "A short grounding abstract."
+        ks.add_literature("12345678", "My Paper Title", abstract)
+        outline = ks.get_report_outline()
+        assert abstract in outline
+
+    def test_includes_full_abstract_within_budget(self, ks):
+        # With ample budget, a long abstract is included in full (no truncation).
+        abstract = "A" * 2000
+        ks.add_literature("12345678", "My Paper Title", abstract)
+        outline = ks.get_report_outline(abstract_budget_chars=100_000)
+        assert abstract in outline
+
+    def test_omits_abstracts_past_budget_with_note(self, ks):
+        # A broad literature search must not overflow: abstracts are included in
+        # full until the budget is reached, then the rest are omitted with a note.
+        for i in range(60):
+            ks.add_literature(f"{1000000 + i}", f"Paper {i}", "Z" * 2000)
+        outline = ks.get_report_outline(abstract_budget_chars=8000)
+        abstract_text = "".join(line for line in outline.splitlines() if "Z" in line)
+        # Roughly the budget's worth of abstracts (plus one straddling paper).
+        assert len(abstract_text) < 8000 + 2000 + 200
+        assert "omitted to fit the model context" in outline
+        # Every paper is still listed by title (only abstracts are bounded).
+        assert "Paper 0" in outline and "Paper 59" in outline
+
+    def test_larger_budget_includes_more_abstracts(self, ks):
+        for i in range(60):
+            ks.add_literature(f"{2000000 + i}", f"Paper {i}", "Z" * 2000)
+        small = ks.get_report_outline(abstract_budget_chars=8000).count("Abstract:")
+        large = ks.get_report_outline(abstract_budget_chars=200_000).count("Abstract:")
+        assert large > small
+        assert large == 60  # 200k budget fits all 60 x 2000-char abstracts
+
+    def test_includes_literature_titles_and_pmids(self, ks):
+        ks.add_literature("99999999", "Some Important Paper", "abstract text")
+        outline = ks.get_report_outline()
+        assert "Some Important Paper" in outline
+        assert "PMID: 99999999" in outline
+
+    def test_omits_abstract_line_when_empty(self, ks):
+        ks.add_literature("11111111", "No Abstract Paper", "")
+        outline = ks.get_report_outline()
+        assert "No Abstract Paper" in outline
+        assert "Abstract:" not in outline
+
+    def test_includes_findings_and_hypotheses(self, ks):
+        ks.add_finding("Important Discovery", "p < 0.001")
+        ks.add_hypothesis("X causes Y")
+        outline = ks.get_report_outline()
+        assert "Important Discovery" in outline
+        assert "X causes Y" in outline
+
+    def test_includes_finding_citations(self, ks):
+        ks.add_literature("55555555", "Cited Paper", "relevant abstract text here")
+        ks.add_finding(
+            "A Finding",
+            "p = 0.01",
+            citations=[
+                {
+                    "pmid": "55555555",
+                    "snippet": "relevant abstract text here",
+                    "explanation": "Supports the finding directly",
+                }
+            ],
+        )
+        outline = ks.get_report_outline()
+        assert "PMID:55555555" in outline
+        assert "relevant abstract text here" in outline
+        assert "Supports the finding directly" in outline
+        assert "[verified]" in outline
+
+    def test_omits_abstracts_for_cited_papers(self, ks):
+        ks.add_literature("77777777", "Cited Paper", "This abstract should be omitted")
+        ks.add_literature("88888888", "Uncited Paper", "This abstract should appear")
+        ks.add_finding(
+            "A Finding",
+            "evidence",
+            citations=[{"pmid": "77777777", "snippet": "This abstract", "explanation": "test"}],
+        )
+        outline = ks.get_report_outline()
+        # Cited paper's abstract should NOT appear in the literature section
+        assert "Abstract: This abstract should be omitted" not in outline
+        # Uncited paper's abstract SHOULD appear
+        assert "Abstract: This abstract should appear" in outline
+
+    def test_report_outline_evidence_included(self, ks):
+        ks.add_finding("My Finding", "p < 0.001, d = 0.8")
+        outline = ks.get_report_outline()
+        assert "Statistical evidence: p < 0.001, d = 0.8" in outline
 
 
 class TestToDict:
