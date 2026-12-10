@@ -729,7 +729,7 @@ def _normalize_ks_config(
     """
     raw_config_obj = raw_ks.get("config")
     raw_config: dict[str, Any] = raw_config_obj if isinstance(raw_config_obj, dict) else {}
-    return {
+    config: dict[str, Any] = {
         "job_id": job_id,
         "research_question": _to_string(raw_config.get("research_question")) or research_question,
         "max_iterations": _coerce_int(
@@ -740,6 +740,10 @@ def _normalize_ks_config(
         "use_skills": bool(raw_config.get("use_skills", True)),
         "started_at": _to_optional_string(raw_config.get("started_at")),
     }
+    version_info = raw_config.get("version_info")
+    if isinstance(version_info, dict):
+        config["version_info"] = version_info
+    return config
 
 
 def _normalize_hypotheses(raw_ks: dict[str, Any]) -> list[dict[str, Any]]:
@@ -813,6 +817,7 @@ def _normalize_findings(raw_ks: dict[str, Any]) -> list[dict[str, Any]]:
                 "biological_interpretation": _to_string(raw_f.get("biological_interpretation")),
                 "finding_type": _to_string(raw_f.get("finding_type") or raw_f.get("significance"))
                 or "observation",
+                "citations": _to_list(raw_f.get("citations")),
             }
         )
     return findings
@@ -869,23 +874,36 @@ def _normalize_analysis_log(raw_ks: dict[str, Any]) -> list[dict[str, Any]]:
         Normalized analysis-log list.
     """
     now_iso = datetime.now(UTC).isoformat()
+    known_fields = {
+        "iteration",
+        "action",
+        "timestamp",
+        "code",
+        "output",
+        "description",
+        "success",
+        "details",
+        "status",
+    }
     analysis_log: list[dict[str, Any]] = []
     for raw_log in _to_list(raw_ks.get("analysis_log")):
         if not isinstance(raw_log, dict):
             continue
-        analysis_log.append(
-            {
-                "iteration": _coerce_int(raw_log.get("iteration"), default=1, minimum=1),
-                "action": _to_string(raw_log.get("action")) or "legacy_action",
-                "timestamp": _to_optional_string(raw_log.get("timestamp")) or now_iso,
-                "code": _to_optional_string(raw_log.get("code")),
-                "output": _to_optional_string(raw_log.get("output")),
-                "description": _to_optional_string(raw_log.get("description")),
-                "success": _to_string(raw_log.get("status")) != "failed",
-                "details": raw_log.get("details"),
-                "status": _to_optional_string(raw_log.get("status")),
-            }
-        )
+        entry: dict[str, Any] = {
+            "iteration": _coerce_int(raw_log.get("iteration"), default=1, minimum=1),
+            "action": _to_string(raw_log.get("action")) or "legacy_action",
+            "timestamp": _to_optional_string(raw_log.get("timestamp")) or now_iso,
+            "code": _to_optional_string(raw_log.get("code")),
+            "output": _to_optional_string(raw_log.get("output")),
+            "description": _to_optional_string(raw_log.get("description")),
+            "success": _to_string(raw_log.get("status")) != "failed",
+            "details": raw_log.get("details"),
+            "status": _to_optional_string(raw_log.get("status")),
+        }
+        for key, value in raw_log.items():
+            if key not in known_fields:
+                entry[key] = value
+        analysis_log.append(entry)
     return analysis_log
 
 
@@ -1158,7 +1176,7 @@ def _build_new_job(
     job = Job(
         id=job_id,
         owner_id=owner_id,
-        title=title,
+        research_question=title,
         description=_to_optional_string(config.get("description")) or title,
         investigation_mode=_to_string(
             config.get("investigation_mode") or ks_config.get("investigation_mode")
@@ -1473,7 +1491,7 @@ async def _sync_knowledge_state_payload(
         normalized_ks = _normalize_knowledge_state(
             raw_ks=ks_data,
             job_id=str(job.id),
-            research_question=job.title,
+            research_question=job.research_question,
             max_iterations=job.max_iterations,
         )
         ks = KnowledgeState.__new__(KnowledgeState)
