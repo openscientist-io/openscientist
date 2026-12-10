@@ -57,7 +57,7 @@ def build_initial_prompt(
 
 {research_question}
 
-You will run for a maximum of {max_iterations} iterations.
+**You are now on iteration 1 of {max_iterations}.** When writing summaries, always refer to this as "Iteration 1".
 
 {data_context}
 
@@ -97,7 +97,9 @@ the scientist's suggestions with your own analysis of what will be most producti
 
 ---
 """
-    return f"""# Iteration {iteration}/{max_iterations}
+    return f"""# Iteration {iteration} of {max_iterations}
+
+**You are now on iteration {iteration}.** When writing summaries, always refer to this as "Iteration {iteration}".
 {feedback_section}
 {ks.get_summary()}
 
@@ -112,37 +114,70 @@ Call set_status before every significant action so users can follow your progres
 At the end of this iteration, call save_iteration_summary with a brief summary of what you investigated and learned."""
 
 
-def build_report_prompt(research_question: str, ks: KnowledgeState) -> str:
+def build_report_prompt(
+    research_question: str,
+    ks: KnowledgeState,
+    *,
+    job_dir: Path | None = None,
+) -> str:
     """Build the prompt for the final report generation iteration.
 
     The agent starts a fresh session, so all context comes from the summary
     below and the files on disk.  The prompt must be explicit that the agent
     should write the FULL report content — not a summary or table of contents.
+
+    Args:
+        research_question: The original research question.
+        ks: Current knowledge state with findings and summaries.
+        job_dir: Absolute path to the job directory.  When provided the prompt
+            tells the agent the exact file path to write (the Write tool
+            requires an absolute path).
     """
+    if job_dir is not None:
+        report_path = str(job_dir.resolve() / "final_report.md")
+    else:
+        report_path = "./final_report.md"
+
+    # Build figure inventory section if plots are available
+    figure_section = ""
+    if job_dir is not None:
+        from openscientist.report.figures import (
+            build_figure_inventory,
+            format_figure_inventory_prompt,
+        )
+
+        cards = build_figure_inventory(job_dir)
+        figure_section = format_figure_inventory_prompt(cards)
+
     return f"""All iterations are complete. Write the final report for this research question:
 
 {research_question}
 
 {ks.get_report_outline()}
 
+{figure_section}
+
 ---
 
 ## Instructions
 
-**CRITICAL:** You must write the COMPLETE report directly into `final_report.md`.
-The file must contain the FULL text of every section — not a table of contents,
-not a summary of sections, not a pointer to another file.  If `final_report.md`
-already exists, overwrite it entirely.
+**CRITICAL — file path:** Write the report to exactly this path:
+`{report_path}`
+Do NOT write to `/tmp/`, `~/`, or any other location — the system will not find it.
+
+**CRITICAL — content:** The file must contain the COMPLETE, FULL text of every
+section — not a table of contents, not a summary of sections, not a pointer to
+another file.  If `final_report.md` already exists, overwrite it entirely.
 
 Use the provided knowledge summary below for findings, hypotheses, literature,
 and iteration summaries.
 
-1. **Write the full report** to `final_report.md` in the current directory.
+1. **Write the full report** to `{report_path}`.
    The report should be comprehensive and detailed — typically 2,000+ words for
    a multi-iteration investigation.  Every section must contain its actual content.
 
 2. **Report structure:**
-   - **Executive Summary** (2-3 paragraphs) — key takeaways for busy readers
+   - **Summary** (2-3 paragraphs) — key takeaways for busy readers
    - **Key Findings** — each finding with its statistical evidence, expanded into
      full prose paragraphs (not just bullet points from the knowledge state)
    - **Mechanistic Model/Interpretation** — synthesize findings into a coherent
@@ -161,11 +196,87 @@ and iteration summaries.
    - Quantify findings (e.g., "3 of 5 studies found...")
    - Acknowledge limitations and uncertainty clearly
 
-4. **After writing the report**, call `set_consensus_answer` with a direct 1-3 sentence
+4. **Embedding figures:**
+   - To include a plot in the report, use this syntax: `{{{{figure:filename.png|caption=Your caption here}}}}`
+   - Select the most informative plots — aim for ~1 figure per major finding
+   - Place figures near the text that discusses them
+   - Only reference figures listed in the "Available Figures" section above
+
+5. **Citation integrity:**
+   - For each finding, use the provided citation snippets as the basis for your references — do not re-derive which papers support which claims from the literature list
+   - Only attribute claims to papers based on the abstracts or citation snippets provided in the knowledge outline above — do not infer paper content from titles alone
+
+6. **After writing the report**, call `set_consensus_answer` with a direct 1-3 sentence
    answer to the research question.  Be direct — no citations or hedging.
 
-**Remember:** The content of `final_report.md` IS the deliverable the user receives.
+**Remember:** The content of `{report_path}` IS the deliverable the user receives.
 It must be a complete, self-contained document — not a summary or index.
+"""
+
+
+def build_review_prompt(
+    research_question: str,
+    *,
+    job_dir: Path,
+    final_report_markdown: str,
+    job_context: str = "",
+) -> str:
+    """Build the prompt for an independent review of a completed analysis.
+
+    The reviewer agent returns Markdown; the application persists that output
+    as ``reviewer_report.md`` after the executor completes.
+    """
+    context_section = job_context.strip() or "No structured job context was available."
+
+    return f"""A completed OpenScientist analysis is ready for independent scientific review.
+
+Research question:
+{research_question}
+
+Working directory:
+{job_dir.resolve()}
+
+The current directory contains the completed job bundle. Inspect the final report and, when needed,
+supporting artifacts such as provenance transcripts, analysis logs, data summaries, and uploaded data
+files. Do not modify any files. The application will save your Markdown response as
+`reviewer_report.md`.
+
+## Structured Job Context
+
+{context_section}
+
+## Final Report To Review
+
+<final_report_markdown>
+{final_report_markdown}
+</final_report_markdown>
+
+## Review Instructions
+
+Act as an external scientific reviewer evaluating the rigor of the completed analysis. Be critical,
+specific, and calibrated. Prefer concrete evidence from the report or artifacts over generic advice.
+If you cannot verify a concern from available artifacts, say so explicitly.
+
+Your response must be a self-contained Markdown review with these sections:
+
+1. Summary
+2. Strengths
+3. Major Concerns
+4. Minor Concerns
+5. Recommendations
+6. Review Limitations
+
+Focus especially on:
+
+- Whether the analysis answers the research question
+- Statistical validity, sample handling, preprocessing, normalization, and multiple-testing control
+- Whether claims are supported by measured data and cited literature
+- Missing controls, omitted data files, unsupported causal or translational claims
+- Reproducibility problems in code, provenance, artifacts, or reported methods
+- Concrete next steps that would make the analysis more publishable
+
+Do not rewrite the original report. Do not produce a generic checklist. Return only the Markdown
+review.
 """
 
 
