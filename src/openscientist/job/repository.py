@@ -290,3 +290,15 @@ async def any_queued_job_held() -> bool:
     )
     async with _job_session(None) as session:
         return (await session.scalar(stmt)) is not None
+
+
+async def count_jobs_by_status(statuses: Collection[JobStatus]) -> dict[JobStatus, int]:
+    """How many jobs of every user hold each of ``statuses``, absent ones left out."""
+    stmt = (
+        select(JobModel.status, func.count())
+        .where(JobModel.status.in_([status.value for status in statuses]))
+        .group_by(JobModel.status)
+    )
+    async with _job_session(None) as session:
+        rows = (await session.execute(stmt)).all()
+    return {JobStatus(status): count for status, count in rows}

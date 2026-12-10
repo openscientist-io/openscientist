@@ -636,6 +636,12 @@ async def _start_background_tasks(engine: AsyncEngine) -> None:
         logger=logger,
     )
 
+    # Hands a wait for quiet to the host updater and releases the queue once an
+    # update ends, including the one this process was restarted by.
+    from openscientist.update_gate import run_update_watch
+
+    create_background_task(run_update_watch(get_job_manager()), name="update-watch", logger=logger)
+
 
 def _initialize_job_manager_runtime(jobs_dir: Path) -> None:
     if _state.job_manager is not None:

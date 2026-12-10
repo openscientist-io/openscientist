@@ -11,6 +11,7 @@ import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -21,6 +22,8 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, Job, Session, User
+from openscientist.update_gate import UpdateGate
+from openscientist.update_handoff import UpdateFolder
 from openscientist.webapp_components.components.dialogs import PreparedDialog, render_share_dialog
 from openscientist.webapp_components.pages import admin as admin_page
 from tests.db_outage import Forwarder
@@ -125,9 +128,11 @@ async def test_admin_approves_a_user_from_a_signed_in_page(
 
 
 class _RecordingJobManager:
-    """A job manager that records its create_job calls without creating jobs."""
+    """A job manager with no pending update that records its create_job calls
+    without creating jobs."""
 
-    def __init__(self) -> None:
+    def __init__(self, update_root: Path) -> None:
+        self.update_gate = UpdateGate(UpdateFolder(update_root))
         self.calls: list[dict[str, object]] = []
 
     async def create_job(self, **kwargs: object) -> None:
@@ -169,6 +174,7 @@ async def test_submit_job_is_refused_once_the_user_is_demoted(
     test_engine: AsyncEngine,
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A user demoted while their /new tab stays open is refused at submit
     time, and no job is created."""
@@ -187,7 +193,7 @@ async def test_submit_job_is_refused_once_the_user_is_demoted(
         token = login_token
 
     try:
-        recorder = _RecordingJobManager()
+        recorder = _RecordingJobManager(tmp_path)
         monkeypatch.setattr(web_app, "get_job_manager", lambda: recorder)
         monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
 

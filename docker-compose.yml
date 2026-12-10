@@ -217,6 +217,7 @@ services:
 
     volumes:
       - ./jobs:/app/jobs
+      - ./update:/app/update
       - ./data:/app/data
 
       # Mount the GCP service account for Vertex AI (set GCP_CREDENTIALS_FILE in .env);

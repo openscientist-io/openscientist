@@ -45,6 +45,8 @@ from openscientist import web_app
 from openscientist.admin_settings import AdminSettingsValues
 from openscientist.database.models import Job, Session, User
 from openscientist.job_manager import JobManager
+from openscientist.update_gate import UpdateGate
+from openscientist.update_handoff import UpdateFolder
 from openscientist.upload_limits import UploadLimitsMiddleware
 from openscientist.webapp_components.pages import new_job
 from openscientist.webapp_components.utils.session import (
@@ -74,10 +76,18 @@ async def new_page_user(test_engine: AsyncEngine) -> AsyncIterator[tuple[User, s
         await db.commit()
 
 
-class _RecordingJobManager:
+class _IdleJobManager:
+    """A job manager with no pending update and no way to create jobs."""
+
+    def __init__(self, update_root: Path) -> None:
+        self.update_gate = UpdateGate(UpdateFolder(update_root))
+
+
+class _RecordingJobManager(_IdleJobManager):
     """A job manager that records its create_job calls without creating jobs."""
 
-    def __init__(self) -> None:
+    def __init__(self, update_root: Path) -> None:
+        super().__init__(update_root)
         self.calls: list[dict[str, object]] = []
 
     async def create_job(self, **kwargs: object) -> None:
@@ -180,11 +190,12 @@ async def test_a_new_page_load_without_uploads_leaves_no_entry(
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Repeated /new loads that never upload leave no upload-session entries."""
     user, token = new_page_user
     for _ in range(3):
-        client = await _open_new_page(signed_in_page, token, object(), monkeypatch)
+        client = await _open_new_page(signed_in_page, token, _IdleJobManager(tmp_path), monkeypatch)
         assert len(client.delete_handlers) == 1
         client.delete()
     assert not any(key.startswith(f"{user.id}:") for key in _uploaded_files)
@@ -196,12 +207,13 @@ async def test_a_new_page_load_with_uploads_leaves_no_entry(
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A /new load that uploads files and leaves without submitting removes its
     entry and its temp files, and repeated loads add no more."""
     user, token = new_page_user
     for index in range(3):
-        client = await _open_new_page(signed_in_page, token, object(), monkeypatch)
+        client = await _open_new_page(signed_in_page, token, _IdleJobManager(tmp_path), monkeypatch)
         before = set(_uploaded_files)
         upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
         file = await _file_upload(f"upload-{index}.csv", b"col1,col2\n1,2\n")
@@ -224,11 +236,12 @@ async def test_a_submit_still_sees_the_uploaded_files_and_leaves_no_entry(
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Submitting with uploaded files hands them to create_job and leaves no
     upload-session entry behind."""
     user, token = new_page_user
-    recorder = _RecordingJobManager()
+    recorder = _RecordingJobManager(tmp_path)
     client = await _open_new_page(signed_in_page, token, recorder, monkeypatch)
     before = set(_uploaded_files)
     upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
@@ -267,11 +280,12 @@ async def test_a_dropped_connection_keeps_the_uploaded_files_for_the_submit(
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A websocket that drops and reconnects keeps the page, so the files its
     upload list still shows reach the job."""
     user, token = new_page_user
-    recorder = _RecordingJobManager()
+    recorder = _RecordingJobManager(tmp_path)
     client = await _open_new_page(signed_in_page, token, recorder, monkeypatch)
     upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
     await _fire_upload(
@@ -301,12 +315,13 @@ async def test_page_session_refuses_files_past_its_cap_without_leaving_temp_file
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     concurrent: bool,
 ) -> None:
     await set_admin_settings_row(test_engine, max_file_size_mb=1)
     monkeypatch.setattr(new_job, "MAX_UPLOAD_FILES_PER_REQUEST", 2)
     user, token = new_page_user
-    client = await _open_new_page(signed_in_page, token, object(), monkeypatch)
+    client = await _open_new_page(signed_in_page, token, _IdleJobManager(tmp_path), monkeypatch)
     upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
     messages: list[str] = []
     monkeypatch.setattr(new_job.ui, "notify", lambda message, **kwargs: messages.append(message))
@@ -339,11 +354,12 @@ async def test_page_session_total_tracks_the_current_admin_limit(
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     await set_admin_settings_row(test_engine, max_file_size_mb=2)
     monkeypatch.setattr(new_job, "MAX_UPLOAD_FILES_PER_REQUEST", 2)
     user, token = new_page_user
-    client = await _open_new_page(signed_in_page, token, object(), monkeypatch)
+    client = await _open_new_page(signed_in_page, token, _IdleJobManager(tmp_path), monkeypatch)
     upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
     messages: list[str] = []
     monkeypatch.setattr(new_job.ui, "notify", lambda message, **kwargs: messages.append(message))
@@ -369,9 +385,10 @@ async def test_page_deletion_during_upload_removes_the_pending_file(
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     user, token = new_page_user
-    client = await _open_new_page(signed_in_page, token, object(), monkeypatch)
+    client = await _open_new_page(signed_in_page, token, _IdleJobManager(tmp_path), monkeypatch)
     upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
     file = await _file_upload("pending.csv", b"a,b\n1,2\n")
     started = asyncio.Event()
@@ -403,9 +420,10 @@ async def test_failed_upload_removes_its_partial_file(
     new_page_user: tuple[User, str],
     signed_in_page: OpenPage,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     user, token = new_page_user
-    client = await _open_new_page(signed_in_page, token, object(), monkeypatch)
+    client = await _open_new_page(signed_in_page, token, _IdleJobManager(tmp_path), monkeypatch)
     upload = next(e for e in client.layout.descendants() if isinstance(e, ui.upload))
     file = await _file_upload("failed.csv", b"a,b\n1,2\n")
 

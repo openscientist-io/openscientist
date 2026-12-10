@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import click
@@ -9,6 +10,7 @@ import typer
 from rich.console import Console
 
 from openscientist.cli import envfiles, preflight, stack, wizard
+from openscientist.cli import updater as host_updater
 
 app = typer.Typer(help="Set up and run OpenScientist.", no_args_is_help=False, add_completion=False)
 console = Console()
@@ -64,6 +66,23 @@ def deploy(
     exit_code = stack.deploy(root, tag, stack.run_command)
     if exit_code:
         raise typer.Exit(exit_code)
+
+
+@app.command()
+def updater(
+    install: bool = typer.Option(False, help="Install the host updater service."),
+    uninstall: bool = typer.Option(False, help="Uninstall the host updater service."),
+) -> None:
+    """Run the host updater in this checkout."""
+    if install and uninstall:
+        raise typer.BadParameter("Choose either --install or --uninstall.")
+    root = Path.cwd()
+    if install or uninstall:
+        raise typer.Exit(host_updater.install(root, uninstall=uninstall))
+    if sys.platform not in ("linux", "darwin"):
+        console.print("The updater supports Linux and macOS only.")
+        raise typer.Exit(1)
+    raise typer.Exit(host_updater.run(root))
 
 
 @app.callback(invoke_without_command=True)

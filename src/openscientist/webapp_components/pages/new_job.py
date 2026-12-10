@@ -20,6 +20,7 @@ from openscientist.exceptions import BudgetExceededError, IterationLimitError
 from openscientist.providers import check_provider_config
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
 from openscientist.webapp_components.components.banners import (
+    render_alert_banner,
     render_config_error_banner,
     render_pending_approval_notice,
 )
@@ -244,6 +245,17 @@ async def new_job_page() -> None:
         ui.card().classes("w-full max-w-2xl p-6 gap-4"),
     ):
         ui.label("Submit Discovery Job").classes("text-h6")
+
+        update = job_manager.update_gate.held_for()
+        if update is not None:
+            render_alert_banner(
+                title="An update is pending",
+                message=(
+                    f"OpenScientist is about to update to {update}. A job submitted now "
+                    "waits in the queue and starts once the update has run."
+                ),
+                severity="info",
+            )
 
         research_question = (
             ui.textarea(

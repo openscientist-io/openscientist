@@ -69,6 +69,11 @@ _FIELDS: tuple[tuple[str, str, str, str, str], ...] = (
 )
 _AIRGAP = ("airgapped", "Air-gap")
 _COST_VISIBILITY = ("show_job_costs", "Show job costs to users")
+# Edited in the Updates tab, which saves them alone.
+UPDATE_SETTINGS = (
+    ("include_prereleases", "Offer beta releases"),
+    ("update_feedback_wait_hours", "Feedback wait before an update"),
+)
 
 # The Font Awesome Free solid class for each field's icon, shown left of the
 # input. Every _FIELDS column and the air-gap switch must have an entry.
@@ -97,7 +102,9 @@ def _setting_icon(column: str) -> ui.icon:
     return ui.icon(_FIELD_ICONS[column], size="16px").style("color: rgba(0, 0, 0, 0.87)")
 
 
-_LABELS = {column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY)}
+_LABELS = {
+    column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, *UPDATE_SETTINGS)
+}
 _INT_COLUMNS = {column for column, *_, kind in _FIELDS if kind == "int"}
 _CHECK = re.compile(r"ck_admin_settings_([a-z0-9_]+)")
 
@@ -272,7 +279,7 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
         # The floor owns the switch, so a locked form never edits the row's value.
         fields = [
             field
-            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY)
+            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, *UPDATE_SETTINGS)
             if not (floor and field[0] == "airgapped")
         ]
         changes: list[AdminSettingChange] = []
@@ -420,7 +427,9 @@ async def _render_settings(container: ui.column) -> None:
                     await _render_settings(container)
 
             with ui.row().classes("w-full justify-end mt-4"):
-                ui.button("Save", icon="save", on_click=save).props("color=primary")
+                ui.button("Save", icon="save", on_click=save).props("color=primary").mark(
+                    "save-settings"
+                )
 
         history = ui.column().classes("w-full")
         await _load_history(history)

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import sys
 import time
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -193,6 +195,33 @@ def prepare_jobs_dir(root: Path, run: CommandRunner, image: str) -> int:
     )
 
 
+def prepare_update_dir(root: Path, run: CommandRunner, image: str) -> int:
+    """Give the host the handoff folder and the web its request folder."""
+    folder = root.resolve() / "update"
+    folder.mkdir(exist_ok=True)
+    script = (
+        "set -eu; mkdir -p /update/request; "
+        f"chown {os.getuid()}:{os.getgid()} /update; "
+        "chown 1002:1001 /update/request; chmod 0755 /update /update/request"
+    )
+    return run(
+        (
+            "docker",
+            "run",
+            "--rm",
+            "--user",
+            "root",
+            "-v",
+            f"{folder}:/update",
+            image,
+            "sh",
+            "-c",
+            script,
+        ),
+        envfiles.docker_env(root),
+    )
+
+
 def start(
     root: Path, run: CommandRunner = run_command, health_timeout: float = HEALTH_TIMEOUT
 ) -> int:
@@ -208,6 +237,12 @@ def start(
     if code:
         console.print(f"[red]Preparing the jobs directory failed (exit {code}).[/red]")
         return code
+    code = prepare_update_dir(
+        root, run, image_tag(envfiles.file_values(root, "env"), "OPENSCIENTIST_BASE_IMAGE")
+    )
+    if code:
+        console.print(f"[red]Preparing the update directory failed (exit {code}).[/red]")
+        return code
     code = run(
         ("docker", "compose", "-f", COMPOSE_FILE, "up", "-d", "--remove-orphans", WEB_SERVICE),
         envfiles.docker_env(root),
@@ -221,6 +256,7 @@ def start(
         return 1
     console.print(f"OpenScientist is up at {base_url}")
     _offer_pubmed_mirror(root, run, values)
+    _offer_updater(root)
     return 0
 
 
@@ -332,6 +368,10 @@ def _start_pulled(
     if code:
         console.print(f"[red]Preparing the jobs directory failed (exit {code}).[/red]")
         return code
+    code = prepare_update_dir(root, run, image_tag(values, "OPENSCIENTIST_BASE_IMAGE"))
+    if code:
+        console.print(f"[red]Preparing the update directory failed (exit {code}).[/red]")
+        return code
     services = ("--no-deps", LAUNCHER_SERVICE, WEB_SERVICE) if rollback else (WEB_SERVICE,)
     code = run(
         ("docker", "compose", "-f", COMPOSE_FILE, "up", "-d", "--remove-orphans", "--no-build")
@@ -431,6 +471,15 @@ def _offer_pubmed_mirror(root: Path, run: CommandRunner, values: dict[str, str])
         console.print(f"[red]Loading the PubMed mirror failed (exit {code}).[/red]")
     else:
         console.print("Loaded the PubMed mirror.")
+
+
+def _offer_updater(root: Path) -> None:
+    from openscientist.cli import updater
+
+    if not sys.stdin.isatty() or updater.installed(root):
+        return
+    if _confirm("Install the host updater for in-app updates? (y/N) "):
+        updater.install(root)
 
 
 def _airgapped_on(values: dict[str, str]) -> bool:

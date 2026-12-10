@@ -46,6 +46,7 @@ class AdminSettings(Base):
                 "max_file_size_mb",
                 "max_iterations",
                 "scheduler_window_hours",
+                "update_feedback_wait_hours",
             )
         ],
         CheckConstraint("max_concurrent_jobs >= 0", name="ck_admin_settings_max_concurrent_jobs"),
@@ -76,6 +77,12 @@ class AdminSettings(Base):
     session_duration_days: Mapped[int] = mapped_column(Integer, nullable=False)
     show_job_costs: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
+    )
+    include_prereleases: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    update_feedback_wait_hours: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("24")
     )
 
     updated_at: Mapped[datetime] = mapped_column(
