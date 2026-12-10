@@ -10,6 +10,7 @@ Models are organized by domain:
 """
 
 # Core authentication models
+from .a2a import A2ASettings, A2ATask
 from .administrator import Administrator
 from .analysis_log import AnalysisLog
 from .api_key import APIKey
@@ -36,6 +37,11 @@ from .job_share import JobShare
 from .literature import Literature
 from .oauth_account import OAuthAccount
 from .plot import Plot
+from .pubmed_article import PubMedArticle
+from .pubmed_corpus import PubMedCorpusMeta
+
+# Review tokens
+from .review_token import ReviewToken
 from .session import Session
 
 # Skill models
@@ -44,6 +50,8 @@ from .skill_source import SkillSource
 from .user import User
 
 __all__ = [
+    "A2ASettings",
+    "A2ATask",
     "APIKey",
     "Administrator",
     "AnalysisLog",
@@ -60,6 +68,9 @@ __all__ = [
     "Literature",
     "OAuthAccount",
     "Plot",
+    "PubMedArticle",
+    "PubMedCorpusMeta",
+    "ReviewToken",
     "Session",
     "Skill",
     "SkillSource",

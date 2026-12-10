@@ -25,6 +25,9 @@ dependencies = [
     "pymupdf>=1.24.0",       # PDF text extraction
     "python-docx>=1.1.0",    # Word document text extraction
 
+    # YAML config (omp models.yml catalog, skill frontmatter)
+    "pyyaml>=6.0",
+
     # Visualization
     "matplotlib>=3.7.0",
     "seaborn>=0.12.0",
@@ -44,8 +47,9 @@ dependencies = [
     "anthropic>=0.78.0",
     "requests>=2.31.0",
 
-    # MCP server
-    "mcp[cli]>=1.0.0",
+    # MCP server. Capped below 2, which renamed FastMCP to MCPServer and so
+    # breaks openscientist_tools.server on import.
+    "mcp[cli]>=1.0.0,<2",
 
     # Environment & config
     "python-dotenv>=1.0.0",
@@ -64,6 +68,7 @@ dependencies = [
 
     # REST API
     "slowapi>=0.1.9",  # Rate limiting for FastAPI
+    "a2a-sdk==1.1.2",  # A2A protocol types and JSON-RPC validation
 
     # Type hints
     "typing-extensions>=4.8.0",
@@ -74,9 +79,12 @@ dependencies = [
     "azure-identity>=1.15.0",  # Azure Foundry authentication
     "azure-mgmt-costmanagement>=4.0.0",  # Azure Foundry cost tracking
 
-    # PDF generation (lightweight, pure Python)
+    # PDF generation (lightweight, pure Python — fallback)
     "fpdf2>=2.7.0",
     "markdown>=3.5.0",
+
+    # PDF generation (WeasyPrint — primary, requires system libs)
+    "weasyprint>=62.0,<69",
 
     # Berkeley Lab Data Lakehouse
     "linkml-store[dremio]>=0.2.0",
@@ -87,13 +95,28 @@ dependencies = [
     # Claude Agent SDK (required – powers the agent execution path)
     "claude-agent-sdk>=0.1.46",
 
+    # Codex SDK (second agent backend, official OpenAI package). The codex
+    # binary is provisioned separately and selected via CodexConfig.codex_bin,
+    # so the musl-only openai-codex-cli-bin dependency is dropped below.
+    "openai-codex>=0.1.0b2",
+
     # SPARQL queries against remote endpoints
     "SPARQLWrapper>=2.0.0",
+
+    # Progress bars for the PubMed mirror ingest CLI
+    "tqdm>=4.67.0",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.uv]
+# The official openai-codex pulls openai-codex-cli-bin, which ships only
+# musllinux wheels and so will not resolve on a glibc host. We provide the
+# codex binary ourselves (CodexConfig.codex_bin), so drop that dependency by
+# overriding it with a marker that is never satisfied.
+override-dependencies = ["openai-codex-cli-bin ; sys_platform == 'no_such_platform'"]
 
 [tool.ruff]
 line-length = 100
@@ -127,6 +150,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: marks tests as integration tests (require Docker and executor image)",
+    "network: marks tests that call a live third-party API (deselected in CI, which shares egress IPs and gets rate limited)",
 ]
 
 [tool.coverage.run]
@@ -181,6 +205,8 @@ dev = [
     "types-openpyxl>=3.1.0",
     "types-fpdf2>=2.7.0",
     "types-docker>=7.0.0",
+    "types-PyYAML>=6.0",
+    "types-protobuf>=6.32.1",
     "pre-commit>=3.5.0",
     "testcontainers[postgres]>=4.0.0",
     "cairosvg>=2.8.2",

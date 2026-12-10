@@ -8,6 +8,7 @@ page headers, and other common interface elements.
 import html
 import logging
 import re
+import shlex
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,34 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from openscientist.job_manager import JobManager
+
+
+OPENSCIENTIST_GITHUB_URL = "https://github.com/openscientist-io/openscientist"
+OPENSCIENTIST_RELEASE_URL = "https://github.com/openscientist-io/openscientist/releases/latest"
+OPENSCIENTIST_PAPER_URL: str | None = (
+    "https://www.medrxiv.org/content/10.64898/2026.03.15.26348338v1"
+)
+
+
+def get_project_resource_links() -> list[tuple[str, str]]:
+    """Return the verified project links we expose in the UI."""
+    links: list[tuple[str, str]] = [("GitHub", OPENSCIENTIST_GITHUB_URL)]
+    if OPENSCIENTIST_PAPER_URL:
+        links.append(("Paper", OPENSCIENTIST_PAPER_URL))
+    links.append(("Latest Release", OPENSCIENTIST_RELEASE_URL))
+    return links
+
+
+def render_project_resource_links() -> None:
+    """Render a compact row of project resource links."""
+    with ui.column().classes("w-full items-center gap-2"):
+        ui.label("Resources").classes("text-xs font-semibold uppercase tracking-wide text-cyan-600")
+        with ui.row().classes("w-full justify-center gap-2 flex-wrap"):
+            for label, target in get_project_resource_links():
+                ui.link(label, target=target, new_tab=target.startswith("http")).classes(
+                    "no-underline rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 "
+                    "text-sm font-medium text-cyan-700 hover:bg-cyan-100"
+                )
 
 
 def format_relative_time(dt: datetime | None) -> str:
@@ -179,8 +208,8 @@ def _get_pubmed_badge_html(pmid: str) -> str:
     pubmed_icon = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" '
         'width="14" height="14" class="pubmed-icon" '
-        'style="width:14px;height:14px;min-width:14px;min-height:14px;flex-shrink:0;'
-        'vertical-align:middle;margin-right:3px;">'
+        'style="display:inline !important;width:14px;height:14px;min-width:14px;'
+        'min-height:14px;flex-shrink:0;vertical-align:middle;margin-right:3px;">'
         '<rect x="1" y="1" width="14" height="14" rx="2" fill="#326599"/>'
         '<text x="8" y="12" text-anchor="middle" '
         'style="font-size:11px;font-weight:bold;font-family:Arial,sans-serif;fill:white;">'
@@ -189,14 +218,22 @@ def _get_pubmed_badge_html(pmid: str) -> str:
 
     return (
         f'<a href="{url}" rel="noopener noreferrer" '
-        f'title="{tooltip}" class="pubmed-badge">'
+        f'title="{tooltip}" class="pubmed-badge" '
+        f'style="display:inline-flex;align-items:center;text-decoration:none;'
+        f'white-space:nowrap;">'
         f"{pubmed_icon}{html.escape(pmid)}</a>"
     )
 
 
 def _inject_pubmed_badge_styles() -> None:
-    """Inject CSS and JS for PubMed badges into page head (idempotent)."""
-    # Using add_head_html with shared=True ensures this is only added once per client
+    """Register CSS and JS for PubMed badges into the app-wide page head.
+
+    Must be called exactly once, at app bootstrap (see
+    ``register_badge_head_html`` / ``web_app._configure_host_app``), not from
+    per-render code: ``add_head_html(shared=True)`` appends unconditionally to
+    a process-global string (``Client.shared_head_html``), so repeated calls
+    accumulate the same block forever instead of being deduplicated.
+    """
     ui.add_head_html(
         """
         <style>
@@ -244,7 +281,11 @@ def _inject_pubmed_badge_styles() -> None:
 
 
 def _inject_job_id_badge_styles() -> None:
-    """Inject CSS and JS for job ID badges into page head (idempotent)."""
+    """Register CSS and JS for job ID badges into the app-wide page head.
+
+    Must be called exactly once, at app bootstrap -- see
+    ``_inject_pubmed_badge_styles`` above for why.
+    """
     ui.add_head_html(
         """
         <style>
@@ -294,6 +335,17 @@ def _inject_job_id_badge_styles() -> None:
     )
 
 
+def register_badge_head_html() -> None:
+    """Register PubMed/job-id badge CSS and JS globally, for every page.
+
+    Call exactly once, at app bootstrap (alongside ``_register_pwa_metadata``
+    in ``web_app._configure_host_app``) -- see ``_inject_pubmed_badge_styles``
+    for why this can't be called from per-render code.
+    """
+    _inject_pubmed_badge_styles()
+    _inject_job_id_badge_styles()
+
+
 def _get_job_id_badge_html(job_id: str, truncate: bool = True) -> str:
     """
     Generate HTML for a job ID badge.
@@ -313,14 +365,17 @@ def _get_job_id_badge_html(job_id: str, truncate: bool = True) -> str:
     job_icon = (
         '<svg class="job-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
         'width="14" height="14" '
-        'style="width:14px;height:14px;min-width:14px;min-height:14px;flex-shrink:0;">'
+        'style="display:inline !important;width:14px;height:14px;min-width:14px;'
+        'min-height:14px;flex-shrink:0;">'
         '<path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 0h-4V4h4v2z"/>'
         "</svg>"
     )
 
     return (
         f'<span class="job-id-badge" data-job-id="{html.escape(job_id)}" '
-        f'title="{tooltip}">{job_icon}{html.escape(display_id)}</span>'
+        f'title="{tooltip}" '
+        f'style="display:inline-flex;align-items:center;white-space:nowrap;">'
+        f"{job_icon}{html.escape(display_id)}</span>"
     )
 
 
@@ -335,7 +390,6 @@ def render_job_id_badge(job_id: str, truncate: bool = True) -> None:
         job_id: The job UUID
         truncate: If True, show only last 8 characters of UUID (default True)
     """
-    _inject_job_id_badge_styles()
     badge_html = _get_job_id_badge_html(job_id, truncate)
     ui.html(badge_html)
 
@@ -362,7 +416,7 @@ def render_job_id_slot(field_name: str = "job_id") -> str:
                 style="display:inline-flex;align-items:center;padding:2px 8px;background-color:#f3f4f6;border:1px solid #9ca3af;border-radius:4px;text-decoration:none;color:#374151;font-size:0.8em;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-weight:500;cursor:pointer;white-space:nowrap;"
                 @click="$parent.$emit('view-job', props.row.{field_name})"
             >
-                <svg width="14" height="14" style="width:14px;height:14px;min-width:14px;min-height:14px;margin-right:4px;fill:currentColor;flex-shrink:0;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                <svg width="14" height="14" style="display:inline !important;width:14px;height:14px;min-width:14px;min-height:14px;margin-right:4px;fill:currentColor;flex-shrink:0;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
                     <path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 0h-4V4h4v2z"/>
                 </svg>
                 {{{{ props.row.{field_name}.slice(-8) }}}}
@@ -384,10 +438,6 @@ def render_pmid_badge(pmid: str) -> None:
     Args:
         pmid: The PubMed ID number (just the numeric part)
     """
-    # Inject CSS/JS for badges into page head
-    _inject_pubmed_badge_styles()
-
-    # Render badge as inline HTML
     badge_html = _get_pubmed_badge_html(pmid)
     ui.html(badge_html)
 
@@ -415,9 +465,9 @@ def render_text_with_pmid_links(
     if not text:
         return
 
-    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers
-    # Case-insensitive, captures the prefix and the number list separately
-    pattern = re.compile(r"(PMID[:\s]+)(\d{1,8}(?:\s*,\s*\d{1,8})*)", re.IGNORECASE)
+    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers.
+    # Each number must be 5-8 digits to avoid matching years (e.g. 2025) as PMIDs.
+    pattern = re.compile(r"(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)", re.IGNORECASE)
 
     # Build HTML with text segments and badges
     result_parts = []
@@ -450,9 +500,6 @@ def render_text_with_pmid_links(
         )
         return
 
-    # Inject CSS/JS for badges into page head
-    _inject_pubmed_badge_styles()
-
     # Render as HTML to support inline badges with justified text
     html_content = "".join(result_parts)
     ui.html(
@@ -484,9 +531,10 @@ def transform_pmid_references(text: str) -> str:
     if not text:
         return text
 
-    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers
+    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers.
+    # Each number must be 5-8 digits to avoid matching years (e.g. 2025) as PMIDs.
     # But NOT when inside a markdown link [text](url)
-    pattern = re.compile(r"(?<!\[)(PMID[:\s]+)(\d{1,8}(?:\s*,\s*\d{1,8})*)", re.IGNORECASE)
+    pattern = re.compile(r"(?<!\[)(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)", re.IGNORECASE)
 
     def replace_pmid(match: re.Match[str]) -> str:
         pmid_list = match.group(2)
@@ -959,24 +1007,15 @@ def render_job_action_buttons(
                 ui.tooltip("Delete job")
 
 
-def _inject_navigation_head_assets() -> None:
-    """Inject PWA/icon assets used by navigation header."""
-    ui.add_head_html(
-        '<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">'
-    )
-    ui.add_head_html('<link rel="manifest" href="/assets/manifest.json">')
-    ui.add_head_html('<meta name="theme-color" content="#0891b2">')
-
-
 def _inject_navigation_responsive_css() -> None:
     """Inject responsive CSS toggling mobile drawer button vs desktop nav."""
     ui.add_css(
         """
-        @media (max-width: 639px) {
+        @media (max-width: 1023px) {
             .mobile-menu-btn { display: inline-flex !important; }
             .desktop-nav { display: none !important; }
         }
-        @media (min-width: 640px) {
+        @media (min-width: 1024px) {
             .mobile-menu-btn { display: none !important; }
             .desktop-nav { display: flex !important; }
         }
@@ -998,6 +1037,7 @@ def _build_navigation_items(
         [
             ("Skills", "school", "/skills", active_page == "skills"),
             ("API Keys", "vpn_key", "/api-keys", active_page == "api-keys"),
+            ("A2A", "hub", "/a2a-settings", active_page == "a2a"),
             ("Docs", "description", "/docs", active_page == "docs"),
         ]
     )
@@ -1114,7 +1154,6 @@ def render_navigator(
     New Job, Billing, Docs, and Admin pages. The OpenScientist logo/title acts
     as a home button linking to the jobs list.
     """
-    _inject_navigation_head_assets()
     _inject_navigation_responsive_css()
 
     show_admin = app.storage.user.get("is_admin", False)
@@ -1128,11 +1167,74 @@ def render_navigator(
 
     with ui.header().classes("items-center justify-between"):
         _render_navigation_brand()
+        render_a2a_status()
         hamburger = ui.button(icon="menu", on_click=lambda: drawer.set_value(True)).props(
             "flat color=white"
         )
         hamburger.style("display: none").classes("mobile-menu-btn")
         _render_desktop_navigation(nav_items, extra_buttons, active_style, inactive_style)
+
+
+def render_a2a_quickstart(app_url: str) -> None:
+    """Render copyable Go client commands for this deployment."""
+    with ui.card().classes("w-full gap-3 border border-cyan-200 bg-cyan-50"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("terminal", color="cyan-8")
+            ui.label("Try it with the Go client").classes("text-h6")
+        ui.label("Run these commands in your terminal. Go must be installed.")
+        ui.label("1. Install the client").classes("font-semibold")
+        ui.code(
+            "go install github.com/a2aproject/a2a-go/v2/cmd/a2a@v2.5.0\n"
+            'export PATH="$(go env GOPATH)/bin:$PATH"',
+            language="bash",
+        ).classes("w-full")
+        ui.label("2. Add your OpenScientist API key").classes("font-semibold")
+        ui.markdown(
+            "[Create a key](/api-keys), run the command below, then paste the full "
+            "`name:secret` value and press Enter. Input is hidden. Use an OpenScientist "
+            "key, not your model provider's key."
+        )
+        ui.code("read -r -s OPENSCIENTIST_API_KEY", language="bash").classes("w-full")
+        ui.label("3. Launch a job").classes("font-semibold")
+        ui.code(
+            f"OPENSCIENTIST_URL={shlex.quote(app_url.rstrip('/'))}\n"
+            'a2a send "$OPENSCIENTIST_URL" "analyze pseudomonas genomes" \\\n'
+            '  --auth "Bearer $OPENSCIENTIST_API_KEY" --immediate --output json',
+            language="bash",
+        ).classes("w-full")
+        ui.markdown(
+            "Replace the example prompt with your task. `--immediate` returns a task ID "
+            "while the job runs. The job appears in your [job list](/jobs) and uses this "
+            "server's configured agent and normal budget."
+        )
+        with ui.expansion("Check the result", icon="refresh").classes("w-full"):
+            ui.label("Replace <task-id> with the ID returned by send.")
+            ui.code(
+                'a2a get task "$OPENSCIENTIST_URL" "<task-id>" \\\n'
+                '  --auth "Bearer $OPENSCIENTIST_API_KEY" --output json',
+                language="bash",
+            ).classes("w-full")
+
+
+def render_a2a_status() -> None:
+    """Show confirmed A2A admission status in the shared navigation header."""
+    from openscientist.api.a2a import service_status
+    from openscientist.webapp_components.utils import setup_timer_cleanup
+
+    button = ui.button(
+        "Checking A2A…", icon="hub", on_click=lambda: ui.navigate.to("/a2a-settings")
+    )
+    button.props("flat color=white dense")
+
+    async def refresh() -> None:
+        try:
+            data = await service_status()
+            button.set_text("A2A running" if data["enabled"] else "A2A off")
+        except Exception:
+            button.set_text("A2A unavailable")
+
+    timers = setup_timer_cleanup()
+    timers.append(ui.timer(5, refresh, immediate=True))
 
 
 def render_pending_approval_notice() -> None:
@@ -1185,6 +1287,9 @@ def render_stat_badges(
         "Papers": "article",
         "Papers Reviewed": "article",
         "Skills": "school",
+        "Model": "psychology",
+        "Agent": "smart_toy",
+        "Provider": "cloud",
     }
     icons = {**default_icons, **(icon_map or {})}
 
@@ -1311,7 +1416,7 @@ def render_loading_spinner(message: str = "Loading...") -> ui.element:
 
 def render_dialog_actions(
     on_confirm: Callable[[], None | Awaitable[None]],
-    on_cancel: Callable[[], None],
+    on_cancel: Callable[[], None | Awaitable[None]],
     confirm_label: str = "Confirm",
     cancel_label: str = "Cancel",
     confirm_props: str = "color=primary",
@@ -2037,7 +2142,15 @@ def render_delete_dialog(
 
 
 def _inject_thinking_status_styles() -> None:
-    """Inject CSS for thinking status indicator into page head (idempotent)."""
+    """Register CSS for the thinking status indicator into the app-wide page head.
+
+    Must be called exactly once, at app bootstrap -- see
+    ``_inject_pubmed_badge_styles`` for why (``add_head_html(shared=True)``
+    appends unconditionally to a process-global string with no dedup, so
+    calling this from ``render_thinking_status`` -- which fires on every
+    2-second poll refresh for an actively-watched running job -- leaked
+    the same style block without bound).
+    """
     ui.add_head_html(
         """
         <style>
@@ -2129,8 +2242,6 @@ def render_thinking_status(status_text: str = "Thinking...") -> ui.element:
         status.classes(remove="hidden")  # Show
         status.classes(add="hidden")  # Hide
     """
-    _inject_thinking_status_styles()
-
     with ui.row().classes(
         "items-center gap-3 py-3 px-4 bg-cyan-50 rounded-lg border border-cyan-200"
     ) as container:

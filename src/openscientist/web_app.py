@@ -17,15 +17,21 @@ import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Response
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from nicegui import app, ui
 
 from openscientist.job_manager import JobManager
 from openscientist.security import register_scanner_block_middleware
 from openscientist.version import get_version_string
+from openscientist.webapp_components.ui_components import (
+    _inject_thinking_status_styles,
+    register_badge_head_html,
+)
 
 # Path to assets directory (favicon, icons, etc.)
 ASSETS_DIR = Path(__file__).parent / "assets"
+# Path to built-in skills directory at project root
+BUILTIN_SKILLS_DIR = Path(__file__).parent.parent.parent / "skills"
 JOBS_DIR_ENV = "OPENSCIENTIST_JOBS_DIR"
 
 
@@ -159,8 +165,10 @@ def _register_api_routes(host_app: FastAPI) -> None:
     """Register REST API routes with the host FastAPI app."""
     try:
         from openscientist.api import api_router
+        from openscientist.api.a2a import router as a2a_router
 
         host_app.include_router(api_router)
+        host_app.include_router(a2a_router)
         logger.info("REST API routes registered at /api/v1")
     except Exception as e:
         logger.warning("Failed to register API routes: %s", e)
@@ -175,6 +183,33 @@ def _register_share_routes() -> None:
         logger.info("Share routes registered at /web/shares")
     except Exception as e:
         logger.warning("Failed to register share routes: %s", e)
+
+
+def _register_download_routes() -> None:
+    """Register the session-authenticated artifact download route."""
+    try:
+        from openscientist.webapp_components.artifact_routes import router as download_router
+
+        app.include_router(download_router)
+        logger.info("Artifact download route registered at /web/jobs")
+    except Exception as e:
+        logger.warning("Failed to register artifact download routes: %s", e)
+
+
+def _register_review_routes() -> None:
+    """Register review token redemption route on the NiceGUI app."""
+    try:
+        from openscientist.auth.fastapi_routes import redeem_review_token
+
+        app.add_api_route(
+            "/review/{token}",
+            redeem_review_token,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        logger.info("Review token route registered at /review/{token}")
+    except Exception as e:
+        logger.warning("Failed to register review routes: %s", e)
 
 
 # Configure OpenAPI metadata
@@ -226,6 +261,26 @@ def _register_health_endpoint(host_app: FastAPI) -> None:
     def health_check() -> JSONResponse:
         # Return JSON without touching NiceGUI storage to avoid reload churn.
         return JSONResponse({"status": "ok"})
+
+
+def _register_robots_txt(host_app: FastAPI) -> None:
+    """Serve robots.txt that disallows all crawlers."""
+
+    @host_app.get("/robots.txt", include_in_schema=False)
+    def robots_txt() -> Response:
+        return Response(
+            content="User-agent: *\nDisallow: /\n",
+            media_type="text/plain",
+        )
+
+
+def _register_apple_touch_icon_redirect(host_app: FastAPI) -> None:
+    """Redirect root-level apple-touch-icon requests to /assets/."""
+
+    @host_app.get("/apple-touch-icon.png", include_in_schema=False)
+    @host_app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+    def apple_touch_icon() -> RedirectResponse:
+        return RedirectResponse("/assets/apple-touch-icon.png", status_code=301)
 
 
 def get_job_manager() -> JobManager:
@@ -316,7 +371,7 @@ async def _ensure_default_skill_sources() -> None:
         {
             "source_type": "github",
             "name": "Claude Scientific Skills",
-            "url": "https://github.com/K-Dense-AI/claude-scientific-skills",
+            "url": "https://github.com/K-Dense-AI/scientific-agent-skills",
             "branch": "main",
             "skills_path": "scientific-skills",
             "is_enabled": True,
@@ -324,7 +379,7 @@ async def _ensure_default_skill_sources() -> None:
         {
             "source_type": "local",
             "name": "OpenScientist Built-in Skills",
-            "path": "skills",
+            "path": str(BUILTIN_SKILLS_DIR),
             "is_enabled": True,
         },
     ]
@@ -332,11 +387,7 @@ async def _ensure_default_skill_sources() -> None:
     try:
         async with get_admin_session() as session:
             for source_data in default_sources:
-                # Check if source already exists by URL or path
-                if source_data.get("url"):
-                    stmt = select(SkillSource).where(SkillSource.url == source_data["url"])
-                else:
-                    stmt = select(SkillSource).where(SkillSource.path == source_data.get("path"))
+                stmt = select(SkillSource).where(SkillSource.name == source_data["name"])
                 result = await session.execute(stmt)
                 existing = result.scalar_one_or_none()
 
@@ -344,6 +395,10 @@ async def _ensure_default_skill_sources() -> None:
                     source = SkillSource(**source_data)
                     session.add(source)
                     logger.info("Added default skill source: %s", source_data["name"])
+                else:
+                    new_path = source_data.get("path")
+                    if isinstance(new_path, str) and existing.path != new_path:
+                        existing.path = new_path
 
             await session.commit()
     except Exception as e:
@@ -363,6 +418,23 @@ async def _start_background_tasks(engine: Any) -> None:
         logger.info("Skill sync scheduler started")
     except Exception as e:
         logger.warning("Failed to start skill sync scheduler: %s", e)
+
+    # Start the LLM key-replacement proxy
+    try:
+        from openscientist.llm_proxy import start_llm_proxy
+
+        await start_llm_proxy()
+    except Exception as e:
+        logger.warning("Failed to start LLM proxy: %s", e)
+
+    # Start the execution broker
+    try:
+        from openscientist.exec_broker import start_exec_broker
+
+        await start_exec_broker()
+        logger.info("Execution broker started")
+    except Exception as e:
+        logger.warning("Failed to start execution broker: %s", e)
 
 
 def _initialize_job_manager_runtime(jobs_dir: Path) -> None:
@@ -407,6 +479,28 @@ def _create_lifespan() -> Callable[[FastAPI], AbstractAsyncContextManager[None]]
     return lifespan
 
 
+def _register_pwa_metadata() -> None:
+    """Register Progressive Web App metadata globally for all pages.
+
+    Adds Apple iOS web-app tags, theme color, icon links, and manifest link
+    so that every page (including the login page) gets proper PWA support.
+    """
+    ui.add_head_html(
+        "<!-- PWA & iOS Web App -->\n"
+        '<meta name="apple-mobile-web-app-capable" content="yes">\n'
+        '<meta name="apple-mobile-web-app-status-bar-style" content="default">\n'
+        '<meta name="apple-mobile-web-app-title" content="OpenScientist">\n'
+        '<meta name="mobile-web-app-capable" content="yes">\n'
+        '<meta name="theme-color" content="#0891b2">\n'
+        '<meta name="theme-color" content="#0c4a6e" media="(prefers-color-scheme: dark)">\n'
+        '<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">\n'
+        '<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">\n'
+        '<link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png">\n'
+        '<link rel="manifest" href="/assets/manifest.json">',
+        shared=True,
+    )
+
+
 def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
     """Configure middleware, routes, and mounted NiceGUI app before startup."""
     if _state.app_configured:
@@ -416,20 +510,28 @@ def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
     register_scanner_block_middleware(host_app)
     _register_openapi_docs(host_app)
     _register_health_endpoint(host_app)
+    _register_robots_txt(host_app)
+    _register_apple_touch_icon_redirect(host_app)
     _register_api_routes(host_app)
     _register_oauth_routes()
     _register_share_routes()
+    _register_download_routes()
+    _register_review_routes()
 
     _initialize_job_manager_runtime(jobs_dir)
 
     # Import page modules so @ui.page decorators are registered.
     importlib.import_module("openscientist.webapp_components.pages")
     _register_nicegui_static_files(jobs_dir)
+    _register_pwa_metadata()
+    register_badge_head_html()
+    _inject_thinking_status_styles()
 
     ui.run_with(
         host_app,
         mount_path="/",
         title="OpenScientist",
+        viewport="width=device-width, initial-scale=1, viewport-fit=cover",
         favicon=ASSETS_DIR / "favicon.ico",
         storage_secret=STORAGE_SECRET,
     )
@@ -531,7 +633,7 @@ def main(
             port=port,
             reload=True,
             factory=True,
-            reload_excludes=[".nicegui", "jobs"],
+            reload_excludes=[".nicegui", str(jobs_dir.resolve())],
             log_level="warning",
         )
         return
