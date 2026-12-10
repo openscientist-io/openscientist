@@ -55,6 +55,10 @@ def _vllm_tables() -> dict[str, dict[str, str | int | bool]]:
             "github_client_secret": "",
             "orcid_client_id": "",
             "orcid_client_secret": "",
+            "oidc_issuer_url": "",
+            "oidc_client_id": "",
+            "oidc_client_secret": "",
+            "oidc_display_name": "",
             "dev_mode": "true",
             "bootstrap_admin_emails": "",
         },
@@ -322,6 +326,7 @@ def test_write_answers_never_contains_a_secret(checkout: Path):
         "google_client_secret",
         "github_client_secret",
         "orcid_client_secret",
+        "oidc_client_secret",
     ):
         assert f"{secret_key} =" not in text, secret_key
     tables = tomllib.loads(text)

@@ -99,6 +99,10 @@ def wizard_tail(dev_mode: str = "true", bind_address: str = "") -> list[str]:
         "",  # GITHUB_CLIENT_SECRET
         "",  # ORCID_CLIENT_ID
         "",  # ORCID_CLIENT_SECRET
+        "",  # OIDC_ISSUER_URL
+        "",  # OIDC_CLIENT_ID
+        "",  # OIDC_CLIENT_SECRET
+        "",  # OIDC_DISPLAY_NAME
         dev_mode,  # OPENSCIENTIST_DEV_MODE
         "",  # BOOTSTRAP_ADMIN_EMAILS
         "",  # OPENSCIENTIST_AIRGAPPED
