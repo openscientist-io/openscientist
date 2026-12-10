@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from openscientist import artifact_packager
+from openscientist.job_files import JobFile
+from openscientist.report import md_figure_ext
 from openscientist.report.processor import isolate_figure_tags
 from openscientist.report.renderer import render_report_html
 
@@ -120,6 +123,37 @@ def test_missing_figure_falls_back_to_caption_text(tmp_path: Path) -> None:
     assert "[Figure: Missing figure]" in html
     assert "<img" not in html
     assert "{{figure" not in html
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["{{figure:fa.png|caption=Grown figure}}", "![Grown figure](provenance/fa.png)"],
+    ids=["tag", "image"],
+)
+def test_a_figure_that_grows_past_the_cap_while_rendered_is_dropped_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """The agent may keep appending to a figure while the report is
+    rendered: that figure becomes its caption, the report still renders, and
+    the figure's file is closed."""
+    job_dir = _job_dir(tmp_path, "fa.png", "ok.png")
+    monkeypatch.setattr(artifact_packager, "MAX_ARTIFACT_FILE_SIZE_BYTES", 1024)
+    opened: list[JobFile] = []
+
+    def open_then_grow(job_dir: Path, relative: str, public_reader: bool = False) -> JobFile | None:
+        image = artifact_packager.artifact_file(job_dir, relative, public_reader)
+        if image is not None:
+            opened.append(image)
+            if image.path.name == "fa.png":
+                with image.path.open("ab") as appended:
+                    appended.write(b"x" * 4096)
+        return image
+
+    monkeypatch.setattr(md_figure_ext, "artifact_file", open_then_grow)
+    html = _render(job_dir, f"{source}\n\n{{{{figure:ok.png|caption=Kept}}}}\n", embed=True)
+    assert "Grown figure" in html
+    assert html.count("data:image") == 1
+    assert opened and all(image._closed for image in opened)
 
 
 # --- figures come only from the job's own artifacts ---------------------------

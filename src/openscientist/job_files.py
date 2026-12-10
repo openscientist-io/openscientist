@@ -46,20 +46,35 @@ class JobFile:
     reading it cannot be diverted.
     """
 
-    def __init__(self, fd: int, path: Path, stat_result: os.stat_result) -> None:
+    def __init__(
+        self,
+        fd: int,
+        path: Path,
+        stat_result: os.stat_result,
+        max_size: int | None = None,
+    ) -> None:
         self._fd = fd
         self._closed = False
         self.path = path
         self.stat = stat_result
+        self.max_size = max_size
 
     @property
     def size(self) -> int:
         return self.stat.st_size
 
     def read_all(self) -> bytes:
+        """The file's bytes. The agent may still be writing the file, so a
+        file opened with a size cap is read no further than the cap.
+
+        Raises:
+            JobFileError: The file has grown past its size cap.
+        """
         data = bytearray()
         while chunk := os.read(self._fd, _CHUNK_BYTES):
             data += chunk
+            if self.max_size is not None and len(data) > self.max_size:
+                raise JobFileError(f"{self.path} exceeds the size cap")
         return bytes(data)
 
     def close(self) -> None:
@@ -145,7 +160,7 @@ def open_job_file(
     if max_size is not None and stat_result.st_size > max_size:
         os.close(fd)
         raise JobFileError(f"{relative} exceeds the size cap")
-    return JobFile(fd, job_dir.joinpath(*parts), stat_result)
+    return JobFile(fd, job_dir.joinpath(*parts), stat_result, max_size)
 
 
 def try_open_job_file(
