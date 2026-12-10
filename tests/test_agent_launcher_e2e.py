@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 import docker
 from openscientist.database.models import Job as JobModel
 from openscientist.job_container.db_login import AGENT_LOGIN_LABEL
-from openscientist.job_container.launcher_client import LauncherDockerError
+from openscientist.job_container.launcher_client import LauncherRuntimeError
 from openscientist.job_container.run_home import RUN_HOME_LABEL
 from openscientist.job_container.runner import JobContainerRunner
 from openscientist.job_manager import JobStatus
@@ -364,7 +364,7 @@ class TestAgentPathThroughLauncher:
             assert first_entry is not None
             assert first_entry["id"] == first["id"]
             try:
-                with pytest.raises(LauncherDockerError):
+                with pytest.raises(LauncherRuntimeError):
                     await asyncio.to_thread(omp_runner.launch, job, jobs_root / job)
                 entry = await asyncio.to_thread(omp_runner._find_container, job)
                 assert entry is not None

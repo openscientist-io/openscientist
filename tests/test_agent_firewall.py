@@ -661,16 +661,16 @@ class _Lab:
         launcher_source = dedent(
             """
             import json, os
-            from openscientist_launcher import api
+            from openscientist_launcher import api, docker_backend
             from openscientist_launcher.config import LauncherConfig
 
-            template = api.agent_run_kwargs
+            template = docker_backend.agent_run_kwargs
             def probe_template(*args, **kwargs):
                 result = template(*args, **kwargs)
                 result.update(json.loads(os.environ["PROBE_KWARGS"]))
                 result["environment"].update(json.loads(os.environ["PROBE_ENV"]))
                 return result
-            api.agent_run_kwargs = probe_template
+            docker_backend.agent_run_kwargs = probe_template
             server = api.Server(LauncherConfig.from_env())
             print(json.dumps(server.create_agent(json.loads(os.environ["PROBE_REQUEST"]))))
             """
@@ -687,6 +687,7 @@ class _Lab:
                 "EXECUTOR_IMAGE": TEST_IMAGE,
                 "AGENT_IMAGE_DIGESTS": digest,
                 "EXECUTOR_IMAGE_DIGESTS": digest,
+                "LAUNCHER_BACKEND": "docker",
                 "LAUNCHER_INSTANCE_ID": self.suffix,
                 "LAUNCHER_NETWORK": self.network.name,
                 "AGENT_MAX_MEMORY_MIB": "512",

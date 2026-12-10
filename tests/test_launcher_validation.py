@@ -11,8 +11,8 @@ from typing import Any, cast
 
 import pytest
 
-from openscientist_launcher.api import _airgap_hosts
 from openscientist_launcher.config import LauncherConfig
+from openscientist_launcher.docker_backend import _airgap_hosts
 from openscientist_launcher.host_paths import jobs_root_problem
 from openscientist_launcher.templates import agent_run_kwargs, executor_run_kwargs
 from openscientist_launcher.validation import (
@@ -28,6 +28,7 @@ LOGIN_ROLE = "agent_" + "a" * 32
 
 def _config(jobs_root: Path, **overrides: object) -> LauncherConfig:
     cfg = LauncherConfig(
+        backend="docker",
         jobs_root=jobs_root,
         agent_image="agent:latest",
         executor_image="executor:latest",

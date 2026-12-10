@@ -111,44 +111,6 @@ def _get_container_stats(client: LauncherClient, container_id: str) -> dict[str,
         return {}
 
 
-def _parse_container_stats(stats: dict[str, Any]) -> tuple[float, float, float]:
-    """Extract CPU %, memory MB, and memory limit MB from raw Docker stats.
-
-    Returns:
-        (cpu_percent, memory_mb, memory_limit_mb)
-    """
-    cpu_percent = 0.0
-    memory_mb = 0.0
-    memory_limit_mb = 0.0
-
-    # CPU calculation
-    cpu_stats = stats.get("cpu_stats", {})
-    precpu_stats = stats.get("precpu_stats", {})
-
-    cpu_delta = cpu_stats.get("cpu_usage", {}).get("total_usage", 0) - precpu_stats.get(
-        "cpu_usage", {}
-    ).get("total_usage", 0)
-    system_delta = cpu_stats.get("system_cpu_usage", 0) - precpu_stats.get("system_cpu_usage", 0)
-
-    if system_delta > 0 and cpu_delta >= 0:
-        num_cpus = len(cpu_stats.get("cpu_usage", {}).get("percpu_usage", []) or [])
-        if num_cpus == 0:
-            num_cpus = cpu_stats.get("online_cpus", 1)
-        cpu_percent = (cpu_delta / system_delta) * num_cpus * 100.0
-
-    # Memory calculation
-    mem_stats = stats.get("memory_stats", {})
-    usage = mem_stats.get("usage", 0)
-    cache = mem_stats.get("stats", {}).get("cache", 0)
-    memory_mb = (usage - cache) / (1024 * 1024)
-    if memory_mb < 0:
-        memory_mb = usage / (1024 * 1024)
-
-    memory_limit_mb = mem_stats.get("limit", 0) / (1024 * 1024)
-
-    return cpu_percent, memory_mb, memory_limit_mb
-
-
 def _build_container_info(
     entry: ContainerEntry,
     stats: dict[str, Any] | None = None,
@@ -171,7 +133,9 @@ def _build_container_info(
     memory_mb = 0.0
     memory_limit_mb = 0.0
     if stats:
-        cpu_percent, memory_mb, memory_limit_mb = _parse_container_stats(stats)
+        cpu_percent = float(stats.get("cpu_percent", 0.0))
+        memory_mb = stats.get("memory_bytes", 0) / 1024**2
+        memory_limit_mb = stats.get("memory_limit_bytes", 0) / 1024**2
 
     return ContainerInfo(
         container_id=entry["id"],

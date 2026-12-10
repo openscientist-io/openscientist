@@ -27,10 +27,10 @@ from openscientist.job_container import runner as runner_module
 from openscientist.job_container.db_login import AGENT_LOGIN_LABEL, AgentLogin
 from openscientist.job_container.launcher_client import (
     LauncherClient,
-    LauncherDockerError,
     LauncherError,
     LauncherImageMissingError,
     LauncherNotFoundError,
+    LauncherRuntimeError,
     LauncherStorageError,
     LauncherUnavailableError,
 )
@@ -252,11 +252,11 @@ class TestContainerDatabaseLogin:
 
     def test_a_container_that_fails_to_start_gives_its_login_back(self, agent_login) -> None:
         runner, client = _runner_with_client()
-        client.create_agent.side_effect = LauncherDockerError(
-            "docker_error", "the daemon refused the run"
+        client.create_agent.side_effect = LauncherRuntimeError(
+            "runtime_error", "the daemon refused the run"
         )
         a, b = self._launch_patches()
-        with a, b, pytest.raises(LauncherDockerError):
+        with a, b, pytest.raises(LauncherRuntimeError):
             runner.launch("job-123", Path("/app/jobs/job-123"))
         agent_login.closed.assert_called_once_with(_LOGIN.role)
 
@@ -291,7 +291,7 @@ class TestContainerDatabaseLogin:
         container and drops its database login."""
         runner, client = _runner_with_client()
         client.list_containers.return_value = [_listed_entry({AGENT_LOGIN_LABEL: _LOGIN.role})]
-        client.stop.side_effect = LauncherDockerError("docker", "stop failed")
+        client.stop.side_effect = LauncherRuntimeError("runtime_error", "stop failed")
         client.logs.return_value = "log saved"
         runner.cleanup("job-123", tmp_path)
         client.stop.assert_called_once_with("d" * 64, timeout_seconds=_STOP_GRACE_SECONDS)
@@ -527,8 +527,8 @@ class TestTeardownWhenTheLauncherFails:
         container cannot be removed, so the reaper only has the container left."""
         runner, client = _runner_with_client()
         client.list_containers.return_value = [_listed_entry({AGENT_LOGIN_LABEL: _LOGIN.role})]
-        client.logs.side_effect = LauncherDockerError("docker", "logs failed")
-        client.remove.side_effect = LauncherDockerError("docker", "remove failed")
+        client.logs.side_effect = LauncherRuntimeError("runtime_error", "logs failed")
+        client.remove.side_effect = LauncherRuntimeError("runtime_error", "remove failed")
         runner.cleanup("job-123", tmp_path)
         assert not (tmp_path / "agent-container.log").exists()
         agent_login.closed.assert_called_once_with(_LOGIN.role)
@@ -1052,7 +1052,7 @@ class TestChatTurnLaunch:
         agent_login: SimpleNamespace,
     ) -> None:
         _, client = self._run_chat(
-            stop_error=LauncherDockerError("docker_error", "stop failed"),
+            stop_error=LauncherRuntimeError("runtime_error", "stop failed"),
         )
         # A failed stop must not lose the cleanup either.
         client.remove.assert_called_once_with("c" * 64)
