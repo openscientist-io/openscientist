@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from openscientist.job_container import to_host_path
 from openscientist.settings import get_settings
 
 if TYPE_CHECKING:
@@ -245,9 +246,33 @@ class ContainerManager:
         output_dir = Path(output_dir).resolve() if output_dir else Path(tempfile.mkdtemp())
         output_dir.mkdir(parents=True, exist_ok=True)
 
+        # First, validate files exist using container-local paths.
         volumes, host_to_container = self._build_volumes(
             output_dir=output_dir, data_files=data_files
         )
+
+        # Now translate volume mount sources from container-internal paths to
+        # host paths.  The Docker socket is the host's, so volume sources must
+        # be host-absolute paths.
+        settings = get_settings()
+        cs = settings.container
+
+        volumes = {str(to_host_path(Path(k), cs)): v for k, v in volumes.items()}
+        host_to_container = {
+            str(to_host_path(Path(k), cs)): v for k, v in host_to_container.items()
+        }
+
+        # Translate data_path so _remap_paths can find it in host_to_container.
+        if data_path:
+            data_path = str(to_host_path(Path(data_path).resolve(), cs))
+        if data_files:
+            data_files = [
+                {**f, "path": str(to_host_path(Path(f["path"]).resolve(), cs))}
+                if f.get("path")
+                else f
+                for f in data_files
+            ]
+
         remapped_data_path, remapped_files = self._remap_paths(
             data_path=data_path,
             data_files=data_files,
@@ -329,16 +354,34 @@ class ContainerManager:
         except docker.errors.ContainerError as e:
             logger.error("Container %s failed with error: %s", container_name, e)
 
-            # Try to get logs
+            # Try to get logs and check whether the kernel OOM-killed the
+            # container (exit code 137). Without this check, a too-small
+            # dataset for the configured memory_limit surfaces as a bare
+            # "non-zero exit status 137" message -- indistinguishable from
+            # any other crash, and not self-explanatory to the person who
+            # hit it.
+            oom_killed = False
             try:
                 container = self.client.containers.get(container_name)
                 logs = container.logs().decode("utf-8")
+                oom_killed = bool(container.attrs.get("State", {}).get("OOMKilled"))
                 container.remove(force=True)
             except docker.errors.NotFound:
                 logs = str(e)
 
+            if oom_killed:
+                error_message = (
+                    f"Execution ran out of memory (limit: {self.memory_limit}). "
+                    "The dataset or computation likely exceeded the container's "
+                    "memory limit -- try a smaller dataset, a more memory-efficient "
+                    "approach (e.g. chunking, sparse matrices), or contact an "
+                    "organizer to raise the limit."
+                )
+            else:
+                error_message = f"Container execution failed: {e}"
+
             return _container_error_result(
-                error=f"Container execution failed: {e}",
+                error=error_message,
                 output=logs[:2000],
             )
 
