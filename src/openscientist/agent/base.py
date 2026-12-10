@@ -133,6 +133,12 @@ class AgentConfig:
     # Per-invocation env for the tools subprocess, threaded here instead of
     # global os.environ so concurrent chats cannot leak one job's exec token.
     tool_server_env: Mapping[str, str] = field(default_factory=dict)
+    # The skills of a run launched from a research plan, as ``<category>--<slug>``.
+    # None writes every enabled skill. Workflow skills are written either way.
+    skill_keys: frozenset[str] | None = None
+    # The agent plans research and runs none, so its workspace gets no
+    # discovery instructions and no skills.
+    planner: bool = False
 
 
 def _resolve_bin(env_name: str, binary: str) -> str:
@@ -285,7 +291,7 @@ class AbstractAgent[P: Provider](abc.ABC):
         """Materialise the per-job workspace (enabled skills in this backend's
         layout). Backends needing a job doc or MCP config override and call
         ``super()``."""
-        if self.skills_subdir is None:
+        if self.skills_subdir is None or self._config.planner:
             return
         from openscientist.database.session import async_session_local
         from openscientist.prompts import get_enabled_skills
@@ -296,6 +302,14 @@ class AbstractAgent[P: Provider](abc.ABC):
         except Exception as e:
             logger.warning("Failed to load enabled skills: %s", e)
             return
+        chosen = self._config.skill_keys
+        if chosen is not None:
+            skills = [
+                skill
+                for skill in skills
+                if skill.category == WORKFLOW_CATEGORY
+                or f"{skill.category}--{skill.slug}" in chosen
+            ]
         if not skills:
             logger.info("No enabled skills to write")
             return

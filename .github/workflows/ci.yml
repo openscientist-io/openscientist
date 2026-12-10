@@ -86,7 +86,7 @@ jobs:
 
     env:
       DATABASE_URL: postgresql+asyncpg://openscientist:openscientist_dev_password@localhost:5434/openscientist
-      # A test whose system requirement (Pango, Graphviz, Docker Compose) is
+      # A test whose system requirement (Pango, Graphviz, Docker Compose, omp) is
       # missing fails here instead of skipping.
       OPENSCIENTIST_REQUIRE_SYSTEM_TESTS: "1"
 
@@ -113,6 +113,18 @@ jobs:
           test -n "$packages"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $packages
+
+      # The omp harness binary the planner tests run, the release Dockerfile.agent
+      # pins, checked against the digest it pins.
+      - name: omp from Dockerfile.agent
+        run: |
+          version=$(sed -n 's/^ARG OMP_VERSION=//p' Dockerfile.agent)
+          sha=$(sed -n 's/^ARG OMP_SHA256=//p' Dockerfile.agent)
+          base=$(sed -n 's/^ARG OMP_RELEASE_BASE=//p' Dockerfile.agent)
+          test -n "$version" && test -n "$sha" && test -n "$base"
+          curl -fsSL "$base/$version/omp-linux-x64" -o /tmp/omp
+          echo "$sha  /tmp/omp" | sha256sum -c -
+          sudo install -m 0755 /tmp/omp /usr/local/bin/omp
 
       - name: Unit & Integration Tests
         # Live third-party APIs are deselected: NCBI rate limits by IP and the

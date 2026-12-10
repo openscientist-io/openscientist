@@ -127,6 +127,14 @@ def _graphviz_unavailable() -> str | None:
 
 
 @cache
+def _omp_unavailable() -> str | None:
+    """Why the omp harness cannot run here, or None when it can. The binary is
+    ``OPENSCIENTIST_TEST_OMP_BIN`` when that is set, else ``omp`` on PATH."""
+    binary = os.environ.get("OPENSCIENTIST_TEST_OMP_BIN") or "omp"
+    return None if shutil.which(binary) else f"{binary} is not an executable file or on PATH"
+
+
+@cache
 def _docker_compose_unavailable() -> str | None:
     """Why ``docker compose`` cannot run here, or None when it can."""
     try:
@@ -150,6 +158,10 @@ _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
         "Graphviz (the dot command) not installed; see CONTRIBUTING",
     ),
     "requires_docker_compose": (_docker_compose_unavailable, "Docker Compose not available"),
+    "requires_omp": (
+        _omp_unavailable,
+        "the omp binary not installed; see CONTRIBUTING",
+    ),
 }
 
 
