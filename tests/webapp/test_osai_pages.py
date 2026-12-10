@@ -824,3 +824,103 @@ async def test_the_owner_adds_a_run_saves_and_goes_back_to_osais_proposal(
     await _click_and_wait(client, _buttons(client, "Reset")[-1], monkeypatch)
 
     assert (await _plan_row(test_engine, plan_page.plan_job.id)).edited is None
+
+
+@pytest.mark.asyncio
+async def test_removing_a_run_updates_the_graph_and_saved_dependencies(
+    database: Forwarder,
+    plan_page: PlanPage,
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = await _open(served_page, plan_page.owner, plan_page.plan_job.id)
+    _click(client, _remove_button(client, "lit-b"))
+    await _until(lambda: _graph_keys(client) == ["lit-a", "synthesis"], "the updated graph")
+    await _click_and_wait(client, _buttons(client, "Save plan")[0], monkeypatch)
+
+    edited = (await _plan_row(test_engine, plan_page.plan_job.id)).edited
+    assert edited is not None
+    assert [(r["key"], r["depends_on"]) for r in edited["runs"]] == [
+        ("lit-a", []),
+        ("synthesis", ["lit-a"]),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_changing_a_runs_agent_saves_its_new_defaults(
+    database: Forwarder,
+    plan_page: PlanPage,
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = await _open(served_page, plan_page.owner, plan_page.plan_job.id)
+    [card] = [c for c in _elements(client, ui.card) if c.props.get("data-run-key") == "lit-b"]
+    [agent] = [
+        s
+        for s in card.descendants()
+        if isinstance(s, ui.select) and s.props.get("label") == "Agent"
+    ]
+    with client:
+        agent.set_value("generalist")
+    await _click_and_wait(client, _buttons(client, "Save plan")[0], monkeypatch)
+
+    edited = (await _plan_row(test_engine, plan_page.plan_job.id)).edited
+    assert edited is not None
+    [changed] = [r for r in edited["runs"] if r["key"] == "lit-b"]
+    profile = catalog().agent("generalist")
+    assert profile is not None
+    assert changed["agent"] == profile.key
+    assert changed["tools"] == profile.tools
+    assert changed["use_hypotheses"] is profile.use_hypotheses
+    assert changed["uses_data"] is False
+
+
+@pytest.mark.asyncio
+async def test_combine_requires_two_selected_reports_before_launch(
+    database: Forwarder,
+    plan_page: PlanPage,
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (plan_page.jobs_root / str(plan_page.run_job.id) / "final_report.md").write_text("# Lit A\n")
+    lit_b = await _finished_run(test_engine, plan_page, "lit-b", "# Lit B\n")
+    client = await _open(served_page, plan_page.owner, plan_page.plan_job.id)
+    _click(client, _buttons(client, "Combine finished runs")[0])
+    [chosen] = [
+        s for s in _elements(client, ui.select) if s.props.get("label") == "Runs to combine"
+    ]
+    with client:
+        chosen.set_value(["lit-a"])
+    await _click_and_wait(client, _buttons(client, "Add and launch")[0], monkeypatch)
+
+    assert any("runs to combine" in message for message in _notices(client))
+    assert (await _plan_row(test_engine, plan_page.plan_job.id)).edited is None
+    assert [job.id for job in await _launched(test_engine, plan_page)] == [lit_b.id]
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_run_keeps_the_draft_open_for_correction(
+    database: Forwarder,
+    plan_page: PlanPage,
+    served_page: ServedPage,
+) -> None:
+    client = await _open(served_page, plan_page.owner, plan_page.plan_job.id)
+    _click(client, _buttons(client, "Add run")[0])
+    title = [i for i in _elements(client, ui.input) if i.props.get("label") == "Title"][-1]
+    title.set_value("Follow up")
+    _click(client, _buttons(client, "Add")[-1])
+
+    assert "The run cannot be added as it is." in _notices(client)
+    assert _graph_keys(client) == ["lit-a", "lit-b", "synthesis"]
+    assert title.value == "Follow up"
+    [question] = [
+        t
+        for t in _elements(client, ui.textarea)
+        if t.props.get("label") == "Research question" and not t.value
+    ]
+    question.set_value("Which conclusions need more evidence?")
+    _click(client, _buttons(client, "Add")[-1])
+    await _until(lambda: "Run follow-up" in _texts(client), "the corrected run")
