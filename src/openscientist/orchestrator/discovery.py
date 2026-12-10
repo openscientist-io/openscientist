@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -250,12 +251,28 @@ def _save_report_transcript(job_dir: Path, transcript: list[dict[str, Any]]) -> 
 
 
 def _ensure_report_written(report_path: Path, report_result: IterationResult) -> bool:
-    """Ensure final_report.md exists after report iteration."""
+    """Ensure final_report.md exists at the expected location after the report iteration.
+
+    If the agent wrote the file to a subdirectory within the job dir, move it
+    to the expected path.  Returns False when the report cannot be found —
+    the caller marks the job as failed.
+    """
     if report_path.exists():
         return True
-    if report_result.success and len(report_result.output) > 500:
-        report_path.write_text(report_result.output, encoding="utf-8")
-        return True
+
+    # Check if the agent nested the file within the job directory.
+    job_dir = report_path.parent
+    for found in job_dir.rglob("final_report.md"):
+        if found != report_path:
+            logger.warning("Report found at %s — moving to %s", found, report_path)
+            found.rename(report_path)
+            return True
+
+    logger.error(
+        "Report file not found at %s after report iteration (agent output: %.200s)",
+        report_path,
+        report_result.output,
+    )
     return False
 
 
@@ -273,7 +290,7 @@ async def _run_report_generation_phase(
 ) -> _ReportOutcome:
     """Run final report generation iteration and output artifact handling."""
     ks = KnowledgeState.load_from_database_sync(job_dir.name)
-    report_prompt = build_report_prompt(research_question, ks)
+    report_prompt = build_report_prompt(research_question, ks, job_dir=job_dir)
     logger.info("Report generation iteration (prompt: %d chars)", len(report_prompt))
     report_result = await executor.run_iteration(report_prompt, reset_session=True)
 
@@ -372,19 +389,35 @@ async def _write_skills_to_claude_dir(job_dir: Path, *, use_hypotheses: bool = F
 def _write_chat_claude_md(claude_dir: Path) -> None:
     """Write CHAT_CLAUDE.md content to claude_dir/CLAUDE.md (chat agent entry point)."""
     try:
-        src = Path(__file__).parent.parent.parent.parent / "CHAT_CLAUDE.md"
         dest = claude_dir / "CLAUDE.md"
-        dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        dest.write_text(_read_chat_claude_md_template(), encoding="utf-8")
         logger.debug("Wrote chat CLAUDE.md to %s", dest)
     except Exception as e:
         logger.warning("Failed to write chat CLAUDE.md: %s", e)
 
 
+def _read_chat_claude_md_template() -> str:
+    """Read the packaged CHAT_CLAUDE.md template used by job chat."""
+    return (
+        resources.files("openscientist.templates")
+        .joinpath("CHAT_CLAUDE.md")
+        .read_text(encoding="utf-8")
+    )
+
+
 def _write_job_claude_md(claude_dir: Path, *, use_hypotheses: bool = False) -> None:
     """Write generated JOB_CLAUDE.md content to claude_dir/CLAUDE.md."""
+    from openscientist.settings import get_settings
+
     try:
+        phenix_available = get_settings().phenix.is_available
         dest = claude_dir / "CLAUDE.md"
-        dest.write_text(generate_job_claude_md(use_hypotheses=use_hypotheses), encoding="utf-8")
+        dest.write_text(
+            generate_job_claude_md(
+                use_hypotheses=use_hypotheses, phenix_available=phenix_available
+            ),
+            encoding="utf-8",
+        )
         logger.debug("Wrote job CLAUDE.md to %s (use_hypotheses=%s)", dest, use_hypotheses)
     except Exception as e:
         logger.warning("Failed to write job CLAUDE.md: %s", e)

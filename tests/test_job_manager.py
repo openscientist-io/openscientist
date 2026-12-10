@@ -75,6 +75,19 @@ class TestJobInfo:
         assert restored.status == original.status
         assert restored.error == original.error
 
+    def test_from_db_model_maps_llm_metadata(self):
+        job = _make_db_job(
+            "completed",
+            "2026-01-01T00:00:00",
+            llm_provider="anthropic",
+            llm_config={"model": "claude-sonnet-4-5-20250929"},
+        )
+
+        info = JobInfo.from_db_model(job)
+
+        assert info.llm_provider == "anthropic"
+        assert info.llm_model == "claude-sonnet-4-5-20250929"
+
 
 def _write_config(jobs_dir: Path, job_id: str, **overrides) -> dict:
     """Helper: create a minimal job directory scaffold."""
@@ -356,20 +369,12 @@ class TestJobManagerStatusUpdate:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         _write_config(tmp_path, job_id, status="pending")
-        db_job = _make_db_job("pending", "2026-02-01T00:00:00", job_id=job_id)
 
-        with (
-            patch(
-                "openscientist.job_manager._db_get_job",
-                new_callable=AsyncMock,
-                return_value=db_job,
-            ),
-            patch(
-                "openscientist.job_manager._db_update_job_status",
-                new_callable=AsyncMock,
-                return_value=JobStatusUpdateResult(),
-            ) as mock_update,
-        ):
+        with patch(
+            "openscientist.job_manager._db_update_job_status",
+            new_callable=AsyncMock,
+            return_value=JobStatusUpdateResult(),
+        ) as mock_update:
             manager._update_job_status(job_id, JobStatus.RUNNING)
 
         mock_update.assert_awaited_once()
@@ -380,20 +385,12 @@ class TestJobManagerStatusUpdate:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         _write_config(tmp_path, job_id, status="pending")
-        db_job = _make_db_job("pending", "2026-02-01T00:00:00", job_id=job_id)
 
-        with (
-            patch(
-                "openscientist.job_manager._db_get_job",
-                new_callable=AsyncMock,
-                return_value=db_job,
-            ),
-            patch(
-                "openscientist.job_manager._db_update_job_status",
-                new_callable=AsyncMock,
-                return_value=JobStatusUpdateResult(),
-            ) as mock_update,
-        ):
+        with patch(
+            "openscientist.job_manager._db_update_job_status",
+            new_callable=AsyncMock,
+            return_value=JobStatusUpdateResult(),
+        ) as mock_update:
             manager._update_job_status(job_id, JobStatus.COMPLETED)
 
         assert mock_update.await_args.args[1] == JobStatus.COMPLETED
@@ -402,20 +399,12 @@ class TestJobManagerStatusUpdate:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         _write_config(tmp_path, job_id, status="pending")
-        db_job = _make_db_job("pending", "2026-02-01T00:00:00", job_id=job_id)
 
-        with (
-            patch(
-                "openscientist.job_manager._db_get_job",
-                new_callable=AsyncMock,
-                return_value=db_job,
-            ),
-            patch(
-                "openscientist.job_manager._db_update_job_status",
-                new_callable=AsyncMock,
-                return_value=JobStatusUpdateResult(),
-            ) as mock_update,
-        ):
+        with patch(
+            "openscientist.job_manager._db_update_job_status",
+            new_callable=AsyncMock,
+            return_value=JobStatusUpdateResult(),
+        ) as mock_update:
             manager._update_job_status(job_id, JobStatus.FAILED)
 
         assert mock_update.await_args.args[1] == JobStatus.FAILED
@@ -574,14 +563,11 @@ class TestJobManagerCancellationConcurrency:
         job_id = str(uuid4())
         manager._running_jobs[job_id] = MagicMock()
 
-        cancelled_job = JobInfo(
-            job_id=job_id,
-            research_question="Q?",
-            status=JobStatus.CANCELLED,
-            created_at="2026-02-01T00:00:00+00:00",
-        )
-
-        with patch.object(manager, "get_job", return_value=cancelled_job):
+        with patch(
+            "openscientist.job_manager._db_get_job_statuses",
+            new_callable=AsyncMock,
+            return_value={job_id: JobStatus.CANCELLED.value},
+        ):
             assert manager._get_active_job_count() == 1
 
 
@@ -703,6 +689,42 @@ class TestJobManagerCreationSafety:
             )
 
         assert mock_db_delete.await_count == 1
+
+    def test_create_job_records_llm_provider_and_model(self, tmp_path):
+        manager = _new_manager(tmp_path)
+        job_id = str(uuid4())
+        created_job = JobInfo(
+            job_id=job_id,
+            research_question="Model tracking test",
+            status=JobStatus.PENDING,
+            created_at="2026-01-01T00:00:00",
+        )
+        settings = SimpleNamespace(
+            provider=SimpleNamespace(
+                claude_provider="Anthropic",
+                anthropic_model=None,
+                anthropic_default_sonnet_model="claude-sonnet-4-5",
+            )
+        )
+
+        with (
+            patch.object(manager, "get_job", return_value=None),
+            patch.object(manager, "_check_budget_before_creation"),
+            patch.object(manager, "_create_job_files"),
+            patch.object(manager, "_load_job_info", return_value=created_job),
+            patch("openscientist.settings.get_settings", return_value=settings),
+            patch.object(manager, "_create_db_job_record") as mock_create_db_job_record,
+        ):
+            manager.create_job(
+                job_id=job_id,
+                research_question="Model tracking test",
+                data_files=[],
+                auto_start=False,
+            )
+
+        _, kwargs = mock_create_db_job_record.call_args
+        assert kwargs["llm_provider"] == "anthropic"
+        assert kwargs["llm_config"] == {"model": "claude-sonnet-4-5"}
 
 
 class TestJobManagerCLI:

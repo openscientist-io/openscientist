@@ -335,6 +335,24 @@ class TestAuthSettings:
             )
         assert "GOOGLE_CLIENT_SECRET" in str(exc_info.value)
 
+    def test_orcid_oauth_requires_both_id_and_secret(self):
+        """ORCID OAuth requires both client ID and secret."""
+        with pytest.raises(ValidationError) as exc_info:
+            AuthSettings(
+                ORCID_CLIENT_ID="APP-TEST1234567890",
+                ORCID_CLIENT_SECRET=None,
+            )
+        assert "ORCID_CLIENT_SECRET" in str(exc_info.value)
+
+    def test_orcid_oauth_requires_id_if_secret_set(self):
+        """ORCID OAuth requires ID if secret is set."""
+        with pytest.raises(ValidationError) as exc_info:
+            AuthSettings(
+                ORCID_CLIENT_ID=None,
+                ORCID_CLIENT_SECRET="test-secret",
+            )
+        assert "ORCID_CLIENT_ID" in str(exc_info.value)
+
     def test_bootstrap_admin_emails_parses_and_normalizes(self):
         """BOOTSTRAP_ADMIN_EMAILS parses comma-separated emails into normalized set."""
         settings = AuthSettings(
@@ -363,6 +381,15 @@ class TestAuthSettings:
             GITHUB_CLIENT_SECRET="test-secret",
         )
         assert settings.github_client_id == "test-id"
+        assert settings.is_oauth_configured is True
+
+    def test_valid_orcid_oauth(self):
+        """Valid ORCID OAuth configuration passes."""
+        settings = AuthSettings(
+            ORCID_CLIENT_ID="APP-TEST1234567890",
+            ORCID_CLIENT_SECRET="test-secret",
+        )
+        assert settings.orcid_client_id == "APP-TEST1234567890"
         assert settings.is_oauth_configured is True
 
     def test_is_oauth_configured_false_when_none_set(self):
@@ -420,6 +447,18 @@ class TestPhenixSettings:
             PhenixSettings(PHENIX_PATH="/opt/../etc/phenix")
         assert "path traversal" in str(exc_info.value)
 
+    def test_phenix_host_path_absolute_required(self):
+        """PHENIX_HOST_PATH must be an absolute path."""
+        with pytest.raises(ValidationError) as exc_info:
+            PhenixSettings(PHENIX_HOST_PATH="relative/path")
+        assert "absolute path" in str(exc_info.value)
+
+    def test_phenix_host_path_no_traversal(self):
+        """PHENIX_HOST_PATH must not contain path traversal."""
+        with pytest.raises(ValidationError) as exc_info:
+            PhenixSettings(PHENIX_HOST_PATH="/opt/../etc/phenix")
+        assert "path traversal" in str(exc_info.value)
+
     def test_phenix_nonexistent_path_accepted(self):
         """PHENIX_PATH with valid format but nonexistent path is accepted (existence checked by is_available)."""
         # Nonexistent path is accepted at validation time
@@ -443,6 +482,11 @@ class TestPhenixSettings:
         assert settings.phenix_path is None
         assert settings.is_available is False
 
+    def test_phenix_host_path_none_is_valid(self):
+        """None PHENIX_HOST_PATH is valid (Phenix is optional)."""
+        settings = PhenixSettings(PHENIX_HOST_PATH=None)
+        assert settings.phenix_host_path is None
+
     def test_phenix_is_available_checks_env_script(self):
         """is_available checks for phenix_env.sh."""
         with patch("os.path.exists") as mock_exists, patch("os.path.isdir", return_value=True):
@@ -451,12 +495,12 @@ class TestPhenixSettings:
             settings = PhenixSettings(PHENIX_PATH="/opt/phenix")
             assert settings.is_available is True
 
-    def test_phenix_not_available_without_env_script(self):
-        """is_available is False when phenix_env.sh is missing."""
+    def test_phenix_not_available_without_setpaths(self):
+        """is_available is False when build/setpaths.sh is missing."""
         with patch("os.path.exists") as mock_exists, patch("os.path.isdir", return_value=True):
-            # Directory exists but phenix_env.sh does not
+            # Directory exists but setpaths.sh does not
             def exists_side_effect(path):
-                return not path.endswith("phenix_env.sh")
+                return not path.endswith("setpaths.sh")
 
             mock_exists.side_effect = exists_side_effect
             settings = PhenixSettings(PHENIX_PATH="/opt/phenix")

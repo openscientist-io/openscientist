@@ -33,6 +33,9 @@ class JobStatusUpdateResult:
 
     ntfy_enabled: bool = False
     ntfy_topic: str | None = None
+    owner_id: str | None = None
+    job_title: str | None = None
+    current_iteration: int = 0
 
 
 @dataclass
@@ -55,6 +58,8 @@ class JobInfo:
     investigation_mode: str = "autonomous"
     owner_id: str | None = None
     short_title: str | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -103,4 +108,6 @@ class JobInfo:
             investigation_mode=getattr(job, "investigation_mode", "autonomous"),
             owner_id=str(job.owner_id) if job.owner_id else None,
             short_title=job.short_title,
+            llm_provider=getattr(job, "llm_provider", None),
+            llm_model=(job.llm_config or {}).get("model") if hasattr(job, "llm_config") else None,
         )
