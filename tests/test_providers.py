@@ -2,7 +2,6 @@
 
 import os
 from contextlib import ExitStack
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,18 +9,18 @@ import pytest
 from openscientist.exceptions import ProviderError
 from openscientist.providers import get_provider
 from openscientist.providers.anthropic import AnthropicProvider
-from openscientist.providers.base import BaseProvider, CostInfo
+from openscientist.providers.base import CostInfo, Provider
 from openscientist.providers.bedrock import BedrockProvider
 from openscientist.providers.cborg import CborgProvider
 from openscientist.providers.foundry import FoundryProvider
 from openscientist.providers.vertex import VertexProvider
 from openscientist.settings import clear_settings_cache
 
-# ─── Concrete stub for testing BaseProvider ───────────────────────────
+# ─── Concrete stub for testing the Provider base ──────────────────────
 
 
-class StubProvider(BaseProvider):
-    """Minimal concrete provider for testing BaseProvider logic."""
+class StubProvider(Provider):
+    """Minimal concrete provider for testing Provider validation and budget logic."""
 
     def __init__(
         self,
@@ -34,43 +33,25 @@ class StubProvider(BaseProvider):
         self._optional_warnings = optional_warnings or []
         super().__init__()
 
-    def _validate_required_config(self) -> list[str]:
+    @property
+    def id(self) -> str:
+        return "stub"
+
+    @property
+    def display_name(self) -> str:
+        return "StubProvider"
+
+    def validate_required_config(self) -> list[str]:
         return self._required_errors
 
     def _validate_optional_config(self) -> list[str]:
         return self._optional_warnings
-
-    def setup_environment(self) -> None:
-        pass
 
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
         _ = lookback_hours
         if self._cost_info is None:
             raise ProviderError("No cost info configured")
         return self._cost_info
-
-    @property
-    def name(self) -> str:
-        return "StubProvider"
-
-    async def send_message(
-        self,
-        messages: list[dict[str, str]],
-        system: str | None = None,
-        model: str | None = None,
-        max_tokens: int = 4096,
-    ) -> str:
-        raise NotImplementedError("StubProvider does not send messages")
-
-    async def send_message_with_tools(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        system: str | None = None,
-        model: str | None = None,
-        max_tokens: int = 4096,
-    ) -> dict[str, Any]:
-        raise NotImplementedError("StubProvider does not send messages")
 
 
 # ─── Tests ────────────────────────────────────────────────────────────
@@ -90,14 +71,14 @@ class TestGetProvider:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "cborg",
+            "OPENSCIENTIST_PROVIDER": "cborg",
             "ANTHROPIC_AUTH_TOKEN": "tok",
             "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
         },
     )
     def test_cborg_provider(self):
         provider = get_provider()
-        assert provider.name.lower() == "cborg"
+        assert provider.display_name.lower() == "cborg"
 
     def test_vertex_provider(self, tmp_path):
         creds_file = tmp_path / "creds.json"
@@ -105,7 +86,7 @@ class TestGetProvider:
         with patch.dict(
             os.environ,
             {
-                "CLAUDE_PROVIDER": "vertex",
+                "OPENSCIENTIST_PROVIDER": "vertex",
                 "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
                 "GOOGLE_APPLICATION_CREDENTIALS": str(creds_file),
                 "GCP_BILLING_ACCOUNT_ID": "012345-ABCDEF",
@@ -113,12 +94,12 @@ class TestGetProvider:
             },
         ):
             provider = get_provider()
-            assert "vertex" in provider.name.lower()
+            assert "vertex" in provider.display_name.lower()
 
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "bedrock",
+            "OPENSCIENTIST_PROVIDER": "bedrock",
             "AWS_REGION": "us-east-1",
             "AWS_ACCESS_KEY_ID": "test-key",
             "AWS_SECRET_ACCESS_KEY": "test-secret",
@@ -127,40 +108,53 @@ class TestGetProvider:
     def test_bedrock_provider(self):
         """Bedrock provider initializes with valid AWS config."""
         provider = get_provider()
-        assert "bedrock" in provider.name.lower()
+        assert "bedrock" in provider.display_name.lower()
 
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "codex"})
-    def test_codex_provider_raises_not_implemented(self):
-        """Codex is a stub — validation always fails."""
-        with pytest.raises(ValueError, match="not yet implemented"):
-            get_provider()
-
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "unknown_provider"})
+    @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "unknown_provider"})
     def test_unknown_provider_raises(self):
         with pytest.raises(ValueError, match="Unknown provider"):
             get_provider()
 
-    def test_defaults_to_anthropic(self, monkeypatch, tmp_path):
-        """Without CLAUDE_PROVIDER, defaults to anthropic (which may fail validation)."""
-        # Change to temp dir to avoid .env file
-        monkeypatch.chdir(tmp_path)
 
-        # Clear environment of provider-related vars
-        for key in list(os.environ.keys()):
-            if key.startswith(("CLAUDE_", "ANTHROPIC_", "AWS_", "GOOGLE_", "GCP_", "VERTEX_")):
-                monkeypatch.delenv(key, raising=False)
+class TestAgentBackendForProvider:
+    """`backend_for_provider_id` maps a provider id to its agent backend
+    without instantiating the provider (which would validate auth)."""
 
-        # No ANTHROPIC_API_KEY → AnthropicProvider.__init__ raises.
-        with pytest.raises(ValueError, match=r"Anthropic|ANTHROPIC_API_KEY"):
-            get_provider()
+    def test_codex_compatible_provider_maps_to_codex(self):
+        from openscientist.agent.base import AgentBackend
+        from openscientist.agent.factory import backend_for_provider_id
+
+        assert backend_for_provider_id("openai") is AgentBackend.CODEX
+        assert backend_for_provider_id("azure-openai") is AgentBackend.CODEX
+        assert backend_for_provider_id("ollama") is AgentBackend.CODEX
+
+    def test_claude_compatible_providers_map_to_claude_code(self):
+        from openscientist.agent.base import AgentBackend
+        from openscientist.agent.factory import backend_for_provider_id
+
+        for pid in ("anthropic", "cborg", "vertex", "bedrock", "foundry"):
+            assert backend_for_provider_id(pid) is AgentBackend.CLAUDE_CODE
+
+    def test_unknown_provider_defaults_to_claude_code(self):
+        from openscientist.agent.base import AgentBackend
+        from openscientist.agent.factory import backend_for_provider_id
+
+        assert backend_for_provider_id("does-not-exist") is AgentBackend.CLAUDE_CODE
+
+    def test_does_not_instantiate_provider(self):
+        # No auth env is set, yet this must not raise (instantiation would).
+        from openscientist.agent.base import AgentBackend
+        from openscientist.agent.factory import backend_for_provider_id
+
+        assert backend_for_provider_id("openai") is AgentBackend.CODEX
 
 
-class TestBaseProviderInit:
-    """Tests for BaseProvider initialisation and validation."""
+class TestProviderInit:
+    """Tests for Provider initialisation and validation."""
 
     def test_valid_config_no_errors(self):
         provider = StubProvider()
-        assert provider.name == "StubProvider"
+        assert provider.display_name == "StubProvider"
 
     def test_required_config_errors_raise(self):
         with pytest.raises(ValueError, match="configuration errors"):
@@ -196,7 +190,7 @@ class TestCostInfo:
 
 
 class TestCheckBudgetLimits:
-    """Tests for BaseProvider.check_budget_limits()."""
+    """Tests for Provider.check_budget_limits()."""
 
     def _make_provider(self, **cost_kwargs) -> StubProvider:
         cost = CostInfo(
@@ -308,7 +302,7 @@ class TestCheckProviderConfig:
         assert len(errors) == 2
         assert any("ANTHROPIC_API_KEY" in e for e in errors)
 
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "totally_bogus"})
+    @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "totally_bogus"})
     def test_unknown_provider(self):
         from openscientist.providers import check_provider_config
 
@@ -320,7 +314,7 @@ class TestCheckProviderConfig:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "anthropic",
+            "OPENSCIENTIST_PROVIDER": "anthropic",
             "ANTHROPIC_API_KEY": "sk-test-valid",
         },
     )
@@ -335,7 +329,7 @@ class TestCheckProviderConfig:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "cborg",
+            "OPENSCIENTIST_PROVIDER": "cborg",
             "ANTHROPIC_AUTH_TOKEN": "tok",
             "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
         },
@@ -360,28 +354,28 @@ class TestGetProviderAllNames:
 
     @patch.dict(
         os.environ,
-        {"CLAUDE_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-test"},
+        {"OPENSCIENTIST_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-test"},
     )
     def test_anthropic(self):
         provider = get_provider()
-        assert provider.name == "Anthropic"
+        assert provider.display_name == "Anthropic"
 
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "cborg",
+            "OPENSCIENTIST_PROVIDER": "cborg",
             "ANTHROPIC_AUTH_TOKEN": "tok",
             "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
         },
     )
     def test_cborg(self):
         provider = get_provider()
-        assert provider.name == "CBORG"
+        assert provider.display_name == "CBORG"
 
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "bedrock",
+            "OPENSCIENTIST_PROVIDER": "bedrock",
             "AWS_REGION": "us-east-1",
             "AWS_ACCESS_KEY_ID": "test",
             "AWS_SECRET_ACCESS_KEY": "secret",
@@ -389,7 +383,7 @@ class TestGetProviderAllNames:
     )
     def test_bedrock(self):
         provider = get_provider()
-        assert provider.name == "AWS Bedrock"
+        assert provider.display_name == "AWS Bedrock"
 
     def test_vertex(self, tmp_path):
         creds = tmp_path / "creds.json"
@@ -397,7 +391,7 @@ class TestGetProviderAllNames:
         with patch.dict(
             os.environ,
             {
-                "CLAUDE_PROVIDER": "vertex",
+                "OPENSCIENTIST_PROVIDER": "vertex",
                 "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
                 "GOOGLE_APPLICATION_CREDENTIALS": str(creds),
                 "GCP_BILLING_ACCOUNT_ID": "012345-ABCDEF",
@@ -405,9 +399,9 @@ class TestGetProviderAllNames:
             },
         ):
             provider = get_provider()
-            assert provider.name == "Vertex AI"
+            assert provider.display_name == "Vertex AI"
 
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "unknown_xyz"})
+    @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "unknown_xyz"})
     def test_unknown_raises_with_valid_options(self):
         with pytest.raises(ValueError, match="Valid options"):
             get_provider()
@@ -432,7 +426,7 @@ class TestProviderEnvironmentSwitching:
         settings = MagicMock()
         settings.provider.anthropic_api_key = "sk-ant-test-key"
         settings.provider.claude_code_oauth_token = None
-        settings.provider.anthropic_model = "claude-sonnet-4-6"
+        settings.provider.model = "claude-sonnet-4-6"
         return settings
 
     @staticmethod
@@ -440,7 +434,7 @@ class TestProviderEnvironmentSwitching:
         settings = MagicMock()
         settings.provider.anthropic_auth_token = "cborg-token"
         settings.provider.anthropic_base_url = "https://api.cborg.lbl.gov"
-        settings.provider.anthropic_model = "claude-sonnet-4-6"
+        settings.provider.model = "claude-sonnet-4-6"
         return settings
 
     @staticmethod
@@ -450,7 +444,7 @@ class TestProviderEnvironmentSwitching:
         settings.provider.google_application_credentials = "/tmp/vertex-creds.json"
         settings.provider.gcp_billing_account_id = "012345-ABCDEF"
         settings.provider.cloud_ml_region = "us-east5"
-        settings.provider.anthropic_model = "claude-sonnet-4-5@20250929"
+        settings.provider.model = "claude-sonnet-4-5@20250929"
         settings.provider.vertex_region_claude_4_5_sonnet = None
         settings.provider.vertex_region_claude_4_5_haiku = None
         return settings
@@ -463,7 +457,7 @@ class TestProviderEnvironmentSwitching:
         settings.provider.aws_secret_access_key = "secret"
         settings.provider.aws_profile = None
         settings.provider.aws_bearer_token_bedrock = None
-        settings.provider.anthropic_model = "claude-sonnet-4-5"
+        settings.provider.model = "claude-sonnet-4-5"
         settings.provider.anthropic_small_fast_model = "claude-haiku-4-5"
         return settings
 

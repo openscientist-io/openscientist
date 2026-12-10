@@ -11,7 +11,7 @@ from typing import Any
 import requests
 
 from openscientist.exceptions import ProviderError
-from openscientist.providers.base import BaseProvider, CostInfo
+from openscientist.providers.base import ClaudeCompatible, CostInfo, LlmUpstream
 from openscientist.settings import get_settings
 
 from ._anthropic_common import (
@@ -23,7 +23,7 @@ from ._env_cleanup import clear_env_vars, clear_provider_mode_flags
 logger = logging.getLogger(__name__)
 
 
-class CborgProvider(BaseProvider):
+class CborgProvider(ClaudeCompatible):
     """
     CBORG API provider (current implementation).
 
@@ -34,10 +34,14 @@ class CborgProvider(BaseProvider):
     """
 
     @property
-    def name(self) -> str:
+    def id(self) -> str:
+        return "cborg"
+
+    @property
+    def display_name(self) -> str:
         return "CBORG"
 
-    def _validate_required_config(self) -> list[str]:
+    def validate_required_config(self) -> list[str]:
         """Check required CBORG configuration."""
         errors = []
         settings = get_settings()
@@ -50,13 +54,40 @@ class CborgProvider(BaseProvider):
 
         return errors
 
+    def claude_sdk_env(self) -> dict[str, str]:
+        """Auth env vars the claude-agent-sdk CLI must see."""
+        settings = get_settings()
+        env: dict[str, str] = {}
+        if settings.provider.anthropic_auth_token:
+            env["ANTHROPIC_AUTH_TOKEN"] = settings.provider.anthropic_auth_token
+        if settings.provider.anthropic_base_url:
+            env["ANTHROPIC_BASE_URL"] = settings.provider.anthropic_base_url
+        return env
+
+    def llm_upstream(self) -> LlmUpstream | None:
+        s = get_settings().provider
+        if s.anthropic_base_url and s.anthropic_auth_token:
+            base = s.anthropic_base_url.rstrip("/")
+            return LlmUpstream(base, {"authorization": f"Bearer {s.anthropic_auth_token}"})
+        return None
+
+    def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
+        s = get_settings().provider
+        if s.anthropic_base_url and s.anthropic_auth_token:
+            return {"ANTHROPIC_BASE_URL": proxy_base_url, "ANTHROPIC_AUTH_TOKEN": placeholder}
+        return {}
+
+    def claude_model_name(self) -> str:
+        """Model name for ClaudeAgentOptions.model."""
+        return get_settings().provider.model or "claude-sonnet-4-20250514"
+
     def _validate_optional_config(self) -> list[str]:
         """Check optional CBORG configuration."""
         warnings = []
         settings = get_settings()
 
-        if not settings.provider.anthropic_model:
-            warnings.append("ANTHROPIC_MODEL not set (will use Claude CLI default)")
+        if not settings.provider.model:
+            warnings.append("OPENSCIENTIST_MODEL not set (will use Claude CLI default)")
 
         return warnings
 
@@ -171,7 +202,7 @@ class CborgProvider(BaseProvider):
             messages=messages,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-20250514",
             max_tokens=max_tokens,
         )
@@ -203,7 +234,7 @@ class CborgProvider(BaseProvider):
             tools=tools,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-20250514",
             max_tokens=max_tokens,
             tool_use_block_type=ToolUseBlock,

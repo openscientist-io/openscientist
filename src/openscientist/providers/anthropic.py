@@ -15,12 +15,12 @@ from ._anthropic_common import (
     send_anthropic_message_with_tools,
 )
 from ._env_cleanup import VERTEX_PROVIDER_ENV_VARS, clear_env_vars, clear_provider_mode_flags
-from .base import BaseProvider, CostInfo
+from .base import ClaudeCompatible, CostInfo, LlmUpstream
 
 logger = logging.getLogger(__name__)
 
 
-class AnthropicProvider(BaseProvider):
+class AnthropicProvider(ClaudeCompatible):
     """
     Direct Anthropic API provider.
 
@@ -29,10 +29,14 @@ class AnthropicProvider(BaseProvider):
     """
 
     @property
-    def name(self) -> str:
+    def id(self) -> str:
+        return "anthropic"
+
+    @property
+    def display_name(self) -> str:
         return "Anthropic"
 
-    def _validate_required_config(self) -> list[str]:
+    def validate_required_config(self) -> list[str]:
         """Check required Anthropic configuration."""
         errors = []
         settings = get_settings()
@@ -49,13 +53,37 @@ class AnthropicProvider(BaseProvider):
 
         return errors
 
+    def claude_sdk_env(self) -> dict[str, str]:
+        """Auth env vars the claude-agent-sdk CLI must see."""
+        settings = get_settings()
+        if settings.provider.claude_code_oauth_token and not settings.provider.anthropic_api_key:
+            return {"CLAUDE_CODE_OAUTH_TOKEN": settings.provider.claude_code_oauth_token}
+        if settings.provider.anthropic_api_key:
+            return {"ANTHROPIC_API_KEY": settings.provider.anthropic_api_key}
+        return {}
+
+    def llm_upstream(self) -> LlmUpstream | None:
+        key = get_settings().provider.anthropic_api_key
+        if key:
+            return LlmUpstream("https://api.anthropic.com", {"x-api-key": key})
+        return None
+
+    def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
+        if get_settings().provider.anthropic_api_key:
+            return {"ANTHROPIC_BASE_URL": proxy_base_url, "ANTHROPIC_API_KEY": placeholder}
+        return {}
+
+    def claude_model_name(self) -> str:
+        """Model name for ClaudeAgentOptions.model."""
+        return get_settings().provider.model or "claude-sonnet-4-20250514"
+
     def _validate_optional_config(self) -> list[str]:
         """Check optional configuration."""
         warnings = []
         settings = get_settings()
 
-        if not settings.provider.anthropic_model:
-            warnings.append("ANTHROPIC_MODEL not set (will use Claude CLI default)")
+        if not settings.provider.model:
+            warnings.append("OPENSCIENTIST_MODEL not set (will use Claude CLI default)")
 
         return warnings
 
@@ -87,7 +115,7 @@ class AnthropicProvider(BaseProvider):
         so we return unknown for cost tracking.
         """
         return CostInfo(
-            provider_name=self.name,
+            provider_name=self.display_name,
             total_spend_usd=None,
             recent_spend_usd=None,
             recent_period_hours=lookback_hours,
@@ -122,7 +150,7 @@ class AnthropicProvider(BaseProvider):
             messages=messages,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-20250514",
             max_tokens=max_tokens,
         )
@@ -158,7 +186,7 @@ class AnthropicProvider(BaseProvider):
             tools=tools,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-20250514",
             max_tokens=max_tokens,
             tool_use_block_type=ToolUseBlock,
