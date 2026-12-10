@@ -206,3 +206,4 @@ When you need a new UI pattern used in multiple places:
 
 - [docs.openscientist.io](https://docs.openscientist.io) - Installation, deployment, air-gapped mode, REST API and architecture
 - `docs/SECURITY_REVIEW.md` - Security review, kept current with security changes
+- `docs/OSAI.md` - Work with OSAI: research plans, runs, hand-off, access and limits
