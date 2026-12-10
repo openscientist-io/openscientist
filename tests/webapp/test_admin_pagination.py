@@ -210,6 +210,7 @@ async def test_a_search_without_matches_says_so_and_clearing_it_lists_everything
 
         await built[0].search("9")
         await browser.should_see(NO_MATCH_MESSAGE)
+        await browser.should_see(kind=ui.input)
         await browser.should_not_see("Nothing listed")
         await browser.should_not_see(kind=ui.table)
 
@@ -272,6 +273,42 @@ async def test_rows_arriving_after_the_empty_state_bring_the_table_back() -> Non
         await browser.should_see(kind=ui.table)
         await browser.should_not_see("Nothing listed")
         assert _table(browser).rows == [{"id": 1}]
+
+
+@pytest.mark.asyncio
+async def test_the_search_box_shows_only_while_there_are_rows_to_search() -> None:
+    rows: list[dict[str, Any]] = []
+    built: list[PagedTable] = []
+    async with user_simulation(root=_list_table(rows, built)) as browser:
+        await browser.open("/")
+        await browser.should_see("Nothing listed", retries=50)
+        await browser.should_not_see(kind=ui.input)
+
+        rows.append({"id": 1})
+        await built[0].reload()
+        await browser.should_see(kind=ui.input)
+
+        rows.clear()
+        await built[0].reload()
+        await browser.should_not_see(kind=ui.input)
+
+
+@pytest.mark.asyncio
+async def test_rows_going_away_during_a_search_hide_the_box_and_say_the_list_is_empty() -> None:
+    rows: list[dict[str, Any]] = [{"id": 1}]
+    built: list[PagedTable] = []
+    async with user_simulation(root=_list_table(rows, built)) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        await built[0].search("9")
+        await browser.should_see(NO_MATCH_MESSAGE)
+
+        rows.clear()
+        await built[0].reload()
+
+        await browser.should_see("Nothing listed")
+        await browser.should_not_see(NO_MATCH_MESSAGE)
+        await browser.should_not_see(kind=ui.input)
 
 
 @pytest.mark.asyncio

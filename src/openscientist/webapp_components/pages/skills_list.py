@@ -217,6 +217,9 @@ async def skills_page() -> None:
         """Load skills from database with active filters."""
         try:
             rows = await _load_skills(state["search"], state["category"])
+            has_skills = bool(rows)
+            if not has_skills and (state["search"] or state["category"]):
+                has_skills = bool(await _load_skills("", None))
         except Exception as exc:
             logger.error("Failed to load skills: %s", exc, exc_info=True)
             load_error.set_text("Couldn't load the skills. Try again in a moment.")
@@ -225,11 +228,12 @@ async def skills_page() -> None:
             empty_container.set_visibility(False)
             return
         load_error.set_visibility(False)
+        search_input.set_visibility(has_skills)
         _apply_table_visibility(
             skills_table=skills_table,
             empty_container=empty_container,
             rows=rows,
-            has_search=bool(state["search"]),
+            has_search=bool(state["search"]) and has_skills,
             clear_search=clear_search,
         )
 
