@@ -90,7 +90,7 @@ class TestGetProvider:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "cborg",
+            "OPENSCIENTIST_PROVIDER": "cborg",
             "ANTHROPIC_AUTH_TOKEN": "tok",
             "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
         },
@@ -105,7 +105,7 @@ class TestGetProvider:
         with patch.dict(
             os.environ,
             {
-                "CLAUDE_PROVIDER": "vertex",
+                "OPENSCIENTIST_PROVIDER": "vertex",
                 "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
                 "GOOGLE_APPLICATION_CREDENTIALS": str(creds_file),
                 "GCP_BILLING_ACCOUNT_ID": "012345-ABCDEF",
@@ -118,7 +118,7 @@ class TestGetProvider:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "bedrock",
+            "OPENSCIENTIST_PROVIDER": "bedrock",
             "AWS_REGION": "us-east-1",
             "AWS_ACCESS_KEY_ID": "test-key",
             "AWS_SECRET_ACCESS_KEY": "test-secret",
@@ -129,19 +129,13 @@ class TestGetProvider:
         provider = get_provider()
         assert "bedrock" in provider.name.lower()
 
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "codex"})
-    def test_codex_provider_raises_not_implemented(self):
-        """Codex is a stub — validation always fails."""
-        with pytest.raises(ValueError, match="not yet implemented"):
-            get_provider()
-
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "unknown_provider"})
+    @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "unknown_provider"})
     def test_unknown_provider_raises(self):
         with pytest.raises(ValueError, match="Unknown provider"):
             get_provider()
 
     def test_defaults_to_anthropic(self, monkeypatch, tmp_path):
-        """Without CLAUDE_PROVIDER, defaults to anthropic (which may fail validation)."""
+        """Without OPENSCIENTIST_PROVIDER, defaults to anthropic (which may fail validation)."""
         # Change to temp dir to avoid .env file
         monkeypatch.chdir(tmp_path)
 
@@ -308,7 +302,7 @@ class TestCheckProviderConfig:
         assert len(errors) == 2
         assert any("ANTHROPIC_API_KEY" in e for e in errors)
 
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "totally_bogus"})
+    @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "totally_bogus"})
     def test_unknown_provider(self):
         from openscientist.providers import check_provider_config
 
@@ -320,7 +314,7 @@ class TestCheckProviderConfig:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "anthropic",
+            "OPENSCIENTIST_PROVIDER": "anthropic",
             "ANTHROPIC_API_KEY": "sk-test-valid",
         },
     )
@@ -335,7 +329,7 @@ class TestCheckProviderConfig:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "cborg",
+            "OPENSCIENTIST_PROVIDER": "cborg",
             "ANTHROPIC_AUTH_TOKEN": "tok",
             "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
         },
@@ -360,7 +354,7 @@ class TestGetProviderAllNames:
 
     @patch.dict(
         os.environ,
-        {"CLAUDE_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-test"},
+        {"OPENSCIENTIST_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-test"},
     )
     def test_anthropic(self):
         provider = get_provider()
@@ -369,7 +363,7 @@ class TestGetProviderAllNames:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "cborg",
+            "OPENSCIENTIST_PROVIDER": "cborg",
             "ANTHROPIC_AUTH_TOKEN": "tok",
             "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
         },
@@ -381,7 +375,7 @@ class TestGetProviderAllNames:
     @patch.dict(
         os.environ,
         {
-            "CLAUDE_PROVIDER": "bedrock",
+            "OPENSCIENTIST_PROVIDER": "bedrock",
             "AWS_REGION": "us-east-1",
             "AWS_ACCESS_KEY_ID": "test",
             "AWS_SECRET_ACCESS_KEY": "secret",
@@ -397,7 +391,7 @@ class TestGetProviderAllNames:
         with patch.dict(
             os.environ,
             {
-                "CLAUDE_PROVIDER": "vertex",
+                "OPENSCIENTIST_PROVIDER": "vertex",
                 "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
                 "GOOGLE_APPLICATION_CREDENTIALS": str(creds),
                 "GCP_BILLING_ACCOUNT_ID": "012345-ABCDEF",
@@ -407,7 +401,7 @@ class TestGetProviderAllNames:
             provider = get_provider()
             assert provider.name == "Vertex AI"
 
-    @patch.dict(os.environ, {"CLAUDE_PROVIDER": "unknown_xyz"})
+    @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "unknown_xyz"})
     def test_unknown_raises_with_valid_options(self):
         with pytest.raises(ValueError, match="Valid options"):
             get_provider()
@@ -432,7 +426,7 @@ class TestProviderEnvironmentSwitching:
         settings = MagicMock()
         settings.provider.anthropic_api_key = "sk-ant-test-key"
         settings.provider.claude_code_oauth_token = None
-        settings.provider.anthropic_model = "claude-sonnet-4-6"
+        settings.provider.model = "claude-sonnet-4-6"
         return settings
 
     @staticmethod
@@ -440,7 +434,7 @@ class TestProviderEnvironmentSwitching:
         settings = MagicMock()
         settings.provider.anthropic_auth_token = "cborg-token"
         settings.provider.anthropic_base_url = "https://api.cborg.lbl.gov"
-        settings.provider.anthropic_model = "claude-sonnet-4-6"
+        settings.provider.model = "claude-sonnet-4-6"
         return settings
 
     @staticmethod
@@ -450,7 +444,7 @@ class TestProviderEnvironmentSwitching:
         settings.provider.google_application_credentials = "/tmp/vertex-creds.json"
         settings.provider.gcp_billing_account_id = "012345-ABCDEF"
         settings.provider.cloud_ml_region = "us-east5"
-        settings.provider.anthropic_model = "claude-sonnet-4-5@20250929"
+        settings.provider.model = "claude-sonnet-4-5@20250929"
         settings.provider.vertex_region_claude_4_5_sonnet = None
         settings.provider.vertex_region_claude_4_5_haiku = None
         return settings
@@ -463,7 +457,7 @@ class TestProviderEnvironmentSwitching:
         settings.provider.aws_secret_access_key = "secret"
         settings.provider.aws_profile = None
         settings.provider.aws_bearer_token_bedrock = None
-        settings.provider.anthropic_model = "claude-sonnet-4-5"
+        settings.provider.model = "claude-sonnet-4-5"
         settings.provider.anthropic_small_fast_model = "claude-haiku-4-5"
         return settings
 

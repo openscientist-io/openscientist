@@ -2,7 +2,7 @@
 Job chat service for interactive Q&A about OpenScientist jobs.
 
 Allows users to ask questions about their job results, findings, and
-analysis process. Uses SDKAgentExecutor for responses, giving the agent
+analysis process. Uses ClaudeCodeAgent for responses, giving the agent
 access to tools (execute_code, search_pubmed, etc.) for follow-up analysis.
 """
 
@@ -24,7 +24,9 @@ logger = logging.getLogger(__name__)
 async def _load_research_question_from_db(job_id: str) -> str | None:
     try:
         async with AsyncSessionLocal(thread_safe=True) as session:
-            result = await session.execute(select(Job.title).where(Job.id == UUID(job_id)))
+            result = await session.execute(
+                select(Job.research_question).where(Job.id == UUID(job_id))
+            )
             value = result.scalar_one_or_none()
         if isinstance(value, str) and value.strip():
             return value
@@ -197,7 +199,7 @@ async def send_chat_message(
     job_dir: Path,
 ) -> str:
     """
-    Send a chat message and get LLM response via SDKAgentExecutor.
+    Send a chat message and get LLM response via ClaudeCodeAgent.
 
     Args:
         session: Database session
@@ -241,14 +243,16 @@ async def _send_message_via_executor(
     job_dir: Path,
 ) -> str:
     """
-    Send message using SDKAgentExecutor.
+    Send message using ClaudeCodeAgent.
 
     Creates a short-lived executor with the chat system prompt and full
     tool access, allowing the agent to re-analyze data or search literature
     when answering follow-up questions.
     """
-    from openscientist.agent.sdk_executor import SDKAgentExecutor
+    from openscientist.agent.base import AgentConfig
+    from openscientist.agent.claude_code_agent import ClaudeCodeAgent
     from openscientist.providers import get_provider
+    from openscientist.providers.base_v2 import ClaudeCompatible
 
     # Get chat history for continuity
     history = await get_chat_history(session, job_id, limit=10)
@@ -306,11 +310,22 @@ Be concise, accurate, and cite specific papers or findings when relevant. Focus 
     claude_dir.mkdir(parents=True, exist_ok=True)
     _write_chat_claude_md(claude_dir)
 
-    executor = SDKAgentExecutor(
-        job_dir=job_dir,
-        data_file=None,
-        system_prompt=system_prompt,
-    )
+    # Allow operators to route chat to a different model than discovery via the
+    # ANTHROPIC_CHAT_MODEL env var. This is the escape hatch when the discovery
+    # model rejects chat-style prompts under Usage Policy enforcement (e.g.
+    # Claude Opus 4.6 on Foundry refuses every chat call). When unset, chat uses
+    # the same model as discovery — the "same model for everything" default.
+    from openscientist.settings import get_settings
+
+    provider_settings = get_settings().provider
+    chat_model = provider_settings.anthropic_chat_model or provider_settings.model
+
+    if not isinstance(provider, ClaudeCompatible):
+        raise RuntimeError(
+            f"In-page chat requires a Claude-compatible provider, got {type(provider).__name__}"
+        )
+    config = AgentConfig(job_dir=job_dir, system_prompt=system_prompt)
+    executor = ClaudeCodeAgent(config, provider, model_override=chat_model)
 
     try:
         result = await executor.run_iteration(prompt, reset_session=True)
