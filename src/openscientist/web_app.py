@@ -5,38 +5,68 @@ Provides web UI for job submission, monitoring, and results viewing.
 """
 
 import argparse
+import asyncio
 import importlib
 import logging
+import mimetypes
 import os
+import secrets
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
-from typing import Any
+from urllib.parse import urlsplit
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
-from fastapi.responses import HTMLResponse, JSONResponse
-from nicegui import app, ui
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from nicegui import app, core, ui
+from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
+from openscientist.container_manager import get_container_manager
+from openscientist.database.login_guard import (
+    DATABASE_SECRETS,
+    database_login_problem,
+    leaked_database_secrets,
+)
+from openscientist.database.models import Job
+from openscientist.database.rls import APP_ROLE, tables_without_enforced_rls
+from openscientist.exceptions import MissingImageError
 from openscientist.job_manager import JobManager
-from openscientist.security import register_scanner_block_middleware
+from openscientist.listener import ListenerBindError
+from openscientist.security import (
+    register_scanner_block_middleware,
+    register_security_headers_middleware,
+)
+from openscientist.settings import Settings, dev_mode_problems, get_settings
+from openscientist.upload_limits import UploadLimitsMiddleware
 from openscientist.version import get_version_string
+from openscientist.webapp_components.components.badges import register_badge_head_html
+from openscientist.webapp_components.components.common import (
+    _inject_density_styles,
+    _inject_thinking_status_styles,
+)
 
 # Path to assets directory (favicon, icons, etc.)
 ASSETS_DIR = Path(__file__).parent / "assets"
+# Pinned Swagger UI and ReDoc bundles, served same-origin by the docs pages.
+DOCS_ASSETS_DIR = Path(__file__).parent / "docs_assets"
+# Pinned Font Awesome Free 7.3.1 solid stylesheets and webfonts, served
+# same-origin for the admin settings field icons.
+FA_ASSETS_DIR = Path(__file__).parent / "fa_assets"
+# Path to built-in skills directory at project root
+BUILTIN_SKILLS_DIR = Path(__file__).parent.parent.parent / "skills"
 JOBS_DIR_ENV = "OPENSCIENTIST_JOBS_DIR"
 
 
-# ── NiceGUI patch: silence "parent slot deleted" timer errors ──────────────
-# When a container (e.g. feedback_container) is .clear()-ed, child timers
-# lose their parent slot but keep firing until on_disconnect cleanup runs.
-# The base timer's inner try/except only covers the *callback*, not the
-# `with self._get_context():` call at line 90 of timer.py, so the error
-# propagates to the background task handler and fills the log.
-# Patch: return nullcontext() and deactivate the timer instead of raising.
 def _patch_nicegui_timer() -> None:
+    """Tolerate a deleted parent slot when a timer's loop reads its context."""
+    # The base timer guards only the callback, not `with self._get_context():` in timer.py.
     from contextlib import nullcontext
 
     from nicegui.elements.timer import Timer as _NiceGUITimer
@@ -54,31 +84,108 @@ def _patch_nicegui_timer() -> None:
 
 
 _patch_nicegui_timer()
-# ─────────────────────────────────────────────────────────────────────────────
 
-# Load environment variables from .env file
-# Try Docker path first, fall back to local path
-# Use override=False so Docker/system env vars take precedence over .env
-if not load_dotenv("/app/.env", override=False):
-    load_dotenv(".env", override=False)
+
+def _replace_nicegui_500() -> None:
+    """The internal app's 500 page without the exception text, the traceback going to the log."""
+    from nicegui.client import Client
+    from nicegui.error import error_content
+    from nicegui.page import page
+
+    async def _page_500(request: Request, exception: Exception) -> Response:
+        logger.error("Unhandled page exception", exc_info=exception)
+        if not request.scope.get("nicegui_page_path"):
+            raise exception
+        with Client(page(""), request=request) as client:
+            error_content(500)
+        return client.build_response(request, 500)
+
+    # Captured into the middleware stack at build time, so this must run before the first request.
+    app.add_exception_handler(Exception, _page_500)
+
+
+_replace_nicegui_500()
 
 logger = logging.getLogger(__name__)
 
-# Validate settings at import time (but don't fail yet - defer to main())
-_settings_error: str | None = None
-try:
-    from openscientist.settings import get_settings
 
-    _loaded_settings = get_settings()
-    STORAGE_SECRET = _loaded_settings.auth.storage_secret
-except Exception as e:
-    _settings_error = str(e)
-    # Fallback for import-time usage — app will show config error page
-    STORAGE_SECRET = "unconfigured-fallback"
+def _validate_settings() -> str | None:
+    """The configuration error that keeps the web app from starting, if any.
+
+    The admin URL is checked here and not in the settings model, because agent
+    containers load the same settings without it.
+    """
+    try:
+        from openscientist.settings import get_settings
+
+        get_settings().database.required_admin_database_url()
+    except Exception as e:
+        return str(e)
+    return None
+
+
+# Validate settings at import time (but don't fail yet - defer to main())
+_settings_error = _validate_settings()
+if _settings_error is None:
+    STORAGE_SECRET = get_settings().auth.storage_secret
+else:
+    # The error mode has no settings to derive a secret from, so it signs storage per process.
+    STORAGE_SECRET = secrets.token_hex(32)
+
+
+def _require_valid_secret_key() -> None:
+    """Exit when the master secret is missing, the published placeholder, or too short."""
+    try:
+        get_settings()
+    except ValidationError as error:
+        logger.error("Refusing to start: %s", error)
+        raise SystemExit(1) from error
+
+
+def _restrict_socket_io_origins() -> None:
+    """Socket.io handshakes come only from the app's own origin."""
+    parts = urlsplit(get_settings().base_url)
+    allowed = f"{parts.scheme}://{parts.netloc}"
+    core.sio.eio.cors_allowed_origins = lambda requested, _environ: requested == allowed
+
+
+def _render_config_error_page() -> None:
+    """The generic configuration-error page, answered with status 500.
+
+    Only a generic error is shown, and the details go to the server log."""
+    ui.context.client.status_code = 500
+
+    with ui.column().classes("absolute-center items-center gap-6 max-w-lg p-8"):
+        # Error icon
+        ui.icon("error", size="80px", color="red")
+
+        # Title
+        ui.markdown("# Server Error").classes("text-red-600")
+
+        # Generic message - no internal details exposed
+        ui.markdown(
+            "_The server encountered a configuration error and cannot process requests._"
+        ).classes("text-gray-600 text-center")
+
+        ui.separator().classes("w-full")
+
+        # Instructions card
+        with ui.card().classes("w-full bg-blue-50 border-l-4 border-blue-500"):
+            ui.label("What to do").classes("font-bold text-blue-800 mb-2")
+            ui.markdown(
+                """
+Please contact your **system administrator** to resolve this issue.
+
+Administrators can find detailed error information in the server logs.
+                """
+            ).classes("text-blue-700")
+
+        # HTTP 500 indicator
+        ui.label("HTTP 500 - Internal Server Error").classes("text-gray-400 text-sm mt-4")
 
 
 def _create_config_error_page(error_message: str) -> None:
-    """Create an error page for configuration errors.
+    """Serve the configuration-error page on every route.
 
     This page is shown when required configuration keys are missing.
     For security, only a generic error is shown to users - full details
@@ -87,41 +194,7 @@ def _create_config_error_page(error_message: str) -> None:
     # Log full error details server-side for administrators
     logger.error("Server configuration error (details hidden from UI): %s", error_message)
 
-    @ui.page("/")
-    @ui.page("/{path:path}")
-    def config_error_page(_path: str = "") -> None:
-        """Display generic server error with 500 status."""
-        app.storage.user["_error_shown"] = True
-
-        with ui.column().classes("absolute-center items-center gap-6 max-w-lg p-8"):
-            # Error icon
-            ui.icon("error", size="80px", color="red")
-
-            # Title
-            ui.markdown("# Server Error").classes("text-red-600")
-
-            # Generic message - no internal details exposed
-            ui.markdown(
-                "_The server encountered a configuration error and cannot process requests._"
-            ).classes("text-gray-600 text-center")
-
-            ui.separator().classes("w-full")
-
-            # Instructions card
-            with ui.card().classes("w-full bg-blue-50 border-l-4 border-blue-500"):
-                ui.label("What to do").classes("font-bold text-blue-800 mb-2")
-                ui.markdown(
-                    """
-Please contact your **system administrator** to resolve this issue.
-
-Administrators can find detailed error information in the server logs.
-                    """
-                ).classes("text-blue-700")
-
-            # HTTP 500 indicator
-            ui.label("HTTP 500 - Internal Server Error").classes("text-gray-400 text-sm mt-4")
-
-    # Also add a health check endpoint that returns 500
+    # Registered before the catch-all page, which would otherwise answer /health.
     @app.get("/health")
     def health_check() -> Response:
         return Response(
@@ -129,6 +202,12 @@ Administrators can find detailed error information in the server logs.
             status_code=500,
             media_type="application/json",
         )
+
+    @ui.page("/")
+    @ui.page("/{path:path}")
+    def config_error_page(_path: str = "") -> None:
+        """Display generic server error with 500 status."""
+        _render_config_error_page()
 
 
 class _AppState:
@@ -159,8 +238,10 @@ def _register_api_routes(host_app: FastAPI) -> None:
     """Register REST API routes with the host FastAPI app."""
     try:
         from openscientist.api import api_router
+        from openscientist.api.errors import register_database_error_handlers
 
         host_app.include_router(api_router)
+        register_database_error_handlers(host_app)
         logger.info("REST API routes registered at /api/v1")
     except Exception as e:
         logger.warning("Failed to register API routes: %s", e)
@@ -177,33 +258,98 @@ def _register_share_routes() -> None:
         logger.warning("Failed to register share routes: %s", e)
 
 
+def _register_download_routes() -> None:
+    """Register the session-authenticated artifact download route."""
+    try:
+        from openscientist.webapp_components.artifact_routes import router as download_router
+
+        app.include_router(download_router)
+        logger.info("Artifact download route registered at /web/jobs")
+    except Exception as e:
+        logger.warning("Failed to register artifact download routes: %s", e)
+
+
+def _register_review_routes() -> None:
+    """Register review token routes on the NiceGUI app."""
+    try:
+        from openscientist.auth.fastapi_routes import (
+            redeem_review_token,
+            review_confirmation_page,
+        )
+
+        app.add_api_route(
+            "/review/{token}",
+            review_confirmation_page,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        app.add_api_route(
+            "/review/{token}",
+            redeem_review_token,
+            methods=["POST"],
+            include_in_schema=False,
+        )
+        logger.info("Review token route registered at /review/{token}")
+    except Exception as e:
+        logger.warning("Failed to register review routes: %s", e)
+
+
 # Configure OpenAPI metadata
 _APP_TITLE = "OpenScientist API"
 _APP_VERSION = "1.0.0"
 _APP_DESCRIPTION = "REST API for Scientific Hypothesis Agent for Novel Discovery"
 
 
+# The docs pages render the vendored bundles and, for ReDoc, spawn a Web
+# Worker from a blob: URL, so they carry their own CSP that adds worker-src
+# blob: to the app's self-only policy. The security-headers middleware
+# leaves responses that already set a CSP untouched.
+_DOCS_CSP = (
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'"
+)
+
+
 def _register_openapi_docs(host_app: FastAPI) -> None:
     """Register OpenAPI documentation routes (Swagger UI and ReDoc).
 
-    NiceGUI disables FastAPI's built-in docs, so we add them manually.
+    NiceGUI disables FastAPI's built-in docs, so we add them manually. The
+    Swagger/ReDoc bundles are served same-origin (no CDN) so the pages load
+    under the app's self-only CSP and work air-gapped.
     """
+    host_app.mount("/docs-assets", StaticFiles(directory=str(DOCS_ASSETS_DIR)))
 
     @host_app.get("/api-docs", include_in_schema=False)
     async def swagger_ui_html() -> HTMLResponse:
         """Swagger UI documentation."""
-        return get_swagger_ui_html(
+        response = get_swagger_ui_html(
             openapi_url="/openapi.json",
             title=f"{host_app.title} - Swagger UI",
+            swagger_js_url="/docs-assets/swagger-ui-bundle.js",
+            swagger_css_url="/docs-assets/swagger-ui.css",
+            swagger_favicon_url="/assets/favicon-32.png",
         )
+        response.headers["content-security-policy"] = _DOCS_CSP
+        return response
 
     @host_app.get("/api-redoc", include_in_schema=False)
     async def redoc_html() -> HTMLResponse:
         """ReDoc documentation."""
-        return get_redoc_html(
+        response = get_redoc_html(
             openapi_url="/openapi.json",
             title=f"{host_app.title} - ReDoc",
+            redoc_js_url="/docs-assets/redoc.standalone.js",
+            redoc_favicon_url="/assets/favicon-32.png",
+            with_google_fonts=False,
         )
+        response.headers["content-security-policy"] = _DOCS_CSP
+        return response
 
     @host_app.get("/openapi.json", include_in_schema=False)
     async def openapi_json() -> JSONResponse:
@@ -228,6 +374,30 @@ def _register_health_endpoint(host_app: FastAPI) -> None:
         return JSONResponse({"status": "ok"})
 
 
+def _register_robots_txt(host_app: FastAPI) -> None:
+    """Serve robots.txt that disallows all crawlers."""
+
+    @host_app.get("/robots.txt", include_in_schema=False)
+    def robots_txt() -> Response:
+        return Response(
+            content="User-agent: *\nDisallow: /\n",
+            media_type="text/plain",
+        )
+
+
+def _register_apple_touch_icon_redirect(host_app: FastAPI) -> None:
+    """Redirect root-level apple-touch-icon requests to /assets/."""
+
+    @host_app.get("/apple-touch-icon.png", include_in_schema=False)
+    @host_app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+    def apple_touch_icon() -> RedirectResponse:
+        return RedirectResponse("/assets/apple-touch-icon.png", status_code=301)
+
+
+def _new_job_manager(jobs_dir: Path) -> JobManager:
+    return JobManager(jobs_dir=jobs_dir)
+
+
 def get_job_manager() -> JobManager:
     """
     Get the global job manager instance, initializing if needed.
@@ -240,69 +410,76 @@ def get_job_manager() -> JobManager:
     """
     if _state.job_manager is None:
         logger.warning("Job manager was None, initializing now (likely due to module reload)")
-        _state.job_manager = JobManager(
-            jobs_dir=_state.jobs_dir,
-            max_concurrent=get_settings().max_concurrent_jobs,
-        )
+        _state.job_manager = _new_job_manager(_state.jobs_dir)
     return _state.job_manager
 
 
-async def _verify_db_connection_and_rls(engine: Any) -> None:
-    """Verify database connection, tables, and RLS configuration."""
+#: Mapped tables that hold no per-user rows, so no RLS policy guards them.
+# The admin settings hold deployment-wide policy, not per-user rows.
+_TABLES_WITHOUT_RLS = frozenset(
+    {"pubmed_articles", "pubmed_corpus_meta", "admin_settings", "admin_setting_changes"}
+)
+
+
+class RlsNotEnforcedError(RuntimeError):
+    """A table that holds per-user rows is missing, or its RLS is not both
+    enabled and forced, so the web would serve rows past their policies."""
+
+
+async def _verify_db_connection_and_rls(engine: AsyncEngine) -> None:
+    """Verify the database connection and the RLS configuration.
+
+    A database that cannot be reached only logs, so the web still starts and
+    shows its outage page. A reachable database whose RLS is not enforced, on a
+    table that holds per-user rows or through an app role that bypasses it,
+    raises ``RlsNotEnforcedError``, which stops the web from starting.
+
+    Raises:
+        RlsNotEnforcedError: RLS is not enforced on a table or by the app role.
+    """
     from sqlalchemy import text
 
+    protected = frozenset(Job.metadata.tables) - _TABLES_WITHOUT_RLS
     try:
         async with engine.begin() as conn:
-            # Simple query to verify connection
             await conn.execute(text("SELECT 1"))
             logger.info("Database connection verified")
-
-            # Verify RLS is properly configured
-            rls_result = await conn.execute(
-                text(
-                    "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'jobs'"
+            unprotected = await tables_without_enforced_rls(conn, protected)
+            role = (
+                await conn.execute(
+                    text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = :role"),
+                    {"role": APP_ROLE},
                 )
-            )
-            rls_row = rls_result.first()
-            if rls_row is None:
-                logger.warning("RLS CHECK: 'jobs' table not found — migrations may not have run")
-            elif not rls_row[0] or not rls_row[1]:
-                logger.error(
-                    "RLS CHECK FAILED: jobs table has rowsecurity=%s, forcerowsecurity=%s — "
-                    "run 'alembic upgrade head' to fix",
-                    rls_row[0],
-                    rls_row[1],
-                )
-            else:
-                logger.info("RLS CHECK: jobs table has RLS enabled and forced")
-
-            # Verify openscientist_app role exists and is not superuser
-            role_result = await conn.execute(
-                text(
-                    "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'openscientist_app'"
-                )
-            )
-            role_row = role_result.first()
-            if role_row is None:
-                logger.error(
-                    "RLS CHECK FAILED: 'openscientist_app' role does not exist — "
-                    "run 'alembic upgrade head' to create it"
-                )
-            elif role_row[0]:
-                logger.error(
-                    "RLS CHECK FAILED: 'openscientist_app' role is a SUPERUSER — "
-                    "this bypasses all RLS policies"
-                )
-            elif role_row[1]:
-                logger.error(
-                    "RLS CHECK FAILED: 'openscientist_app' role has BYPASSRLS — "
-                    "this bypasses all RLS policies"
-                )
-            else:
-                logger.info("RLS CHECK: openscientist_app role is correctly configured")
+            ).first()
     except Exception as e:
         logger.error("Database connection failed: %s", e)
         logger.warning("Application will continue but database features may not work")
+        return
+
+    problems = []
+    if unprotected:
+        problems.append(f"RLS is not enabled and forced on {', '.join(unprotected)}")
+    if role is None:
+        problems.append(f"the '{APP_ROLE}' role does not exist")
+    elif role.rolsuper:
+        problems.append(f"the '{APP_ROLE}' role is a SUPERUSER, which bypasses every policy")
+    elif role.rolbypassrls:
+        problems.append(f"the '{APP_ROLE}' role has BYPASSRLS, which bypasses every policy")
+    if problems:
+        raise RlsNotEnforcedError(
+            f"{'; '.join(problems)}. Run 'alembic upgrade head' as the owner, or restore "
+            "the RLS configuration, before starting the web."
+        )
+    logger.info(
+        "RLS CHECK: all %d tables with per-user rows have RLS enabled and forced, and "
+        "the %s role enforces it",
+        len(protected),
+        APP_ROLE,
+    )
+
+
+# The default K-Dense source's repository name before its upstream rename.
+_RENAMED_SKILLS_URL = "https://github.com/K-Dense-AI/claude-scientific-skills"
 
 
 async def _ensure_default_skill_sources() -> None:
@@ -316,15 +493,15 @@ async def _ensure_default_skill_sources() -> None:
         {
             "source_type": "github",
             "name": "Claude Scientific Skills",
-            "url": "https://github.com/K-Dense-AI/claude-scientific-skills",
+            "url": "https://github.com/K-Dense-AI/scientific-agent-skills",
             "branch": "main",
-            "skills_path": "scientific-skills",
+            "skills_path": "skills",
             "is_enabled": True,
         },
         {
             "source_type": "local",
             "name": "OpenScientist Built-in Skills",
-            "path": "skills",
+            "path": str(BUILTIN_SKILLS_DIR),
             "is_enabled": True,
         },
     ]
@@ -332,11 +509,7 @@ async def _ensure_default_skill_sources() -> None:
     try:
         async with get_admin_session() as session:
             for source_data in default_sources:
-                # Check if source already exists by URL or path
-                if source_data.get("url"):
-                    stmt = select(SkillSource).where(SkillSource.url == source_data["url"])
-                else:
-                    stmt = select(SkillSource).where(SkillSource.path == source_data.get("path"))
+                stmt = select(SkillSource).where(SkillSource.name == source_data["name"])
                 result = await session.execute(stmt)
                 existing = result.scalar_one_or_none()
 
@@ -344,16 +517,66 @@ async def _ensure_default_skill_sources() -> None:
                     source = SkillSource(**source_data)
                     session.add(source)
                     logger.info("Added default skill source: %s", source_data["name"])
+                else:
+                    new_path = source_data.get("path")
+                    if isinstance(new_path, str) and existing.path != new_path:
+                        existing.path = new_path
+                    if (
+                        existing.source_type == "github"
+                        and existing.url in (source_data.get("url"), _RENAMED_SKILLS_URL)
+                        and existing.branch == source_data.get("branch")
+                        and existing.skills_path == "scientific-skills"
+                    ):
+                        existing.url = str(source_data["url"])
+                        existing.skills_path = str(source_data["skills_path"])
+                        existing.last_commit_sha = None
 
             await session.commit()
     except Exception as e:
         logger.warning("Failed to seed default skill sources: %s", e)
 
 
-async def _start_background_tasks(engine: Any) -> None:
+def _missing_container_images() -> list[str] | None:
+    """The agent and executor images the launcher lacks, or None when the
+    launcher cannot be asked."""
+    manager = get_container_manager()
+    if not manager.is_available():
+        return None
+    container = get_settings().container
+    return [
+        image
+        for image in (container.agent_image, container.executor_image)
+        if not manager.check_image_available(image)
+    ]
+
+
+async def _check_container_images() -> None:
+    """Name at startup each image a job would need and the launcher lacks. The
+    launcher's socket blocks, so the check runs off the event loop."""
+    try:
+        missing = await asyncio.to_thread(_missing_container_images)
+    except Exception as e:
+        logger.warning("Could not check the container images: %s", e)
+        return
+    if missing is None:
+        logger.warning("The launcher is not reachable, so the container images were not checked")
+    elif missing:
+        logger.error(
+            "%s Jobs and chat turns fail until the images are built.",
+            " ".join(str(MissingImageError(image)) for image in missing),
+        )
+    else:
+        logger.info("Container images present")
+
+
+async def _start_background_tasks(engine: AsyncEngine) -> None:
     """Start background tasks after database verification."""
     await _verify_db_connection_and_rls(engine)
+    from openscientist.admin_settings import seed_admin_settings
+
+    await seed_admin_settings()
     await _ensure_default_skill_sources()
+    await _check_container_images()
 
     # Start skill sync scheduler
     try:
@@ -364,27 +587,66 @@ async def _start_background_tasks(engine: Any) -> None:
     except Exception as e:
         logger.warning("Failed to start skill sync scheduler: %s", e)
 
+    # Start the LLM key-replacement proxy. Agent jobs need it and the execution
+    # broker, so a port that cannot be bound stops the web from starting.
+    try:
+        from openscientist.llm_proxy import start_llm_proxy
+
+        await start_llm_proxy()
+    except ListenerBindError:
+        raise
+    except Exception as e:
+        logger.warning("Failed to start LLM proxy: %s", e)
+
+    # Start the execution broker
+    try:
+        from openscientist.exec_broker import start_exec_broker
+
+        await start_exec_broker()
+        logger.info("Execution broker started")
+    except ListenerBindError:
+        raise
+    except Exception as e:
+        logger.warning("Failed to start execution broker: %s", e)
+
+    # Drop database logins and run homes that agent containers left behind, and
+    # harness homes past runs left in job directories. The first run follows
+    # JobManager's startup cleanup of stale containers.
+    from openscientist.async_tasks import create_background_task
+    from openscientist.job_container.db_login import run_agent_login_reaper
+    from openscientist.job_manager import run_budget_queue_recheck
+
+    create_background_task(
+        run_agent_login_reaper(_state.jobs_dir), name="agent-login-reaper", logger=logger
+    )
+
+    # The queue is picked on a slot freeing alone, so a project limit holding a
+    # job back would otherwise wait for a slot free that may never come.
+    create_background_task(
+        run_budget_queue_recheck(get_job_manager()),
+        name="budget-queue-recheck",
+        logger=logger,
+    )
+
 
 def _initialize_job_manager_runtime(jobs_dir: Path) -> None:
     if _state.job_manager is not None:
         return
-    _state.job_manager = JobManager(
-        jobs_dir=jobs_dir,
-        max_concurrent=get_settings().max_concurrent_jobs,
-    )
+    _state.job_manager = _new_job_manager(jobs_dir)
+    # Recovery waits out a database that is still down, so startup does not.
+    threading.Thread(
+        target=_state.job_manager.recover_after_restart, name="job-recovery", daemon=True
+    ).start()
 
 
-def _register_nicegui_static_files(jobs_dir: Path) -> None:
-    """Register static files on the mounted NiceGUI app.
-
-    This preserves existing routing behavior where the `/jobs` UI page
-    wins for the exact path, while `/jobs/*` serves generated artifacts.
-    """
-    for mount, directory in (("/jobs", jobs_dir), ("/assets", ASSETS_DIR)):
-        try:
-            app.add_static_files(mount, str(directory))
-        except (RuntimeError, ValueError) as e:
-            logger.debug("Static files already registered for %s: %s", mount, e)
+def _register_nicegui_static_files() -> None:
+    """Register the static assets on the mounted NiceGUI app. Job files are
+    not static, since only users who may see the job get them, through
+    ``artifact_routes``."""
+    try:
+        app.add_static_files("/assets", str(ASSETS_DIR))
+    except (RuntimeError, ValueError) as e:
+        logger.debug("Static files already registered for /assets: %s", e)
 
 
 def _jobs_dir_from_env(default: Path = Path("jobs")) -> Path:
@@ -399,6 +661,8 @@ def _create_lifespan() -> Callable[[FastAPI], AbstractAsyncContextManager[None]]
 
             engine = get_engine()
             await _start_background_tasks(engine)
+        except (ListenerBindError, RlsNotEnforcedError):
+            raise
         except Exception as e:
             logger.error("Failed to initialize database: %s", e)
             logger.warning("Application will continue but database features may not work")
@@ -407,31 +671,79 @@ def _create_lifespan() -> Callable[[FastAPI], AbstractAsyncContextManager[None]]
     return lifespan
 
 
+def _register_pwa_metadata() -> None:
+    """Register Progressive Web App metadata globally for all pages.
+
+    Adds Apple iOS web-app tags, theme color, icon links, and manifest link
+    so that every page (including the login page) gets proper PWA support.
+    """
+    ui.add_head_html(
+        "<!-- PWA & iOS Web App -->\n"
+        '<meta name="apple-mobile-web-app-capable" content="yes">\n'
+        '<meta name="apple-mobile-web-app-status-bar-style" content="default">\n'
+        '<meta name="apple-mobile-web-app-title" content="OpenScientist">\n'
+        '<meta name="mobile-web-app-capable" content="yes">\n'
+        '<meta name="theme-color" content="#0891b2">\n'
+        '<meta name="theme-color" content="#0c4a6e" media="(prefers-color-scheme: dark)">\n'
+        '<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">\n'
+        '<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">\n'
+        '<link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png">\n'
+        '<link rel="manifest" href="/assets/manifest.json">',
+        shared=True,
+    )
+
+
 def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
     """Configure middleware, routes, and mounted NiceGUI app before startup."""
     if _state.app_configured:
         return
 
-    # Middleware and routes must be registered before startup.
+    # Middleware and routes must be registered before startup. The scanner
+    # middleware stays outermost so probe 404s carry no app headers.
+    host_app.add_middleware(UploadLimitsMiddleware)
+    register_security_headers_middleware(host_app)
     register_scanner_block_middleware(host_app)
     _register_openapi_docs(host_app)
+    # The admin settings icons load the vendored Font Awesome stylesheets and
+    # webfonts same-origin, the way the docs pages load their bundles.
+    # The web image has no /etc/mime.types, and Python's built-in map lacks these.
+    mimetypes.add_type("font/woff2", ".woff2")
+    mimetypes.add_type("font/woff", ".woff")
+    host_app.mount("/fa", StaticFiles(directory=str(FA_ASSETS_DIR)))
     _register_health_endpoint(host_app)
+    _register_robots_txt(host_app)
+    _register_apple_touch_icon_redirect(host_app)
     _register_api_routes(host_app)
     _register_oauth_routes()
     _register_share_routes()
+    _register_download_routes()
+    _register_review_routes()
 
     _initialize_job_manager_runtime(jobs_dir)
 
     # Import page modules so @ui.page decorators are registered.
     importlib.import_module("openscientist.webapp_components.pages")
-    _register_nicegui_static_files(jobs_dir)
+    _register_nicegui_static_files()
+    _register_pwa_metadata()
+    register_badge_head_html()
+    _inject_density_styles()
+    _inject_thinking_status_styles()
 
+    _restrict_socket_io_origins()
+
+    # The session cookie carries no login, but it must never travel over plain
+    # HTTP, so Secure follows the deployment URL.
     ui.run_with(
         host_app,
         mount_path="/",
         title="OpenScientist",
+        viewport="width=device-width, initial-scale=1, viewport-fit=cover",
         favicon=ASSETS_DIR / "favicon.ico",
         storage_secret=STORAGE_SECRET,
+        session_middleware_kwargs={
+            "https_only": get_settings().auth.app_url.startswith("https"),
+            "same_site": "lax",
+        },
     )
 
     _state.app_configured = True
@@ -440,6 +752,7 @@ def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
 
 def create_app(jobs_dir: Path | None = None) -> FastAPI:
     """Create a host FastAPI app and mount NiceGUI at root."""
+    _require_valid_secret_key()
     resolved_jobs_dir = Path(jobs_dir) if jobs_dir is not None else _jobs_dir_from_env()
 
     if _state.host_app is not None:
@@ -466,9 +779,42 @@ def create_app(jobs_dir: Path | None = None) -> FastAPI:
     return host_app
 
 
-def init_app(jobs_dir: Path = Path("jobs")) -> None:
-    """Backward-compatible initialization wrapper."""
-    create_app(jobs_dir=jobs_dir)
+def _refuse_unsafe_database_login(database_url: str) -> None:
+    """Exit when the web would hold more database rights than openscientist_web."""
+    problems = [
+        f"{name} reached the web's environment. Move it from .env to {DATABASE_SECRETS[name]}."
+        for name in leaked_database_secrets(os.environ)
+    ]
+    try:
+        problem = asyncio.run(database_login_problem(database_url))
+    except (OSError, SQLAlchemyError) as error:
+        logger.warning("Could not check the database login: %s", error)
+        problem = None
+    if problem is not None:
+        problems.append(problem)
+    for message in problems:
+        logger.error("Refusing to start: %s", message)
+    if problems:
+        raise SystemExit(1)
+
+
+def _refuse_unsafe_dev_mode(settings: Settings) -> None:
+    """Exit when dev mode would expose the mock logins past this machine."""
+    problems = dev_mode_problems(settings)
+    for message in problems:
+        logger.error("Refusing to start: %s", message)
+    if problems:
+        raise SystemExit(1)
+
+
+def _configure_logging() -> None:
+    """The web process root logging, with the chatty HTTP clients at warnings only."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def main(
@@ -484,16 +830,20 @@ def main(
         port: Port to bind to
         jobs_dir: Directory for jobs
     """
-    # Set up logging
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
+    # The web process's own environment first, then .env without overriding it,
+    # from the image's /app or else the working directory. Importing this module
+    # leaves the environment alone, so a CLI that imports it hands compose no copy.
+    if not load_dotenv("/app/.env", override=False):
+        load_dotenv(".env", override=False)
+
+    _configure_logging()
 
     # Log version info at startup
     logger.info("=" * 60)
     logger.info(get_version_string())
     logger.info("=" * 60)
+
+    _require_valid_secret_key()
 
     # Check for configuration errors
     if _settings_error is not None:
@@ -502,6 +852,7 @@ def main(
 
         # Create the error page and run with minimal config
         _create_config_error_page(_settings_error)
+        _restrict_socket_io_origins()
 
         ui.run(
             host=host,
@@ -518,20 +869,25 @@ def main(
 
     from openscientist.settings import get_settings
 
-    reload = get_settings().dev.dev_mode
+    settings = get_settings()
+    _refuse_unsafe_database_login(settings.database.database_url)
+    _refuse_unsafe_dev_mode(settings)
+    reload = settings.dev.dev_mode
     os.environ[JOBS_DIR_ENV] = str(jobs_dir)
 
     logger.info("Starting NiceGUI server on %s:%s (reload=%s)", host, port, reload)
 
     if reload:
-        # Reload mode requires an import string application target.
+        # Reload mode requires an import string application target. The
+        # reloader watches the source tree, so job files, NiceGUI storage and
+        # whatever else sits in the working directory never restart the server.
         uvicorn.run(
             "openscientist.web_app:create_app",
             host=host,
             port=port,
             reload=True,
             factory=True,
-            reload_excludes=[".nicegui", "jobs"],
+            reload_dirs=[str(Path(__file__).resolve().parent.parent)],
             log_level="warning",
         )
         return

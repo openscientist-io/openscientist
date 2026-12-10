@@ -1,8 +1,4 @@
-"""Utilities for protecting NiceGUI operations from disconnected clients.
-
-NiceGUI clients can be deleted during async operations (e.g., during auto-reload
-or when users navigate away). This module provides guards to safely handle these
-cases and prevent "Client has been deleted" warnings.
+"""Guards against NiceGUI operations on clients that get deleted mid-operation.
 
 See: https://github.com/zauberzeug/nicegui/issues/3028
 """
@@ -11,11 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
 from nicegui import ui
+
+from openscientist.auth.middleware import go_to_login, session_still_valid_for
 
 logger = logging.getLogger(__name__)
 
@@ -24,11 +22,7 @@ if TYPE_CHECKING:
 
 
 def is_client_connected() -> bool:
-    """Check if the current NiceGUI client is still connected.
-
-    Uses NiceGUI's internal `_deleted` flag which is the authoritative source.
-    Returns False if the client is deleted or if we can't access the client.
-    """
+    """Check if the current NiceGUI client is still connected."""
     try:
         client = ui.context.client
         return not getattr(client, "_deleted", True)
@@ -37,20 +31,7 @@ def is_client_connected() -> bool:
 
 
 def guard_client[F: Callable[..., Any]](func: F) -> F:
-    """Decorator that skips execution if the client has been deleted.
-
-    Use on timer callbacks, event handlers, and async functions that modify UI.
-
-    Example:
-        @guard_client
-        def my_timer_callback():
-            ui.label("Updated!")  # Safe - won't crash if client deleted
-
-        @guard_client
-        async def my_async_handler():
-            result = await slow_operation()
-            ui.label(result)  # Still need ClientGuard for re-checks after await
-    """
+    """Decorator that skips execution if the client has been deleted."""
 
     @wraps(func)
     def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -63,7 +44,6 @@ def guard_client[F: Callable[..., Any]](func: F) -> F:
         if not is_client_connected():
             return None
         result = func(*args, **kwargs)
-        # Handle the awaitable
         if asyncio.iscoroutine(result):
             return await result
         return result
@@ -73,27 +53,51 @@ def guard_client[F: Callable[..., Any]](func: F) -> F:
     return sync_wrapper  # type: ignore[return-value]
 
 
-class ClientGuard:
-    """Reusable guard for async functions needing multiple check points.
+def in_page_client[**P, R](
+    handler: Callable[P, Awaitable[R]],
+) -> Callable[P, Coroutine[Any, Any, R]]:
+    """Run an async handler inside its page's client, taken when it starts.
 
-    For async functions, the client can disconnect between await points.
-    Use this class to re-check connection status after each await.
+    A handler runs in the slot of the element that started it, and once the
+    page deletes that element, notifications, navigation and new elements
+    can no longer reach the client. The page's content outlives every
+    element the page clears."""
 
-    Example:
-        async def my_async_handler():
-            guard = ClientGuard()
-            if not guard.is_connected:
-                return
+    @wraps(handler)
+    async def in_client(*args: P.args, **kwargs: P.kwargs) -> R:
+        with ui.context.client:
+            return await handler(*args, **kwargs)
 
-            result = await long_operation()
+    return in_client
 
-            # Re-check after await - client may have disconnected
-            if not guard.is_connected:
-                return
 
-            ui.label(result)  # Safe to modify UI
-            guard.run_javascript("console.log('done')")  # Safe JS execution
+def session_checked_timer(
+    interval: float, callback: Callable[[], Awaitable[None]], user_id: str
+) -> ui.timer:
+    """A ``ui.timer`` that re-checks the page's session before every tick.
+
+    The callback runs only while the session the page was built with is
+    still valid and still belongs to ``user_id``, the user the page was
+    built for. Once it is not, the timer deactivates itself and sends the
+    client to the login page instead of running the callback.
     """
+
+    @wraps(callback)
+    @guard_client
+    @in_page_client
+    async def checked_tick() -> None:
+        if not await session_still_valid_for(user_id):
+            timer.deactivate()
+            go_to_login()
+            return
+        await callback()
+
+    timer = ui.timer(interval, checked_tick)
+    return timer
+
+
+class ClientGuard:
+    """Re-check `is_connected` after each await. The client may disconnect in between."""
 
     _client: Client | None
 
@@ -120,43 +124,9 @@ class ClientGuard:
 
 
 def safe_run_javascript(code: str) -> None:
-    """Execute JavaScript safely, checking client existence first.
-
-    Standalone function for simple cases where you don't need a full ClientGuard.
-
-    Example:
-        safe_run_javascript("document.querySelector('.chat').scrollTop = 999")
-    """
+    """Execute JavaScript safely, checking client existence first."""
     if is_client_connected():
         try:
             ui.run_javascript(code)
         except Exception:
             logger.debug("JS execution failed (client likely disconnected)", exc_info=True)
-
-
-def setup_timer_cleanup() -> list[ui.timer]:
-    """Set up automatic timer cleanup on client disconnect.
-
-    Returns a list to track active timers. Add timers to this list
-    and they'll be deactivated when the client disconnects.
-
-    Example:
-        _active_timers = setup_timer_cleanup()
-
-        # Create timers and track them
-        my_timer = ui.timer(5.0, my_callback)
-        _active_timers.append(my_timer)
-
-        # Timers will be automatically cleaned up when client disconnects
-    """
-    active_timers: list[ui.timer] = []
-
-    def cleanup() -> None:
-        for timer in active_timers:
-            try:
-                timer.deactivate()
-            except Exception:
-                logger.debug("Timer deactivation failed (may already be inactive)", exc_info=True)
-
-    ui.context.client.on_disconnect(cleanup)
-    return active_timers

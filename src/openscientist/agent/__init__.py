@@ -1,11 +1,21 @@
-"""
-Agent executor package for OpenScientist.
+"""Agent package for OpenScientist.
 
-Provides the AgentExecutor protocol and the SDKAgentExecutor implementation
-(backed by claude-agent-sdk).  Use get_agent_executor() from agent.factory
-to get the executor.
+Use ``get_agent()`` from ``agent.factory`` to get the agent for the configured
+provider.
 """
 
-from openscientist.agent.protocol import AgentExecutor, IterationResult, TokenUsage
+from openscientist.agent.base import IterationResult, TokenUsage, TurnOutcome
+from openscientist.agent.mcp_specs import (
+    HttpMcpServerSpec,
+    McpServerSpec,
+    StdioMcpServerSpec,
+)
 
-__all__ = ["AgentExecutor", "IterationResult", "TokenUsage"]
+__all__ = [
+    "HttpMcpServerSpec",
+    "IterationResult",
+    "McpServerSpec",
+    "StdioMcpServerSpec",
+    "TokenUsage",
+    "TurnOutcome",
+]

@@ -1,8 +1,6 @@
-"""
-Shared business logic for job sharing.
+"""Shared business logic for job sharing.
 
-Both API-key routes and web-session routes delegate to this module so share
-authorization and persistence stay consistent.
+Both API-key and web-session routes delegate here so share authorization stays consistent.
 """
 
 from __future__ import annotations
@@ -12,7 +10,7 @@ from contextlib import AbstractAsyncContextManager
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.api.utils import parse_uuid
@@ -22,6 +20,20 @@ from openscientist.database.session import get_admin_session
 AdminSessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
+async def require_share_approval(session: AsyncSession, user_id: UUID) -> None:
+    """Refuse with 403 unless the caller may start jobs, the approval gate the
+    jobs INSERT policy enforces.
+
+    Share routes call it before resolving any email, so an unapproved account
+    learns nothing about which accounts exist.
+    """
+    if not await session.scalar(text("SELECT user_can_start_jobs(:id)"), {"id": user_id}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is pending administrator approval. You cannot share jobs yet.",
+        )
+
+
 async def get_owned_job(
     session: AsyncSession,
     owner_id: UUID,
@@ -29,21 +41,7 @@ async def get_owned_job(
     *,
     not_owned_detail: str,
 ) -> Job:
-    """
-    Load a job and enforce that the caller is the owner.
-
-    Args:
-        session: Request-scoped database session.
-        owner_id: Authenticated user ID that must own the job.
-        job_id: Job UUID as a string.
-        not_owned_detail: Error message used when ownership check fails.
-
-    Returns:
-        The owned job record.
-
-    Raises:
-        HTTPException: If the job is missing/inaccessible, or owned by another user.
-    """
+    """Load a job, raising 404 when missing and 403 when not owned by the caller."""
     job_uuid = parse_uuid(job_id, "job_id")
     result = await session.execute(select(Job).where(Job.id == job_uuid))
     job = result.scalar_one_or_none()
@@ -68,19 +66,7 @@ async def find_user_by_email(
     *,
     admin_session_factory: AdminSessionFactory = get_admin_session,
 ) -> User:
-    """
-    Resolve an active user record by email via an admin-scoped session.
-
-    Args:
-        email: Target user email address.
-        admin_session_factory: Factory for creating an admin-bypass DB session.
-
-    Returns:
-        The matched user.
-
-    Raises:
-        HTTPException: If no user exists for the given email.
-    """
+    """Resolve an active user by email through an admin-scoped session, bypassing RLS."""
     async with admin_session_factory() as admin_session:
         result = await admin_session.execute(
             select(User).where(
@@ -109,25 +95,8 @@ async def create_or_update_share(
     not_owned_detail: str,
     admin_session_factory: AdminSessionFactory = get_admin_session,
 ) -> tuple[JobShare, User]:
-    """
-    Create a job share or update permission when a share already exists.
-
-    Args:
-        session: Request-scoped database session.
-        owner_id: Authenticated owner creating/updating the share.
-        job_id: Job UUID as a string.
-        shared_with_email: Target user's email.
-        permission_level: Permission to grant (`view` or `edit`).
-        not_owned_detail: Error message used when owner check fails.
-        admin_session_factory: Factory for creating an admin-bypass DB session.
-
-    Returns:
-        Tuple containing the persisted share row and the target user row.
-
-    Raises:
-        HTTPException: If the job isn't owned, target user doesn't exist, or
-            caller attempts to share with themselves.
-    """
+    """Create a job share, or update the permission if the share already exists."""
+    await require_share_approval(session, owner_id)
     job = await get_owned_job(
         session,
         owner_id,
@@ -176,18 +145,12 @@ async def list_shares_for_owned_job(
     *,
     job_id: str,
     not_owned_detail: str,
+    admin_session_factory: AdminSessionFactory = get_admin_session,
 ) -> list[tuple[JobShare, User]]:
-    """
-    List all shares for a job after verifying ownership.
+    """List the shares of a job after verifying ownership.
 
-    Args:
-        session: Request-scoped database session.
-        owner_id: Authenticated owner requesting shares.
-        job_id: Job UUID as a string.
-        not_owned_detail: Error message used when owner check fails.
-
-    Returns:
-        Share and target-user tuples ordered by target email.
+    The shared-with users are resolved through an admin-scoped session,
+    because the owner's RLS session shows only their own user row.
     """
     job = await get_owned_job(
         session,
@@ -196,13 +159,31 @@ async def list_shares_for_owned_job(
         not_owned_detail=not_owned_detail,
     )
 
-    result = await session.execute(
-        select(JobShare, User)
-        .join(User, JobShare.shared_with_user_id == User.id)
-        .where(JobShare.job_id == job.id)
-        .order_by(User.email)
-    )
-    return list(result.tuples().all())
+    result = await session.execute(select(JobShare).where(JobShare.job_id == job.id))
+    shares = list(result.scalars().all())
+
+    if not shares:
+        return []
+
+    async with admin_session_factory() as admin_session:
+        targets = (
+            (
+                await admin_session.execute(
+                    select(User).where(User.id.in_([share.shared_with_user_id for share in shares]))
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    by_id = {target.id: target for target in targets}
+    resolved = [
+        (share, by_id[share.shared_with_user_id])
+        for share in shares
+        if share.shared_with_user_id in by_id
+    ]
+    resolved.sort(key=lambda pair: pair[1].email)
+    return resolved
 
 
 async def revoke_share_for_owned_job(
@@ -212,18 +193,7 @@ async def revoke_share_for_owned_job(
     share_id: str,
     not_owned_detail: str,
 ) -> None:
-    """
-    Delete a share when the caller owns the associated job.
-
-    Args:
-        session: Request-scoped database session.
-        owner_id: Authenticated owner requesting revocation.
-        share_id: Share UUID as a string.
-        not_owned_detail: Error message used when owner check fails.
-
-    Raises:
-        HTTPException: If the share is missing or the caller does not own the job.
-    """
+    """Delete a share, after verifying the caller owns its job."""
     share_uuid = parse_uuid(share_id, "share_id")
     share_result = await session.execute(select(JobShare).where(JobShare.id == share_uuid))
     share = share_result.scalar_one_or_none()
@@ -246,35 +216,68 @@ async def revoke_share_for_owned_job(
     await session.commit()
 
 
-async def search_active_users(
-    query: str,
-    limit: int,
+async def find_share_target_by_email(
+    email: str,
     *,
     admin_session_factory: AdminSessionFactory = get_admin_session,
-) -> list[User]:
-    """
-    Search active users by email or display name.
+) -> User | None:
+    """Resolve at most one active user by exact, case-insensitive email.
 
-    Args:
-        query: Case-insensitive search string.
-        limit: Maximum number of users to return.
-        admin_session_factory: Factory for creating an admin-bypass DB session.
-
-    Returns:
-        Matching active users ordered by email.
+    Returns None when the email is empty or no active user uses it. The caller
+    enforces the approval gate, which needs the caller's RLS session.
     """
-    search_pattern = f"%{query}%"
+    needle = email.strip().lower()
+    if not needle:
+        return None
     async with admin_session_factory() as admin_session:
         result = await admin_session.execute(
-            select(User)
-            .where(
-                or_(
-                    User.email.ilike(search_pattern),
-                    User.name.ilike(search_pattern),
-                )
+            select(User).where(
+                func.lower(User.email) == needle,
+                User.is_active.is_(True),
             )
-            .where(User.is_active.is_(True))
-            .order_by(User.email)
-            .limit(limit)
         )
-        return list(result.scalars().all())
+        # Two accounts may differ only by case, which the unique email index allows.
+        return result.scalars().first()
+
+
+async def set_job_public(
+    session: AsyncSession,
+    owner_id: UUID,
+    *,
+    job_id: str,
+    is_public: bool,
+    not_owned_detail: str,
+) -> Job:
+    """Make an owned job readable by any signed-in user, or private again.
+
+    Raises 403 for anyone who does not own the job, including users who cannot
+    see it at all.
+    """
+    job_uuid = parse_uuid(job_id, "job_id")
+    result = await session.execute(select(Job).where(Job.id == job_uuid))
+    job = result.scalar_one_or_none()
+
+    if job is None or job.owner_id != owner_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=not_owned_detail,
+        )
+
+    job.is_public = is_public
+    await session.commit()
+    await session.refresh(job)
+    return job
+
+
+async def viewer_has_direct_access(session: AsyncSession, job: Job, user_id: UUID) -> bool:
+    """Whether the user owns the job or has it shared, as opposed to seeing it
+    only because it is public."""
+    if job.owner_id == user_id:
+        return True
+    result = await session.execute(
+        select(JobShare.id).where(
+            JobShare.job_id == job.id,
+            JobShare.shared_with_user_id == user_id,
+        )
+    )
+    return result.first() is not None

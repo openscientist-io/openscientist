@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.database.models import (
     AnalysisLog,
+    AnalysisLogOutput,
     APIKey,
     CostRecord,
     Finding,
@@ -55,7 +56,7 @@ async def test_job_creation_with_owner(db_session: AsyncSession, test_user: User
     """Test creating a job with an owner."""
     job = Job(
         owner_id=test_user.id,
-        title="Research Job",
+        research_question="Research Job",
         description="Testing job creation",
         status="running",
     )
@@ -66,7 +67,7 @@ async def test_job_creation_with_owner(db_session: AsyncSession, test_user: User
     # Verify job attributes
     assert isinstance(job.id, UUID)
     assert job.owner_id == test_user.id
-    assert job.title == "Research Job"
+    assert job.research_question == "Research Job"
     assert job.status == "running"
     assert isinstance(job.created_at, datetime)
 
@@ -81,7 +82,7 @@ async def test_orphaned_job_creation(db_session: AsyncSession):
     """Test creating a job without an owner (orphaned job)."""
     job = Job(
         owner_id=None,
-        title="Orphaned Job",
+        research_question="Orphaned Job",
         description="Job without owner",
         status="pending",
     )
@@ -90,7 +91,7 @@ async def test_orphaned_job_creation(db_session: AsyncSession):
     await db_session.refresh(job)
 
     assert job.owner_id is None
-    assert job.title == "Orphaned Job"
+    assert job.research_question == "Orphaned Job"
 
 
 @pytest.mark.asyncio
@@ -119,7 +120,7 @@ async def test_api_key_creation(db_session: AsyncSession, test_user: User):
 async def test_session_creation(db_session: AsyncSession, test_user: User):
     """Test creating a user session."""
     expires_at = datetime.now(UTC) + timedelta(days=7)
-    session = DBSession(
+    session, _ = DBSession.issue(
         user_id=test_user.id,
         expires_at=expires_at,
     )
@@ -161,7 +162,7 @@ async def test_job_share_creation(db_session: AsyncSession, test_user: User, tes
     # Create a job owned by test_user
     job = Job(
         owner_id=test_user.id,
-        title="Shared Job",
+        research_question="Shared Job",
         description="Job to be shared",
         status="completed",
     )
@@ -238,9 +239,7 @@ async def test_literature_creation(db_session: AsyncSession, test_job: Job):
         title="Important Paper",
         authors="Smith et al.",
         year=2026,
-        doi="10.1234/test.2026",
         abstract="This is a test abstract",
-        relevance_score=0.95,
     )
     db_session.add(literature)
     await db_session.commit()
@@ -248,7 +247,6 @@ async def test_literature_creation(db_session: AsyncSession, test_job: Job):
 
     assert isinstance(literature.id, UUID)
     assert literature.title == "Important Paper"
-    assert literature.relevance_score == 0.95
 
 
 @pytest.mark.asyncio
@@ -261,17 +259,20 @@ async def test_analysis_log_creation(db_session: AsyncSession, test_job: Job):
         action_type="code_execution",
         description="Executed analysis code",
         input_data={"code": "print('hello')"},
-        output_data={"output": "hello"},
+        output=AnalysisLogOutput(job_id=test_job.id, output="hello"),
         success=True,
     )
     db_session.add(log)
     await db_session.commit()
     await db_session.refresh(log)
+    await db_session.refresh(log, ["output"])
 
     assert isinstance(log.id, UUID)
     assert log.action_type == "code_execution"
     assert log.success is True
-    assert log.output_data is not None and log.output_data["output"] == "hello"
+    assert log.output is not None and log.output.output == "hello"
+    assert log.output.analysis_log_id == log.id
+    assert log.output.job_id == test_job.id
 
 
 @pytest.mark.asyncio
@@ -281,7 +282,6 @@ async def test_plot_creation(db_session: AsyncSession, test_job: Job):
         job_id=test_job.id,
         iteration=1,
         file_path="/jobs/test_job/plots/scatter_plot.png",
-        plot_type="scatter",
         title="Test Scatter Plot",
         description="A test plot",
     )
@@ -291,7 +291,6 @@ async def test_plot_creation(db_session: AsyncSession, test_job: Job):
 
     assert isinstance(plot.id, UUID)
     assert plot.title == "Test Scatter Plot"
-    assert plot.plot_type == "scatter"
 
 
 @pytest.mark.asyncio
@@ -333,6 +332,11 @@ async def test_cost_record_creation(db_session: AsyncSession, test_job: Job):
     assert cost.input_tokens == 1000
     assert cost.output_tokens == 500
     assert cost.cost_usd == 0.015
+    # Inserted with only the two original buckets, so the three added columns
+    # must read back as 0 rather than NULL. Nothing else pins that default.
+    assert cost.cache_read_tokens == 0
+    assert cost.cache_write_tokens == 0
+    assert cost.reasoning_tokens == 0
 
 
 @pytest.mark.asyncio
@@ -341,7 +345,7 @@ async def test_cascade_delete_job(db_session: AsyncSession, test_user: User):
     # Create job with related records
     job = Job(
         owner_id=test_user.id,
-        title="Job to Delete",
+        research_question="Job to Delete",
         description="Will be deleted",
         status="completed",
     )

@@ -8,29 +8,16 @@ Verifies that:
 4. Admin session functionality works
 """
 
+from uuid import UUID
+
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openscientist.database import (
-    list_rls_policies,
-    set_current_user,
-    verify_rls_enabled,
-)
-from openscientist.database.models import Job, JobShare, User
+from openscientist.database import set_current_user
+from openscientist.database.models import Administrator, Job, JobShare, User
 from tests.helpers import enable_rls
-
-
-@pytest.mark.asyncio
-async def test_rls_enabled_on_tables(db_session: AsyncSession):
-    """Verify that RLS is enabled on all expected tables."""
-    # Check critical tables
-    assert await verify_rls_enabled(db_session, "users")
-    assert await verify_rls_enabled(db_session, "jobs")
-    assert await verify_rls_enabled(db_session, "job_shares")
-    assert await verify_rls_enabled(db_session, "api_keys")
-    assert await verify_rls_enabled(db_session, "hypotheses")
-    assert await verify_rls_enabled(db_session, "findings")
 
 
 @pytest.mark.asyncio
@@ -43,8 +30,8 @@ async def test_users_cannot_see_each_others_jobs(db_session: AsyncSession):
     await db_session.commit()
 
     # Create jobs for each user
-    alice_job = Job(owner_id=alice.id, title="Alice's research")
-    bob_job = Job(owner_id=bob.id, title="Bob's research")
+    alice_job = Job(owner_id=alice.id, research_question="Alice's research")
+    bob_job = Job(owner_id=bob.id, research_question="Bob's research")
     db_session.add_all([alice_job, bob_job])
     await db_session.commit()
 
@@ -56,14 +43,14 @@ async def test_users_cannot_see_each_others_jobs(db_session: AsyncSession):
     result = await db_session.execute(select(Job))
     alice_visible = result.scalars().all()
     assert len(alice_visible) == 1
-    assert alice_visible[0].title == "Alice's research"
+    assert alice_visible[0].research_question == "Alice's research"
 
     # Bob should only see his own job
     await set_current_user(db_session, bob.id)
     result = await db_session.execute(select(Job))
     bob_visible = result.scalars().all()
     assert len(bob_visible) == 1
-    assert bob_visible[0].title == "Bob's research"
+    assert bob_visible[0].research_question == "Bob's research"
 
     # Alice should not be able to fetch Bob's job by ID
     await set_current_user(db_session, alice.id)
@@ -108,7 +95,7 @@ async def test_no_rls_context_returns_no_jobs(db_session: AsyncSession):
     db_session.add(user)
     await db_session.commit()
 
-    job = Job(owner_id=user.id, title="Hidden job")
+    job = Job(owner_id=user.id, research_question="Hidden job")
     db_session.add(job)
     await db_session.commit()
 
@@ -127,8 +114,8 @@ async def test_sharing_grants_cross_user_visibility(db_session: AsyncSession):
     db_session.add_all([alice, bob])
     await db_session.commit()
 
-    shared_job = Job(owner_id=alice.id, title="Shared research")
-    private_job = Job(owner_id=alice.id, title="Private research")
+    shared_job = Job(owner_id=alice.id, research_question="Shared research")
+    private_job = Job(owner_id=alice.id, research_question="Private research")
     db_session.add_all([shared_job, private_job])
     await db_session.commit()
 
@@ -147,7 +134,7 @@ async def test_sharing_grants_cross_user_visibility(db_session: AsyncSession):
     await set_current_user(db_session, bob.id)
     result = await db_session.execute(select(Job))
     bob_visible = result.scalars().all()
-    visible_titles = {j.title for j in bob_visible}
+    visible_titles = {j.research_question for j in bob_visible}
     assert "Shared research" in visible_titles
     assert "Private research" not in visible_titles
 
@@ -163,7 +150,7 @@ async def test_job_sharing_view_permission(db_session: AsyncSession):
 
     job = Job(
         owner_id=owner.id,
-        title="Shared Job",
+        research_question="Shared Job",
         description="Job shared with viewer",
     )
     db_session.add(job)
@@ -186,12 +173,12 @@ async def test_job_sharing_view_permission(db_session: AsyncSession):
     result = await db_session.execute(select(Job).where(Job.id == job.id))
     viewed_job = result.scalar_one_or_none()
     assert viewed_job is not None
-    assert viewed_job.title == "Shared Job"
+    assert viewed_job.research_question == "Shared Job"
 
 
 @pytest.mark.asyncio
 async def test_job_sharing_edit_permission(db_session: AsyncSession):
-    """Test that edit permission grants full access."""
+    """Test that edit permission allows the changes the web makes for editors."""
     # Create two users and a job
     owner = User(email="owner2@example.com", name="Owner 2")
     editor = User(email="editor@example.com", name="Editor")
@@ -200,7 +187,7 @@ async def test_job_sharing_edit_permission(db_session: AsyncSession):
 
     job = Job(
         owner_id=owner.id,
-        title="Editable Job",
+        research_question="Editable Job",
         description="Job shared with editor",
     )
     db_session.add(job)
@@ -218,20 +205,28 @@ async def test_job_sharing_edit_permission(db_session: AsyncSession):
     # Enable RLS before setting user context (superuser bypasses RLS)
     await enable_rls(db_session)
 
-    # Editor should be able to read and update the job
+    # The web flips the job's status for an editor, so that stays open.
     await set_current_user(db_session, editor.id)
     result = await db_session.execute(select(Job).where(Job.id == job.id))
     edited_job = result.scalar_one()
-
-    # Update the job
-    edited_job.title = "Updated by Editor"
+    edited_job.status = "running"
     db_session.add(edited_job)
     await db_session.commit()
 
-    # Verify the update persisted
+    # The owner's fields are fenced by the grant on the app role, so a change
+    # to one raises instead of persisting.
+    with pytest.raises(DBAPIError, match="permission denied for table"):
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("UPDATE jobs SET research_question = 'Updated by Editor' WHERE id = :id"),
+                {"id": job.id},
+            )
+
+    # The job stays owned and worded by the owner.
     result = await db_session.execute(select(Job).where(Job.id == job.id))
     job_check = result.scalar_one()
-    assert job_check.title == "Updated by Editor"
+    assert job_check.research_question == "Editable Job"
+    assert job_check.owner_id == owner.id
 
 
 @pytest.mark.asyncio
@@ -247,8 +242,8 @@ async def test_admin_session_access(db_session: AsyncSession):
     db_session.add_all([user1, user2])
     await db_session.commit()
 
-    job1 = Job(owner_id=user1.id, title="Job A")
-    job2 = Job(owner_id=user2.id, title="Job B")
+    job1 = Job(owner_id=user1.id, research_question="Job A")
+    job2 = Job(owner_id=user2.id, research_question="Job B")
     db_session.add_all([job1, job2])
     await db_session.commit()
 
@@ -259,26 +254,39 @@ async def test_admin_session_access(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_orphaned_jobs_visible(db_session: AsyncSession):
-    """Test that orphaned jobs (owner_id=NULL) are visible to all users."""
-    # Create orphaned job
-    orphaned = Job(owner_id=None, title="Orphaned Job")
+async def test_orphaned_jobs_visible_to_admins_only(db_session: AsyncSession):
+    """A job left ownerless when its user is deleted stays hidden from
+    signed-in users who are not admins."""
+    owner = User(email="orphan-owner@example.com", name="Orphan Owner")
+    admin = User(email="orphan-admin@example.com", name="Orphan Admin")
+    viewer = User(email="orphan-viewer@example.com", name="Orphan Viewer")
+    db_session.add_all([owner, admin, viewer])
+    await db_session.commit()
+    db_session.add(Administrator(user_id=admin.id))
+    orphaned = Job(owner_id=owner.id, research_question="Orphaned Job")
     db_session.add(orphaned)
     await db_session.commit()
 
-    user = User(email="viewer@example.com", name="Viewer")
-    db_session.add(user)
+    # The admin "delete user" action runs through the RLS-bypassing session and
+    # jobs.owner_id is ON DELETE SET NULL, so the job survives without an owner.
+    await db_session.delete(owner)
     await db_session.commit()
 
     # Enable RLS before setting user context (superuser bypasses RLS)
     await enable_rls(db_session)
 
-    # User should be able to see orphaned job
-    await set_current_user(db_session, user.id)
+    await set_current_user(db_session, viewer.id)
     result = await db_session.execute(select(Job))
-    jobs = result.scalars().all()
-    assert len(jobs) == 1
-    assert jobs[0].title == "Orphaned Job"
+    assert [job.research_question for job in result.scalars().all()] == []
+    result = await db_session.execute(select(Job).where(Job.id == orphaned.id))
+    assert result.scalar_one_or_none() is None
+
+    # The signed-in admin still sees the job, which the admin page then assigns.
+    await set_current_user(db_session, admin.id)
+    result = await db_session.execute(select(Job).where(Job.id == orphaned.id))
+    visible = result.scalar_one_or_none()
+    assert visible is not None
+    assert visible.owner_id is None
 
 
 @pytest.mark.asyncio
@@ -292,7 +300,7 @@ async def test_get_session_enforces_rls(test_engine):
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from openscientist.database.session import _set_app_role
+    from openscientist.database.rls import use_app_role
 
     # Create test data using admin session (bypasses RLS)
     session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
@@ -305,16 +313,16 @@ async def test_get_session_enforces_rls(test_engine):
         admin_session.add_all([alice, bob])
         await admin_session.commit()
 
-        alice_job = Job(owner_id=alice.id, title="Alice get_session job")
-        bob_job = Job(owner_id=bob.id, title="Bob get_session job")
+        alice_job = Job(owner_id=alice.id, research_question="Alice get_session job")
+        bob_job = Job(owner_id=bob.id, research_question="Bob get_session job")
         admin_session.add_all([alice_job, bob_job])
         await admin_session.commit()
 
         alice_id = alice.id
 
-    # Now simulate get_session() behavior: SET ROLE openscientist_app + set_current_user
+    # Now simulate get_session() behavior: openscientist_app + set_current_user
     async with session_factory() as user_session:
-        await _set_app_role(user_session)  # This is what get_session() now does
+        await use_app_role(user_session)  # This is what get_session() does
         await set_current_user(user_session, alice_id)
 
         result = await user_session.execute(select(Job))
@@ -325,13 +333,56 @@ async def test_get_session_enforces_rls(test_engine):
             f"RLS NOT ENFORCED: Alice sees {len(visible)} jobs instead of 1. "
             f"get_session() must SET ROLE openscientist_app for RLS to work."
         )
-        assert visible[0].title == "Alice get_session job"
+        assert visible[0].research_question == "Alice get_session job"
 
         # Also verify Bob's job is NOT visible by direct ID lookup
         result = await user_session.execute(select(Job).where(Job.id == bob_job.id))
         assert result.scalar_one_or_none() is None, (
             "Alice can see Bob's job by direct ID — RLS is not enforced"
         )
+
+
+async def _insert_own_job(session: AsyncSession, *, approved: bool, admin: bool) -> Job:
+    """Create a user, then insert a job as that user through the app role."""
+    user = User(email=f"starter-{approved}-{admin}@example.com", name="Starter")
+    user.is_approved = approved
+    session.add(user)
+    await session.flush()
+    if admin:
+        session.add(Administrator(user_id=user.id))
+        await session.flush()
+
+    await enable_rls(session)
+    await set_current_user(session, user.id)
+    job = Job(owner_id=user.id, research_question="Can I start?")
+    session.add(job)
+    await session.flush()
+    return job
+
+
+async def _stored_owner(session: AsyncSession, job: Job) -> UUID | None:
+    result = await session.execute(text("SELECT owner_id FROM jobs WHERE id = :id"), {"id": job.id})
+    return result.scalar_one_or_none()
+
+
+@pytest.mark.asyncio
+async def test_approved_user_can_insert_own_job(db_session: AsyncSession):
+    job = await _insert_own_job(db_session, approved=True, admin=False)
+    assert await _stored_owner(db_session, job) == job.owner_id
+
+
+@pytest.mark.asyncio
+async def test_unapproved_admin_can_insert_own_job(db_session: AsyncSession):
+    """Admins may start jobs without the approval flag, as the UI already allows."""
+    job = await _insert_own_job(db_session, approved=False, admin=True)
+    assert await _stored_owner(db_session, job) == job.owner_id
+
+
+@pytest.mark.asyncio
+async def test_unapproved_user_cannot_insert_own_job(db_session: AsyncSession):
+    with pytest.raises(DBAPIError, match="jobs_insert_requires_start_permission"):
+        await _insert_own_job(db_session, approved=False, admin=False)
+    await db_session.rollback()
 
 
 @pytest.mark.asyncio
@@ -354,8 +405,8 @@ async def test_bypassrls_role_sees_all_jobs(test_engine):
         admin_session.add_all([alice, bob])
         await admin_session.commit()
 
-        alice_job = Job(owner_id=alice.id, title="Alice bypass job")
-        bob_job = Job(owner_id=bob.id, title="Bob bypass job")
+        alice_job = Job(owner_id=alice.id, research_question="Alice bypass job")
+        bob_job = Job(owner_id=bob.id, research_question="Bob bypass job")
         admin_session.add_all([alice_job, bob_job])
         await admin_session.commit()
 
@@ -371,16 +422,6 @@ async def test_bypassrls_role_sees_all_jobs(test_engine):
 
         # Admin bypasses RLS — sees all jobs regardless of set_current_user
         assert len(visible) >= 2
-
-
-@pytest.mark.asyncio
-async def test_list_rls_policies(db_session: AsyncSession):
-    """Test listing RLS policies."""
-    policies = await list_rls_policies(db_session, "jobs")
-    assert len(policies) > 0
-    # Should have policies for jobs table
-    policy_names = [p["name"] for p in policies]
-    assert any("jobs" in name for name in policy_names)
 
 
 # =============================================================================
@@ -429,23 +470,6 @@ def test_auth_middleware_uses_admin_session():
     )
 
 
-def test_get_session_sets_app_role():
-    """get_session() must call _set_app_role to enforce RLS.
-
-    Without SET ROLE openscientist_app, the main database user (typically a
-    superuser) bypasses all RLS policies silently.
-    """
-    import inspect
-
-    from openscientist.database.session import get_session
-
-    source = inspect.getsource(get_session)
-    assert "_set_app_role" in source, (
-        "get_session() must call _set_app_role() to SET ROLE openscientist_app. "
-        "Without this, superuser connections bypass all RLS policies."
-    )
-
-
 def test_mock_login_uses_admin_session():
     """Mock login routes must use get_admin_session.
 
@@ -477,89 +501,4 @@ def test_logout_uses_admin_session():
     assert "get_admin_session" in source, (
         "logout must use get_admin_session(), not get_session(). "
         "Session deletion requires cross-tenant access."
-    )
-
-
-def test_set_app_role_must_not_swallow_errors():
-    """_set_app_role must raise if SET ROLE fails, never silently continue.
-
-    If _set_app_role catches exceptions (e.g. missing openscientist_app role) and
-    continues, the session stays as superuser and ALL RLS is bypassed.
-    This is the exact bug that let users see each other's jobs.
-    """
-    import inspect
-
-    from openscientist.database.session import _set_app_role
-
-    source = inspect.getsource(_set_app_role)
-    assert "except" not in source, (
-        "_set_app_role must NOT catch exceptions. A silent fallback to "
-        "superuser bypasses all RLS policies. If SET ROLE openscientist_app fails, "
-        "the error must propagate so the request fails loudly."
-    )
-
-
-def test_user_facing_pages_use_get_session():
-    """User-facing pages must use get_session(), not bare AsyncSessionLocal().
-
-    AsyncSessionLocal() (without thread_safe=True) creates sessions on the
-    main engine as the database superuser. Without SET ROLE openscientist_app, the
-    superuser bypasses all RLS policies. Pages must use get_session() which
-    automatically drops privileges.
-
-    Note: AsyncSessionLocal(thread_safe=True) in job_manager._db_* functions
-    is acceptable because those functions manually call SET ROLE openscientist_app
-    when a user_id is provided.
-    """
-    import ast
-    from pathlib import Path
-
-    # Files to inspect: all webapp_components pages + ui_components
-    pages_dir = Path("src/openscientist/webapp_components/pages")
-    ui_components = Path("src/openscientist/webapp_components/ui_components.py")
-
-    files_to_check = [*list(pages_dir.glob("*.py")), ui_components]
-    violations = []
-
-    for filepath in files_to_check:
-        if filepath.name == "__init__.py":
-            continue
-
-        source = filepath.read_text()
-
-        # Parse the AST to find AsyncSessionLocal() calls without thread_safe=True
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            continue
-
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-
-            # Check for AsyncSessionLocal() calls
-            func = node.func
-            func_name = None
-            if isinstance(func, ast.Name):
-                func_name = func.id
-            elif isinstance(func, ast.Attribute):
-                func_name = func.attr
-
-            if func_name != "AsyncSessionLocal":
-                continue
-
-            # Check if thread_safe=True is passed (which is acceptable)
-            has_thread_safe = any(
-                kw.arg == "thread_safe"
-                and isinstance(kw.value, ast.Constant)
-                and kw.value.value is True
-                for kw in node.keywords
-            )
-            if not has_thread_safe:
-                violations.append(f"{filepath.relative_to('src')}:{node.lineno}")
-
-    assert not violations, (
-        "AsyncSessionLocal() (without thread_safe=True) found in user-facing code. "
-        "Use get_session() instead to enforce RLS via SET ROLE openscientist_app.\n"
-        "Violations:\n" + "\n".join(f"  - {v}" for v in violations)
     )

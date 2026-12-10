@@ -5,6 +5,8 @@ Tests SkillParser for markdown parsing, GitHubSkillIngester for API interactions
 (with mocking), and LocalSkillIngester.
 """
 
+import io
+import tarfile
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,6 +22,79 @@ from openscientist.skill_ingestion import (
     SkillParseError,
     SkillParser,
 )
+
+# Resolved path to the real skills/ directory at project root
+BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
+
+
+def build_repo_tarball(files: dict[str, str], root: str = "owner-repo-sha") -> bytes:
+    """Build an in-memory tarball matching GitHub's tarball layout."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for path, content in files.items():
+            data = content.encode("utf-8")
+            info = tarfile.TarInfo(name=f"{root}/{path}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def skill_markdown(name: str, *, category: str | None = None, slug: str | None = None) -> str:
+    """A SKILL.md whose category and slug come from its directory unless given."""
+    front = [f"name: {name}"]
+    if category:
+        front.append(f"category: {category}")
+    if slug:
+        front.append(f"slug: {slug}")
+    return "---\n" + "\n".join(front) + f"\n---\n\n# {name}\n"
+
+
+async def sync_github_files(
+    db_session: AsyncSession, source: SkillSource, files: dict[str, str], commit_sha: str
+) -> dict[str, int]:
+    """Sync ``source`` against a repository holding ``files`` at ``commit_sha``."""
+    tarball = build_repo_tarball(files)
+
+    def respond(url: str, **_kwargs: object) -> MagicMock:
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        if "commits" in url:
+            response.json.return_value = {"sha": commit_sha}
+        else:
+            response.content = tarball
+        return response
+
+    ingester = GitHubSkillIngester()
+    with patch.object(ingester, "_get_client") as get_client:
+        client = AsyncMock()
+        client.get.side_effect = respond
+        get_client.return_value = client
+        try:
+            return await ingester.sync_source(db_session, source)
+        finally:
+            await ingester.close()
+
+
+async def github_source(db_session: AsyncSession, name: str, skills_path: str) -> SkillSource:
+    source = SkillSource(
+        name=name,
+        source_type="github",
+        url="https://github.com/K-Dense-AI/scientific-agent-skills",
+        branch="main",
+        skills_path=skills_path,
+        is_enabled=True,
+    )
+    db_session.add(source)
+    await db_session.commit()
+    await db_session.refresh(source)
+    return source
+
+
+async def source_skills(db_session: AsyncSession, source: SkillSource) -> dict[str, Skill]:
+    result = await db_session.execute(
+        select(Skill).where(Skill.source_id == source.id).execution_options(populate_existing=True)
+    )
+    return {skill.slug: skill for skill in result.scalars().all()}
 
 
 class TestSkillParser:
@@ -183,6 +258,28 @@ Content 2
 
         assert parsed1.content_hash != parsed2.content_hash
 
+    def test_builtin_openadmodels_skill_parses_cleanly(self):
+        """Built-in OpenADModels domain skill parses without database or network."""
+        parser = SkillParser()
+        skill_file = BUILTIN_SKILLS_DIR / "domain" / "openadmodels" / "SKILL.md"
+        parsed = parser.parse_file(skill_file)
+        assert parsed.name == "openadmodels"
+        assert parsed.slug == "openadmodels"
+        assert parsed.category == "domain"
+        assert parsed.description is not None
+        assert "\u2014" not in parsed.content
+        for expected in (
+            "search_kb",
+            "override_sources",
+            "check_parameter_swap",
+            "submit_job",
+            "get_job",
+            "over_budget",
+            "NOTHING CHANGES",
+            "simulate_sbml",
+        ):
+            assert expected in parsed.content
+
 
 class TestGitHubSkillIngester:
     """Tests for GitHubSkillIngester with mocked HTTP."""
@@ -237,59 +334,74 @@ class TestGitHubSkillIngester:
         await ingester.close()
 
     @pytest.mark.asyncio
-    async def test_list_skill_files(self):
-        """Test listing skill files from a repo (only SKILL.md files)."""
+    async def test_github_get_sleeps_between_requests(self):
+        """Test that GitHub requests are paced with a minimum delay."""
         ingester = GitHubSkillIngester()
+        ingester._last_request_at = 100.0
 
-        # Simulate K-Dense-style repo structure where each skill is in
-        # its own directory with a SKILL.md file
-        mock_tree = {
-            "tree": [
-                # Valid SKILL.md files in skill directories
-                {
-                    "path": "scientific-skills/biopython/SKILL.md",
-                    "type": "blob",
-                    "sha": "sha1",
-                },
-                {
-                    "path": "scientific-skills/pubchem/SKILL.md",
-                    "type": "blob",
-                    "sha": "sha2",
-                },
-                # Reference files that should be filtered out
-                {
-                    "path": "scientific-skills/biopython/examples.md",
-                    "type": "blob",
-                    "sha": "sha3",
-                },
-                {
-                    "path": "scientific-skills/README.md",
-                    "type": "blob",
-                    "sha": "sha4",
-                },
-                # Wrong directory
-                {"path": "other/tool/SKILL.md", "type": "blob", "sha": "sha5"},
-                # Directory entry, not a blob
-                {"path": "scientific-skills", "type": "tree", "sha": "sha6"},
-            ]
-        }
-
-        with patch.object(ingester, "_get_client") as mock_get_client:
+        with (
+            patch.object(ingester, "_get_client") as mock_get_client,
+            patch("openscientist.skill_ingestion.time.monotonic", return_value=100.25),
+            patch(
+                "openscientist.skill_ingestion.asyncio.sleep", new_callable=AsyncMock
+            ) as mock_sleep,
+        ):
             mock_client = AsyncMock()
-            mock_response = MagicMock()
-            mock_response.json.return_value = mock_tree
-            mock_response.raise_for_status = MagicMock()
+            mock_response = MagicMock(status_code=200, headers={})
             mock_client.get.return_value = mock_response
             mock_get_client.return_value = mock_client
 
-            files = await ingester.list_skill_files("owner", "repo", "main", "scientific-skills")
+            response = await ingester._github_get("https://api.github.com/test")
 
-            # Should only include SKILL.md files in the correct path
-            assert len(files) == 2
-            assert files[0]["path"] == "scientific-skills/biopython/SKILL.md"
-            assert files[1]["path"] == "scientific-skills/pubchem/SKILL.md"
+            assert response is mock_response
+            mock_sleep.assert_awaited_once_with(0.75)
 
         await ingester.close()
+
+    @pytest.mark.asyncio
+    async def test_github_get_retries_after_429(self):
+        """Test that GitHub requests honor Retry-After on 429 responses."""
+        ingester = GitHubSkillIngester()
+
+        with (
+            patch.object(ingester, "_get_client") as mock_get_client,
+            patch("openscientist.skill_ingestion.time.monotonic", side_effect=[1.0, 2.0]),
+            patch(
+                "openscientist.skill_ingestion.asyncio.sleep", new_callable=AsyncMock
+            ) as mock_sleep,
+        ):
+            mock_client = AsyncMock()
+            rate_limited = MagicMock(status_code=429, headers={"Retry-After": "2"})
+            success = MagicMock(status_code=200, headers={})
+            mock_client.get.side_effect = [rate_limited, success]
+            mock_get_client.return_value = mock_client
+
+            response = await ingester._github_get("https://api.github.com/test")
+
+            assert response is success
+            assert mock_client.get.call_count == 2
+            mock_sleep.assert_awaited_once_with(2.0)
+
+        await ingester.close()
+
+    def test_extract_skill_files_from_archive(self):
+        """Test filtering SKILL.md files out of a repository tarball."""
+        ingester = GitHubSkillIngester()
+        archive_bytes = build_repo_tarball(
+            {
+                "scientific-skills/biopython/SKILL.md": "---\nname: BioPython\n---\n",
+                "scientific-skills/biopython/examples.md": "example",
+                "scientific-skills/pubchem/SKILL.md": "---\nname: PubChem\n---\n",
+                "README.md": "repo readme",
+            }
+        )
+
+        files = ingester._extract_skill_files_from_archive(archive_bytes, "scientific-skills")
+
+        assert [file_info["path"] for file_info in files] == [
+            "scientific-skills/biopython/SKILL.md",
+            "scientific-skills/pubchem/SKILL.md",
+        ]
 
     @pytest.mark.asyncio
     async def test_github_ingester_end_to_end_with_kdense_format(
@@ -299,34 +411,12 @@ class TestGitHubSkillIngester:
         """Test end-to-end GitHub skill ingestion with K-Dense format.
 
         Verifies that:
-        - Mocked GitHub API returns tree with SKILL.md files
+        - Mocked GitHub API returns a tarball with SKILL.md files
         - Parser correctly derives category and slug from directory structure
         - Skills are created in database with correct fields
         - Reference files (non-SKILL.md) are filtered out
         """
         ingester = GitHubSkillIngester()
-
-        # Mock tree response (simulating K-Dense repo structure)
-        mock_tree = {
-            "tree": [
-                {
-                    "path": "scientific-skills/biopython/SKILL.md",
-                    "type": "blob",
-                    "sha": "sha1",
-                },
-                {
-                    "path": "scientific-skills/pubchem/SKILL.md",
-                    "type": "blob",
-                    "sha": "sha2",
-                },
-                # Reference file that should be filtered out
-                {
-                    "path": "scientific-skills/biopython/examples.md",
-                    "type": "blob",
-                    "sha": "sha3",
-                },
-            ]
-        }
 
         # Mock skill file contents (K-Dense format: no category in frontmatter)
         biopython_content = """---
@@ -353,6 +443,13 @@ tags:
 
 Access PubChem compound data.
 """
+        tarball_bytes = build_repo_tarball(
+            {
+                "scientific-skills/biopython/SKILL.md": biopython_content,
+                "scientific-skills/pubchem/SKILL.md": pubchem_content,
+                "scientific-skills/biopython/examples.md": "not a skill",
+            }
+        )
 
         def mock_get_response(url, **_kwargs):
             """Return appropriate mock response based on URL."""
@@ -361,14 +458,10 @@ Access PubChem compound data.
 
             if "commits" in url:
                 response.json.return_value = {"sha": "abc123def456"}
-            elif "trees" in url:
-                response.json.return_value = mock_tree
-            elif "biopython/SKILL.md" in url:
-                response.text = biopython_content
-            elif "pubchem/SKILL.md" in url:
-                response.text = pubchem_content
+            elif "tarball" in url:
+                response.content = tarball_bytes
             else:
-                response.text = ""
+                response.content = b""
 
             return response
 
@@ -395,6 +488,8 @@ Access PubChem compound data.
             # Verify stats
             assert stats["created"] == 2
             assert stats["errors"] == 0
+            requested_urls = [call.args[0] for call in mock_client.get.call_args_list]
+            assert all("raw.githubusercontent.com" not in url for url in requested_urls)
 
             # Verify skills were created with correct fields
             stmt = select(Skill).where(Skill.source_id == source.id)
@@ -480,15 +575,15 @@ Access PubChem compound data.
         await db_session.commit()
         await db_session.refresh(source)
 
-        mock_tree: dict[str, list[str]] = {"tree": []}  # Empty tree, no skill files
+        tarball_bytes = build_repo_tarball({})  # Empty archive, no skill files
 
         def mock_get_response(url, **_kwargs):
             response = MagicMock()
             response.raise_for_status = MagicMock()
             if "commits" in url:
                 response.json.return_value = {"sha": "abc123def456"}
-            elif "trees" in url:
-                response.json.return_value = mock_tree
+            elif "tarball" in url:
+                response.content = tarball_bytes
             return response
 
         with patch.object(ingester, "_get_client") as mock_get_client:
@@ -499,7 +594,7 @@ Access PubChem compound data.
             stats = await ingester.sync_source(db_session, source, force=True)
 
             assert "skipped_reason" not in stats
-            # 2 API calls: commit check + tree listing
+            # 2 API calls: commit check + tarball fetch
             assert mock_client.get.call_count == 2
 
         await ingester.close()
@@ -525,15 +620,15 @@ Access PubChem compound data.
         await db_session.commit()
         await db_session.refresh(source)
 
-        mock_tree: dict[str, list[str]] = {"tree": []}  # Empty tree, no skill files
+        tarball_bytes = build_repo_tarball({})  # Empty archive, no skill files
 
         def mock_get_response(url, **_kwargs):
             response = MagicMock()
             response.raise_for_status = MagicMock()
             if "commits" in url:
                 response.json.return_value = {"sha": "new_sha_999"}
-            elif "trees" in url:
-                response.json.return_value = mock_tree
+            elif "tarball" in url:
+                response.content = tarball_bytes
             return response
 
         with patch.object(ingester, "_get_client") as mock_get_client:
@@ -544,10 +639,144 @@ Access PubChem compound data.
             stats = await ingester.sync_source(db_session, source)
 
             assert "skipped_reason" not in stats
-            # 2 API calls: commit check + tree listing
+            # 2 API calls: commit check + tarball fetch
             assert mock_client.get.call_count == 2
 
         await ingester.close()
+
+    @pytest.mark.asyncio
+    async def test_a_renamed_skills_path_moves_existing_skills_in_place(
+        self, db_session: AsyncSession
+    ):
+        source = await github_source(db_session, "Renamed Path", "scientific-skills")
+        names = {"biopython": "BioPython", "pubchem": "PubChem"}
+        await sync_github_files(
+            db_session,
+            source,
+            {f"scientific-skills/{d}/SKILL.md": skill_markdown(n) for d, n in names.items()},
+            "sha-before-rename",
+        )
+        ids = {slug: skill.id for slug, skill in (await source_skills(db_session, source)).items()}
+
+        source.skills_path = "skills"
+        source.last_commit_sha = None
+        await db_session.commit()
+        stats = await sync_github_files(
+            db_session,
+            source,
+            {f"skills/{d}/SKILL.md": skill_markdown(n) for d, n in names.items()},
+            "sha-after-rename",
+        )
+
+        assert (stats["created"], stats["updated"], stats["errors"]) == (0, 2, 0)
+        skills = await source_skills(db_session, source)
+        assert {slug: skill.id for slug, skill in skills.items()} == ids
+        assert {skill.source_path for skill in skills.values()} == {
+            "skills/biopython/SKILL.md",
+            "skills/pubchem/SKILL.md",
+        }
+        assert {(skill.is_enabled, skill.version) for skill in skills.values()} == {(True, 1)}
+        assert source.last_commit_sha == "sha-after-rename"
+
+    @pytest.mark.asyncio
+    async def test_an_edited_skill_updates_in_place_with_a_new_version(
+        self, db_session: AsyncSession
+    ):
+        source = await github_source(db_session, "Edited Source", "skills")
+        await sync_github_files(
+            db_session, source, {"skills/rdkit/SKILL.md": skill_markdown("RDKit")}, "sha-1"
+        )
+        before = (await source_skills(db_session, source))["rdkit"]
+        before_id = before.id
+
+        stats = await sync_github_files(
+            db_session, source, {"skills/rdkit/SKILL.md": skill_markdown("RDKit 2")}, "sha-2"
+        )
+
+        assert (stats["updated"], stats["unchanged"]) == (1, 0)
+        after = (await source_skills(db_session, source))["rdkit"]
+        assert (after.id, after.name, after.version, after.commit_sha) == (
+            before_id,
+            "RDKit 2",
+            2,
+            "sha-2",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_colliding_file_is_an_error_and_the_rest_still_sync(
+        self, db_session: AsyncSession
+    ):
+        other = await github_source(db_session, "Other Source", "skills")
+        await sync_github_files(
+            db_session, other, {"skills/pubchem/SKILL.md": skill_markdown("PubChem")}, "sha-other"
+        )
+        source = await github_source(db_session, "Colliding Source", "skills")
+
+        stats = await sync_github_files(
+            db_session,
+            source,
+            {
+                "skills/biopython/SKILL.md": skill_markdown("BioPython"),
+                "skills/pubchem/SKILL.md": skill_markdown("PubChem again"),
+                "skills/rdkit/SKILL.md": skill_markdown("RDKit"),
+            },
+            "sha-collision",
+        )
+
+        assert (stats["created"], stats["errors"]) == (2, 1)
+        assert set(await source_skills(db_session, source)) == {"biopython", "rdkit"}
+        assert (await source_skills(db_session, other))["pubchem"].name == "PubChem"
+        assert source.last_commit_sha == "sha-collision"
+
+    @pytest.mark.asyncio
+    async def test_two_files_naming_one_skill_never_trade_the_row(self, db_session: AsyncSession):
+        source = await github_source(db_session, "Duplicate Names", "skills")
+        files = {
+            "skills/a/SKILL.md": skill_markdown("First", category="tools", slug="shared"),
+            "skills/b/SKILL.md": skill_markdown("Second", category="tools", slug="shared"),
+        }
+
+        first = await sync_github_files(db_session, source, files, "sha-1")
+        owner = (await source_skills(db_session, source))["shared"]
+        second = await sync_github_files(db_session, source, files, "sha-2")
+
+        assert (first["created"], first["errors"]) == (1, 1)
+        assert (second["updated"], second["errors"]) == (0, 1)
+        after = (await source_skills(db_session, source))["shared"]
+        assert (after.id, after.source_path) == (owner.id, owner.source_path)
+
+    @pytest.mark.asyncio
+    async def test_a_skill_gone_from_the_commit_is_disabled_until_it_returns(
+        self, db_session: AsyncSession
+    ):
+        source = await github_source(db_session, "Shrinking Source", "skills")
+        everything = {
+            "skills/biopython/SKILL.md": skill_markdown("BioPython"),
+            "skills/pubchem/SKILL.md": skill_markdown("PubChem"),
+            "skills/rdkit/SKILL.md": skill_markdown("RDKit"),
+        }
+        await sync_github_files(db_session, source, everything, "sha-all")
+        ids = {slug: skill.id for slug, skill in (await source_skills(db_session, source)).items()}
+
+        await sync_github_files(
+            db_session,
+            source,
+            {
+                "skills/biopython/SKILL.md": skill_markdown("BioPython"),
+                "skills/rdkit/SKILL.md": "no frontmatter, so this file fails to parse",
+            },
+            "sha-without-pubchem",
+        )
+        enabled = {
+            slug: s.is_enabled for slug, s in (await source_skills(db_session, source)).items()
+        }
+        assert enabled == {"biopython": True, "pubchem": False, "rdkit": True}
+
+        await sync_github_files(db_session, source, everything, "sha-all-again")
+        skills = await source_skills(db_session, source)
+        assert {slug: (s.id, s.is_enabled) for slug, s in skills.items()} == {
+            slug: (skill_id, True) for slug, skill_id in ids.items()
+        }
 
 
 class TestLocalSkillIngester:
@@ -660,3 +889,66 @@ class TestLocalSkillIngester:
 
         with pytest.raises(ValueError, match="not a local source"):
             await ingester.sync_source(db_session, source)
+
+
+class TestBuiltinSkillsIngestion:
+    """Integration tests for loading the real built-in skills from skills/."""
+
+    @pytest.mark.asyncio
+    async def test_builtin_skills_load(self, db_session: AsyncSession):
+        """Test that all built-in SKILL.md files ingest successfully."""
+        assert BUILTIN_SKILLS_DIR.is_dir(), f"skills dir not found: {BUILTIN_SKILLS_DIR}"
+
+        source = SkillSource(
+            name="Built-in Skills Integration Test",
+            source_type="local",
+            path=str(BUILTIN_SKILLS_DIR),
+            is_enabled=True,
+        )
+        db_session.add(source)
+        await db_session.commit()
+        await db_session.refresh(source)
+
+        ingester = LocalSkillIngester()
+        stats = await ingester.sync_source(db_session, source)
+
+        assert stats["errors"] == 0
+        assert stats["created"] == 11
+
+        # Verify all expected slugs are present
+        stmt = select(Skill).where(Skill.source_id == source.id)
+        result = await db_session.execute(stmt)
+        skills = {s.slug: s for s in result.scalars().all()}
+
+        expected_slugs = {
+            "data-science",
+            "genomics",
+            "jgi-lakehouse",
+            "kbase-query",
+            "metabolomics",
+            "openadmodels",
+            "phenix-tools-reference",
+            "hypothesis-generation",
+            "prioritization",
+            "result-interpretation",
+            "stopping-criteria",
+        }
+        assert set(skills.keys()) == expected_slugs
+
+        # Verify 7 domain + 4 workflow category split
+        domain_skills = [s for s in skills.values() if s.category == "domain"]
+        workflow_skills = [s for s in skills.values() if s.category == "workflow"]
+        assert len(domain_skills) == 7
+        assert len(workflow_skills) == 4
+
+        # Spot-check one skill's metadata
+        genomics = skills["genomics"]
+        assert genomics.name == "genomics"
+        assert genomics.description == "Genomics and transcriptomics analysis strategies"
+
+        phenix_reference = skills["phenix-tools-reference"]
+        assert phenix_reference.name == "phenix-tools-reference"
+        assert (
+            phenix_reference.description
+            == "Reference of available Phenix commands for structural biology analysis"
+        )

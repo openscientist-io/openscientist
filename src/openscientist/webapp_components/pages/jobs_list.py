@@ -2,11 +2,13 @@
 
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.auth import (
     can_current_user_start_jobs,
@@ -14,61 +16,150 @@ from openscientist.auth import (
     is_current_user_admin,
     require_auth,
 )
+from openscientist.budget import format_spend, job_spends
 from openscientist.database.models import Job, JobShare, User
+from openscientist.database.models.finding import Finding
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_admin_session, get_session_ctx
-from openscientist.job.types import JobStatus
+from openscientist.job.types import JobStatus, completed_iterations
 from openscientist.providers import check_provider_config
-from openscientist.webapp_components.ui_components import (
-    render_actions_slot_with_delete,
+from openscientist.webapp_components.components.banners import (
     render_config_error_banner,
-    render_delete_dialog,
-    render_job_id_slot,
-    render_navigator,
     render_pending_approval_notice,
+)
+from openscientist.webapp_components.components.common import (
+    DEFAULT_LANGUAGE,
     render_permission_badge_slot,
-    render_share_dialog,
     render_stat_badges,
+)
+from openscientist.webapp_components.components.dialogs import (
+    owned_job_for_caller,
+    render_delete_dialog,
+    render_share_dialog,
+)
+from openscientist.webapp_components.components.job_table import (
+    render_actions_slot_with_delete,
+    render_cost_slot,
+    render_job_id_slot,
+    render_question_slot,
     render_status_cell_slot,
 )
-from openscientist.webapp_components.utils import setup_timer_cleanup
+from openscientist.webapp_components.components.navigation import render_navigator
+from openscientist.webapp_components.utils import session_checked_timer
 
 logger = logging.getLogger(__name__)
 
+#: The research question wraps and clamps to three lines, the Job ID and the
+#: stat columns drop out under 640px, so the table never runs past a phone
+#: screen. The question cell opens the job, which stands in for the Job ID
+#: badge on narrow screens, and its tooltip carries the full question.
+_JOBS_TABLE_STYLES = """
+<style>
+.os-jobs-question {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: justify;
+  -webkit-hyphens: auto;
+  hyphens: auto;
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .os-jobs-table .os-hide-phone { display: none; }
+}
+</style>
+"""
+
+#: A column that drops out on a phone, its cells and its header alike.
+_HIDE_ON_PHONE = {"classes": "os-hide-phone", "headerClasses": "os-hide-phone"}
+
 _OWNED_COLUMNS = [
-    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left"},
+    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left", **_HIDE_ON_PHONE},
     {"name": "question", "label": "Research Question", "field": "question", "align": "left"},
     {"name": "status", "label": "Status", "field": "status", "align": "center"},
-    {"name": "iterations", "label": "Iterations", "field": "iterations", "align": "center"},
-    {"name": "findings", "label": "Findings", "field": "findings", "align": "center"},
-    {"name": "created", "label": "Created", "field": "created", "align": "left"},
+    {
+        "name": "iterations",
+        "label": "Iterations",
+        "field": "iterations",
+        "align": "center",
+        **_HIDE_ON_PHONE,
+    },
+    {
+        "name": "findings",
+        "label": "Findings",
+        "field": "findings",
+        "align": "center",
+        **_HIDE_ON_PHONE,
+    },
+    {"name": "cost", "label": "Cost", "field": "cost", "align": "center", **_HIDE_ON_PHONE},
+    {"name": "created", "label": "Created", "field": "created", "align": "left", **_HIDE_ON_PHONE},
     {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
 
 _SHARED_COLUMNS = [
-    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left"},
+    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left", **_HIDE_ON_PHONE},
     {"name": "question", "label": "Research Question", "field": "question", "align": "left"},
-    {"name": "owner", "label": "Owner", "field": "owner", "align": "left"},
-    {"name": "permission", "label": "Permission", "field": "permission", "align": "center"},
+    {"name": "owner", "label": "Owner", "field": "owner", "align": "left", **_HIDE_ON_PHONE},
+    {
+        "name": "permission",
+        "label": "Permission",
+        "field": "permission",
+        "align": "center",
+        **_HIDE_ON_PHONE,
+    },
     {"name": "status", "label": "Status", "field": "status", "align": "center"},
-    {"name": "iterations", "label": "Iterations", "field": "iterations", "align": "center"},
-    {"name": "findings", "label": "Findings", "field": "findings", "align": "center"},
+    {
+        "name": "iterations",
+        "label": "Iterations",
+        "field": "iterations",
+        "align": "center",
+        **_HIDE_ON_PHONE,
+    },
+    {
+        "name": "findings",
+        "label": "Findings",
+        "field": "findings",
+        "align": "center",
+        **_HIDE_ON_PHONE,
+    },
+    {"name": "cost", "label": "Cost", "field": "cost", "align": "center", **_HIDE_ON_PHONE},
     {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
 
 
-def _truncate_question(question: str, limit: int = 50) -> str:
-    """Truncate long research question text for table display."""
-    if len(question) > limit:
-        return question[:limit] + "..."
-    return question
+async def _batch_findings_counts(session: AsyncSession, job_ids: list[UUID]) -> dict[UUID, int]:
+    """Batch-fetch findings counts for multiple jobs in one query."""
+    if not job_ids:
+        return {}
+    stmt = (
+        select(Finding.job_id, func.count())
+        .where(Finding.job_id.in_(job_ids))
+        .group_by(Finding.job_id)
+    )
+    result = await session.execute(stmt)
+    return {job_id: count for job_id, count in result.all()}
 
 
-def _render_badges(badges_container: ui.element, jobs: list[Any]) -> None:
-    """Render aggregate job counters."""
+def _render_badges(
+    badges_container: ui.element,
+    jobs: list[Job],
+    spends: dict[UUID, float],
+    badge_counts: dict[str, object],
+) -> None:
+    """Render aggregate job counters and the user's total spend, skipping the
+    rebuild when what a previous render showed stays unchanged."""
     status_counts = {
-        status.value: sum(1 for job in jobs if job.status == status) for status in JobStatus
+        status.value: sum(1 for job in jobs if job.status == status.value) for status in JobStatus
     }
+    total_cost = format_spend(sum(spends.get(job.id, 0.0) for job in jobs))
+    shown: dict[str, object] = {**status_counts, "total_cost": total_cost}
+    if shown == badge_counts:
+        return
+    badge_counts.clear()
+    badge_counts.update(shown)
     badges_container.clear()
     with badges_container:
         render_stat_badges(
@@ -76,6 +167,7 @@ def _render_badges(badges_container: ui.element, jobs: list[Any]) -> None:
                 ("Total Jobs", len(jobs), ""),
                 ("Running", status_counts.get("running", 0), "blue"),
                 ("Completed", status_counts.get("completed", 0), "green"),
+                ("Total Cost", total_cost, "green"),
             ]
         )
 
@@ -104,45 +196,50 @@ async def _fetch_shared_jobs(current_user_id: str) -> list[tuple[Job, User, JobS
         return list(result.tuples().all())
 
 
-def _owned_rows(job_manager: Any, db_jobs: list[Job]) -> list[dict[str, Any]]:
+def _owned_rows(
+    db_jobs: list[Job], findings_counts: dict[UUID, int], spends: dict[UUID, float]
+) -> list[dict[str, Any]]:
     """Build owned-jobs table rows."""
-    jobs = [job_manager._db_model_to_job_info(model) for model in db_jobs]
     return [
         {
-            "job_id": job.job_id,
-            "question": _truncate_question(job.research_question),
-            "status": job.status.value,
-            "error": job.error or "",
-            "iterations": f"{job.iterations_completed}/{job.max_iterations}",
-            "findings": job.findings_count,
-            "created": job.created_at[:19],
+            "job_id": str(job.id),
+            "question": job.research_question,
+            "status": job.status,
+            "error": job.error_message or "",
+            "iterations": f"{completed_iterations(job.status, job.current_iteration)}/{job.max_iterations}",
+            "findings": findings_counts.get(job.id, 0),
+            "cost": format_spend(spends.get(job.id, 0.0)),
+            "created": job.created_at.isoformat()[:19],
+            "is_public": job.is_public,
             "can_share": True,
             "can_delete": True,
         }
-        for job in jobs
+        for job in db_jobs
     ]
 
 
 def _shared_rows(
-    job_manager: Any,
     shared_jobs: list[tuple[Job, User, JobShare]],
+    findings_counts: dict[UUID, int],
     current_user_is_admin: bool,
+    spends: dict[UUID, float],
 ) -> list[dict[str, Any]]:
     """Build shared-jobs table rows."""
     rows: list[dict[str, Any]] = []
     for job, owner, share in shared_jobs:
-        job_info = job_manager._db_model_to_job_info(job)
         rows.append(
             {
                 "job_id": str(job.id),
-                "question": _truncate_question(job_info.research_question),
+                "question": job.research_question,
                 "owner": owner.name,
                 "permission": share.permission_level,
-                "status": job_info.status.value,
-                "error": job_info.error or "",
-                "iterations": f"{job_info.iterations_completed}/{job_info.max_iterations}",
-                "findings": job_info.findings_count,
-                "created": job_info.created_at[:19],
+                "status": job.status,
+                "error": job.error_message or "",
+                "iterations": f"{completed_iterations(job.status, job.current_iteration)}/{job.max_iterations}",
+                "findings": findings_counts.get(job.id, 0),
+                "cost": format_spend(spends.get(job.id, 0.0)),
+                "created": job.created_at.isoformat()[:19],
+                "is_public": job.is_public,
                 "can_share": False,
                 "can_delete": current_user_is_admin,
             }
@@ -150,78 +247,152 @@ def _shared_rows(
     return rows
 
 
+@dataclass
+class _JobList:
+    """A tab's jobs table, with the empty state and the load error that take its place."""
+
+    table: ui.table
+    empty: ui.element
+    error: ui.label
+    noun: str
+
+    def show(self, rows: list[dict[str, Any]]) -> None:
+        """Show ``rows`` or the empty state when there are none, keeping the wire
+        quiet while the rows a previous load showed stay unchanged."""
+        if rows != self.table.rows:
+            self.table.rows = rows
+            self.table.update()
+        self.table.set_visibility(bool(rows))
+        self.empty.set_visibility(not rows)
+        self.error.set_visibility(False)
+
+    def show_load_error(self) -> None:
+        """Say the list could not be loaded, keeping the rows a previous load showed."""
+        if self.table.rows:
+            self.error.set_text(
+                f"Couldn't refresh {self.noun}. Showing the last list loaded, retrying."
+            )
+        else:
+            self.error.set_text(f"Couldn't load {self.noun}. Retrying.")
+        self.error.set_visibility(True)
+        self.table.set_visibility(bool(self.table.rows))
+        self.empty.set_visibility(False)
+
+
 async def _refresh_owned_jobs(
     *,
-    job_manager: Any,
     current_user_id: str,
     badges_container: ui.element,
-    table: ui.table,
+    badge_counts: dict[str, object],
+    view: _JobList,
 ) -> None:
     """Refresh owned jobs table and summary badges."""
     try:
         db_jobs = await _fetch_owned_jobs(current_user_id)
-        jobs = [job_manager._db_model_to_job_info(model) for model in db_jobs]
-        _render_badges(badges_container, jobs)
-        table.rows = _owned_rows(job_manager, db_jobs)
-        table.update()
+        async with get_session_ctx() as session:
+            user_uuid = UUID(current_user_id)
+            await set_current_user(session, user_uuid)
+            job_ids = [j.id for j in db_jobs]
+            findings_counts = await _batch_findings_counts(session, job_ids)
+            spends = await job_spends(session, job_ids)
     except Exception as exc:
         logger.error("Failed to load jobs: %s", exc, exc_info=True)
+        view.show_load_error()
+        return
+    _render_badges(badges_container, db_jobs, spends, badge_counts)
+    view.show(_owned_rows(db_jobs, findings_counts, spends))
 
 
 async def _refresh_shared_jobs(
     *,
-    job_manager: Any,
     current_user_id: str,
     current_user_is_admin: bool,
-    table: ui.table,
+    view: _JobList,
 ) -> None:
     """Refresh shared jobs table."""
     try:
         shared_jobs = await _fetch_shared_jobs(current_user_id)
-        table.rows = _shared_rows(job_manager, shared_jobs, current_user_is_admin)
-        table.update()
+        job_ids = [job.id for job, _, _ in shared_jobs]
+        async with get_admin_session() as session:
+            findings_counts = await _batch_findings_counts(session, job_ids)
+        # The spend is the recipient's view of the ledger, so it reads on the
+        # recipient's own RLS session.
+        async with get_session_ctx() as session:
+            await set_current_user(session, UUID(current_user_id))
+            spends = await job_spends(session, job_ids)
     except Exception as exc:
         logger.error("Failed to load shared jobs: %s", exc, exc_info=True)
+        view.show_load_error()
+        return
+    view.show(_shared_rows(shared_jobs, findings_counts, current_user_is_admin, spends))
 
 
-def _show_share_dialog(job_id: str) -> None:
-    """Open share dialog."""
+def _render_load_error(marker: str) -> ui.label:
+    """A hidden line where a failed load of a tab's list is reported."""
+    error = ui.label().classes("w-full text-negative").mark(marker)
+    error.set_visibility(False)
+    return error
+
+
+def _render_empty_state(
+    marker: str, title: str, hint: str, *, new_job: bool, icon: str
+) -> ui.element:
+    """A hidden placeholder shown in place of a tab's table while it has no rows."""
+    with ui.column().classes("w-full items-center gap-2 py-12").mark(marker) as empty:
+        ui.icon(icon, size="lg").classes("text-grey-5")
+        ui.label(title).classes("text-h6")
+        ui.label(hint).classes("text-grey-7")
+        if new_job:
+            ui.button("New job", icon="add", on_click=lambda: ui.navigate.to("/new"))
+    empty.set_visibility(False)
+    return empty
+
+
+async def _show_share_dialog(job_id: str) -> None:
+    """Open the share dialog when the caller owns the job the event names."""
+    if await owned_job_for_caller(job_id, get_current_user_id()) is None:
+        return
     dialog = render_share_dialog(job_id)
-    dialog.open()
+    await dialog.open()
 
 
-def _show_delete_dialog(
+async def _show_delete_dialog(
     *,
     job_id: str,
     job_manager: Any,
     on_deleted: Callable[[], Awaitable[None] | None],
 ) -> None:
-    """Open delete confirmation dialog and refresh table on success."""
+    """Open the delete confirmation dialog when the caller owns the job the
+    event names, and refresh the table on success. A missing job and another
+    user's job both open nothing, so the event reveals neither."""
+    if await owned_job_for_caller(job_id, get_current_user_id()) is None:
+        return
     dialog = render_delete_dialog(job_id, job_manager, on_deleted=on_deleted)
-    dialog.open()
+    await dialog.open()
 
 
 @ui.page("/jobs")
 @require_auth
-def jobs_page() -> None:
+async def jobs_page() -> None:
     """Jobs list page."""
     from openscientist import web_app
 
     job_manager = web_app.get_job_manager()
     is_configured, provider_name, config_errors = check_provider_config()
-    _active_timers = setup_timer_cleanup()
     current_user_is_admin = is_current_user_admin()
     current_user_id = get_current_user_id()
     assert current_user_id is not None
     can_start_jobs = can_current_user_start_jobs()
 
     render_navigator(active_page="jobs", show_new_job=is_configured)
+    ui.add_head_html(_JOBS_TABLE_STYLES)
     if not is_configured:
         render_config_error_banner(provider_name, config_errors)
     if not can_start_jobs:
         render_pending_approval_notice()
 
     badges_container = ui.row().classes("w-full")
+    owned_badge_counts: dict[str, object] = {}
 
     with ui.tabs().classes("w-full") as tabs:
         my_jobs_tab = ui.tab("My Jobs", icon="work")
@@ -229,24 +400,39 @@ def jobs_page() -> None:
 
     with ui.tab_panels(tabs, value=my_jobs_tab).classes("w-full"):
         with ui.tab_panel(my_jobs_tab):
-            my_jobs_table = ui.table(
-                columns=_OWNED_COLUMNS,
-                rows=[],
-                row_key="job_id",
-                pagination=10,
-            ).classes("w-full")
+            my_jobs_error = _render_load_error("owned-jobs-load-error")
+            my_jobs_empty = _render_empty_state(
+                "owned-jobs-empty",
+                "No jobs yet",
+                "Jobs you start show up here.",
+                new_job=is_configured and can_start_jobs,
+                icon="work_outline",
+            )
+            my_jobs_table = (
+                ui.table(
+                    columns=_OWNED_COLUMNS,
+                    rows=[],
+                    row_key="job_id",
+                    pagination=10,
+                )
+                .classes("w-full os-jobs-table")
+                .props(f"lang={DEFAULT_LANGUAGE}")
+            )
+            my_jobs = _JobList(my_jobs_table, my_jobs_empty, my_jobs_error, "your jobs")
             my_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
+            my_jobs_table.add_slot("body-cell-question", render_question_slot())
             my_jobs_table.add_slot("body-cell-status", render_status_cell_slot())
+            my_jobs_table.add_slot("body-cell-cost", render_cost_slot())
             my_jobs_table.add_slot("body-cell-actions", render_actions_slot_with_delete())
             my_jobs_table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
             my_jobs_table.on("share-job", lambda e: _show_share_dialog(e.args))
 
             async def refresh_my_jobs_table() -> None:
                 await _refresh_owned_jobs(
-                    job_manager=job_manager,
                     current_user_id=current_user_id,
                     badges_container=badges_container,
-                    table=my_jobs_table,
+                    badge_counts=owned_badge_counts,
+                    view=my_jobs,
                 )
 
             my_jobs_table.on(
@@ -257,28 +443,42 @@ def jobs_page() -> None:
                     on_deleted=refresh_my_jobs_table,
                 ),
             )
-            _active_timers.append(ui.timer(0.1, refresh_my_jobs_table, once=True))
-            _active_timers.append(ui.timer(5.0, refresh_my_jobs_table))
 
         with ui.tab_panel(shared_tab):
-            shared_jobs_table = ui.table(
-                columns=_SHARED_COLUMNS,
-                rows=[],
-                row_key="job_id",
-                pagination=10,
-            ).classes("w-full")
+            shared_jobs_error = _render_load_error("shared-jobs-load-error")
+            shared_jobs_empty = _render_empty_state(
+                "shared-jobs-empty",
+                "Nothing shared with you yet",
+                "Jobs other people share with you show up here.",
+                new_job=False,
+                icon="people_outline",
+            )
+            shared_jobs_table = (
+                ui.table(
+                    columns=_SHARED_COLUMNS,
+                    rows=[],
+                    row_key="job_id",
+                    pagination=10,
+                )
+                .classes("w-full os-jobs-table")
+                .props(f"lang={DEFAULT_LANGUAGE}")
+            )
+            shared_jobs = _JobList(
+                shared_jobs_table, shared_jobs_empty, shared_jobs_error, "the shared jobs"
+            )
             shared_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
+            shared_jobs_table.add_slot("body-cell-question", render_question_slot())
             shared_jobs_table.add_slot("body-cell-status", render_status_cell_slot())
             shared_jobs_table.add_slot("body-cell-permission", render_permission_badge_slot())
+            shared_jobs_table.add_slot("body-cell-cost", render_cost_slot())
             shared_jobs_table.add_slot("body-cell-actions", render_actions_slot_with_delete())
             shared_jobs_table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
 
             async def refresh_shared_jobs_table() -> None:
                 await _refresh_shared_jobs(
-                    job_manager=job_manager,
                     current_user_id=current_user_id,
                     current_user_is_admin=current_user_is_admin,
-                    table=shared_jobs_table,
+                    view=shared_jobs,
                 )
 
             shared_jobs_table.on(
@@ -289,5 +489,12 @@ def jobs_page() -> None:
                     on_deleted=refresh_shared_jobs_table,
                 ),
             )
-            _active_timers.append(ui.timer(0.1, refresh_shared_jobs_table, once=True))
-            _active_timers.append(ui.timer(5.0, refresh_shared_jobs_table))
+
+    # NiceGUI sends an async page once it returns, or as soon as anything on it
+    # waits for the browser, which every ui.timer does. Loading before the
+    # timers exist puts the rows into the first HTML. require_auth bounds a
+    # hung database.
+    await refresh_my_jobs_table()
+    await refresh_shared_jobs_table()
+    session_checked_timer(5.0, refresh_my_jobs_table, current_user_id)
+    session_checked_timer(5.0, refresh_shared_jobs_table, current_user_id)

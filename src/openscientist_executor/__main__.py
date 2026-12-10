@@ -5,11 +5,16 @@ Reads execution requests from stdin JSON and writes execution results to stdout 
 """
 
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
 
-from openscientist.code_executor import (
+# Plots and metadata land in the job's provenance dir, so they must stay
+# group-readable and never world-readable.
+os.umask(0o007)
+
+from openscientist.code_executor import (  # noqa: E402
     execute_code,
     execute_rust_code,
     execute_sparql_code,
@@ -26,7 +31,7 @@ def main():
         code = input_data.get("code", "")
         language = input_data.get("language", "python")
         data_path = input_data.get("data_path")
-        output_dir = Path(input_data.get("output_dir", "/output"))
+        output_dir = Path(input_data["output_dir"])
         timeout = input_data.get("timeout", 60)
         description = input_data.get("description", "")
         iteration = input_data.get("iteration", 0)
@@ -81,7 +86,6 @@ def main():
         }
         json.dump(error_result, sys.stdout)
         sys.stdout.flush()
-        sys.exit(1)
 
 
 if __name__ == "__main__":

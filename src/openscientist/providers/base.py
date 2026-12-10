@@ -1,17 +1,105 @@
-"""
-Base provider interface and shared types.
-"""
+"""Provider base hierarchy (two-axis Provider x Agent model)."""
 
+from __future__ import annotations
+
+import abc
+import enum
+import inspect
 import logging
-from abc import ABC, abstractmethod
+import os
+import re
+from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, TypedDict
 
-from openscientist.exceptions import ProviderError
-from openscientist.settings import get_settings
+from pydantic import ValidationError
+
+from openscientist.models import ModelProfile, default_model_profile, probed_model_profile
+from openscientist.settings import ProviderSettings, get_settings
+
+from . import pricing
+from ._env_cleanup import clear_env_vars, clear_provider_mode_flags
+
+if TYPE_CHECKING:
+    import requests
 
 logger = logging.getLogger(__name__)
+
+
+def env_from_pairs(pairs: list[tuple[str, str | None]]) -> dict[str, str]:
+    """Build an env dict from (name, value) pairs, dropping empty values."""
+    return {key: value for key, value in pairs if value}
+
+
+class OmpModelEntry(TypedDict):
+    """One model row in an omp ``models.yml`` provider block."""
+
+    id: str
+    name: str
+    contextWindow: int
+    maxTokens: int
+    reasoning: bool
+    input: list[str]
+
+
+class OmpProviderEntry(TypedDict):
+    """One provider block in an omp ``models.yml``."""
+
+    baseUrl: str
+    auth: str
+    api: str
+    models: list[OmpModelEntry]
+    apiKey: NotRequired[str]
+
+
+class OmpModelCatalog(TypedDict):
+    """The whole ``models.yml`` document."""
+
+    providers: dict[str, OmpProviderEntry]
+
+
+def self_hosted_omp_model_catalog(
+    *,
+    provider_id: str,
+    name: str,
+    base_url: str,
+    model_id: str,
+    context_window: int,
+    api_key: str | None,
+    max_output_tokens: int = 32768,
+) -> OmpModelCatalog:
+    """An omp ``models.yml`` declaring a self-hosted model.
+
+    omp resolves ``--model`` against its own catalog, which ships hosted APIs
+    only, so a self-hosted server's model cannot be selected until it is
+    declared.
+    ``auth`` accepts only apiKey, none or oauth.
+    """
+    entry: OmpProviderEntry = {
+        "baseUrl": base_url,
+        "auth": "apiKey" if api_key else "none",
+        "api": "openai-completions",
+        "models": [
+            {
+                "id": model_id,
+                "name": name,
+                "contextWindow": context_window,
+                "maxTokens": max_output_tokens,
+                "reasoning": True,
+                "input": ["text"],
+            }
+        ],
+    }
+    if api_key:
+        entry["apiKey"] = api_key
+    return {"providers": {provider_id: entry}}
+
+
+def month_start(now: datetime) -> datetime:
+    """The start of ``now``'s calendar month in UTC, where the monthly limit resets."""
+    return now.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
 @dataclass
@@ -20,37 +108,251 @@ class CostInfo:
 
     provider_name: str
 
-    # Total project spending (all time)
+    # Spend since month_start(), and over the last recent_period_hours.
     # None = unknown/unavailable (e.g., permissions error)
-    total_spend_usd: float | None
-
-    # Recent spending (configurable time window)
-    # None = unknown/unavailable (e.g., permissions error)
+    month_spend_usd: float | None
     recent_spend_usd: float | None
-    recent_period_hours: int  # e.g., 24 for "last 24h"
-
-    # Budget tracking (optional - provider-specific)
+    recent_period_hours: int
     budget_limit_usd: float | None = None
     budget_remaining_usd: float | None = None
-
-    # Data freshness
     last_updated: datetime = field(default_factory=lambda: datetime.now(UTC))
     data_lag_note: str | None = None  # e.g., "Data current as of 6:35 AM ET"
-
-    # Provider-specific extras
     key_expires: str | None = None  # CBORG only
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @classmethod
+    def unavailable(cls, provider_name: str, note: str, lookback_hours: int) -> CostInfo:
+        """A CostInfo whose spend is unknown, with ``note`` saying why."""
+        return cls(
+            provider_name=provider_name,
+            month_spend_usd=None,
+            recent_spend_usd=None,
+            recent_period_hours=lookback_hours,
+            data_lag_note=note,
+        )
 
-class BaseProvider(ABC):
-    """Abstract base class for model providers."""
+
+class UpstreamSigning(abc.ABC):
+    """How the LLM proxy signs the requests it forwards to the real upstream.
+
+    The signing owns the upstream credential (a fixed header set today, the
+    web's GCP credential for Vertex), which the job container must never see.
+    """
+
+    @abc.abstractmethod
+    def credential_headers(
+        self, *, method: str, path: str, query: str, body: bytes
+    ) -> dict[str, str]:
+        """The upstream auth headers to send, replacing any the container sent."""
+
+    def upstream_url(self, *, base_url: str, path: str, query: str) -> str:
+        """The full upstream URL for a forwarded request, ``base_url`` with the
+        path and query appended. A signing overrides it when the request's path
+        names a host other than ``base_url``'s (a per-region Vertex endpoint)."""
+        url = f"{base_url}{path}"
+        return f"{url}?{query}" if query else url
+
+    def upstream_websocket_url(self, *, base_url: str, path: str, query: str) -> str:
+        """The websocket form of the upstream URL for an upgraded request: the
+        same URL with the scheme switched to ``wss``/``ws``, as the codex client
+        builds it for its Responses websocket."""
+        url = self.upstream_url(base_url=base_url, path=path, query=query)
+        if url.startswith("https://"):
+            return "wss://" + url.removeprefix("https://")
+        if url.startswith("http://"):
+            return "ws://" + url.removeprefix("http://")
+        return url
+
+
+class UpstreamCredentialError(RuntimeError):
+    """The upstream credential a signing owns is unusable (a rejected refresh
+    grant, an unreadable file). The proxy refuses the request instead of
+    forwarding it, and the harness surfaces the failure through its own path."""
+
+
+@dataclass(frozen=True)
+class StaticHeadersSigning(UpstreamSigning):
+    """A fixed set of upstream headers, for a provider that authenticates with
+    a key rather than a per-request signature."""
+
+    headers: dict[str, str]
+
+    def credential_headers(
+        self, *, method: str, path: str, query: str, body: bytes
+    ) -> dict[str, str]:
+        return dict(self.headers)
+
+
+@dataclass(frozen=True)
+class LlmUpstream:
+    """The real endpoint and its signing, which the LLM proxy forwards to."""
+
+    base_url: str
+    signing: UpstreamSigning
+
+
+class AirgapEgress(enum.Enum):
+    """How the job container reaches the LLM under air-gap, deciding the firewall allowlist."""
+
+    PROXY = "proxy"
+    UNSUPPORTED = "unsupported"
+
+
+@dataclass(frozen=True)
+class AirgapPosture:
+    """A provider's air-gapped egress posture for the active configuration."""
+
+    mode: AirgapEgress
+    reason: str = ""
+
+
+# Injected into the job container so codex's in-container config.toml points its
+# base_url at the proxy (codex has no base-URL env var, unlike the Claude CLI).
+LLM_PROXY_URL_ENV = "OPENSCIENTIST_LLM_PROXY_URL"
+
+
+@dataclass(frozen=True)
+class HostMount:
+    """A host path compose mounts into the web at ``container_path`` and hands
+    the web as the ``alias`` setting."""
+
+    alias: str
+    container_path: str
+
+
+@dataclass(frozen=True)
+class SetupQuestion:
+    """One env variable the setup wizard asks about this provider, in ask order.
+
+    A question with ``mount`` asks the host path compose mounts, and its answer
+    stands for the mounted setting wherever the host validates or checks it.
+    """
+
+    env: str
+    kind: str = "text"  # text, secret or path
+    help: str | None = None
+    mount: HostMount | None = None
+
+
+#: Groups of settings aliases that exclude each other, each member a tuple of
+#: aliases set together.
+Alternatives = tuple[tuple[tuple[str, ...], ...], ...]
+
+
+@dataclass(frozen=True)
+class LiveCheckResult:
+    """The setup wizard's live check outcome.
+
+    ``detail`` is the human-readable result shown to the installer and must
+    never contain a secret.
+    """
+
+    ok: bool
+    detail: str = ""
+
+
+@contextmanager
+def _answers_env(values: Mapping[str, str]):
+    """Hold the wizard's answers in the process environment for the duration of a check."""
+    previous = {key: os.environ.get(key) for key in values}
+    try:
+        for key, value in values.items():
+            if value:
+                os.environ[key] = value
+            else:
+                os.environ.pop(key, None)
+        yield
+    finally:
+        for key, old_value in previous.items():
+            if old_value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old_value
+
+
+# The longest provider error message a failed live check repeats.
+_REASON_MAX_CHARS = 300
+
+
+def _failure_reason(resp: requests.Response, headers: Mapping[str, str]) -> str:
+    """The provider's error message from a failed response as `` (reason)``, or
+    an empty string, with every credential the request carried redacted."""
+    try:
+        payload = resp.json()
+    except ValueError:
+        return ""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return ""
+    for value in headers.values():
+        for secret in {value, *value.split()}:
+            if len(secret) >= 8:
+                message = message.replace(secret, "<redacted>")
+    return f" ({' '.join(message.split())[:_REASON_MAX_CHARS]})"
+
+
+def _listing_live_check(url: str, headers: dict[str, str], what: str) -> LiveCheckResult:
+    """One free model-listing call: reachability plus a sane response body."""
+    import requests
+
+    try:
+        resp = requests.get(url, headers=headers, timeout=10)
+    except requests.RequestException as exc:
+        return LiveCheckResult(ok=False, detail=f"Could not reach {what}: {exc}")
+    if not 200 <= resp.status_code < 300:
+        return LiveCheckResult(
+            ok=False,
+            detail=f"{what} listing returned HTTP {resp.status_code}"
+            f"{_failure_reason(resp, headers)}.",
+        )
+    try:
+        payload = resp.json()
+    except ValueError:
+        return LiveCheckResult(ok=False, detail=f"{what} listing returned a non-JSON body.")
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, list):
+        return LiveCheckResult(ok=True, detail=f"Reached {what} ({len(data)} models).")
+    return LiveCheckResult(ok=True, detail=f"Reached {what}.")
+
+
+def _completion_live_check(
+    url: str, headers: dict[str, str], body: dict[str, object], what: str
+) -> LiveCheckResult:
+    """One minimal billed completion (max_tokens 1) as the live check."""
+    import requests
+
+    try:
+        resp = requests.post(url, headers=headers, json=body, timeout=30)
+    except requests.RequestException as exc:
+        return LiveCheckResult(ok=False, detail=f"Could not reach {what}: {exc}")
+    if not 200 <= resp.status_code < 300:
+        return LiveCheckResult(
+            ok=False,
+            detail=f"{what} check returned HTTP {resp.status_code}{_failure_reason(resp, headers)}.",
+        )
+    return LiveCheckResult(ok=True, detail=f"Reached {what} with a one-token completion.")
+
+
+class Provider(abc.ABC):
+    """A model-hosting service. Family-specific behavior lives on the
+    marker subclasses below; configuration validation and cost/budget
+    tracking are shared here."""
+
+    #: Credential keys may reach a proxied container only as explicit placeholders.
+    credential_env_keys: ClassVar[tuple[str, ...]] = ()
+
+    #: When ``proxy_env_overrides`` routes this provider's LLM traffic
+    #: through the proxy (this env var equals the proxy URL), the keys in
+    #: ``proxied_env_strip_keys`` are dropped from the container env.
+    proxied_env_condition_key: ClassVar[str | None] = None
+    proxied_env_strip_keys: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self) -> None:
-        """Initialize and validate provider configuration."""
-        errors = self._validate_required_config()
+        errors = self.validate_required_config()
         if errors:
             raise ValueError(
-                f"{self.name} provider configuration errors:\n"
+                f"{self.display_name} provider configuration errors:\n"
                 + "\n".join(f"  - {err}" for err in errors)
             )
 
@@ -58,180 +360,568 @@ class BaseProvider(ABC):
         if warnings:
             logger.warning(
                 "%s provider configuration warnings:\n%s",
-                self.name,
+                self.display_name,
                 "\n".join(f"  - {warn}" for warn in warnings),
             )
 
-    @abstractmethod
-    def _validate_required_config(self) -> list[str]:
-        """
-        Validate required configuration.
+    @property
+    @abc.abstractmethod
+    def id(self) -> str:
+        """Stable identifier used by the factory selector."""
 
-        Returns:
-            List of error messages (empty if valid)
+    #: Human-facing name, readable without instantiating (which would validate
+    #: credentials). Enforced in ``__init_subclass__``.
+    display_name: ClassVar[str]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if inspect.isabstract(cls):
+            return
+        if not getattr(cls, "display_name", None) or not isinstance(cls.display_name, str):
+            raise TypeError(
+                f"{cls.__name__} must set `display_name: ClassVar[str]` "
+                "to the provider's human-facing name."
+            )
+
+    @abc.abstractmethod
+    def validate_required_config(self) -> list[str]:
+        """Config errors raised at construction. Forwards to ``config_errors``."""
+
+    @classmethod
+    def config_errors(cls, provider: ProviderSettings) -> list[str]:
+        """Every config error for a settings snapshot, the provider's own and its alternatives'."""
+        return [*cls.required_config_errors(provider), *cls.alternatives_errors(provider)]
+
+    @classmethod
+    def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
+        """Config errors for a settings snapshot, without instantiating."""
+        return []
+
+    @classmethod
+    def setup_questions(cls) -> tuple[SetupQuestion, ...]:
+        """Env variables the setup wizard asks for this provider, in order."""
+        return ()
+
+    @classmethod
+    def setup_alternatives(cls) -> Alternatives:
+        """The settings this provider takes one of, never several together."""
+        return ()
+
+    @classmethod
+    def alternatives_errors(cls, provider: ProviderSettings) -> list[str]:
+        """One error per alternatives group with more than one member set,
+        naming the keys an operator edits in .env."""
+        fields = {info.alias: name for name, info in ProviderSettings.model_fields.items()}
+        env_names = {q.mount.alias: q.env for q in cls.setup_questions() if q.mount}
+        errors = []
+        for group in cls.setup_alternatives():
+            set_members = [
+                " with ".join(env_names.get(alias, alias) for alias in member)
+                for member in group
+                if any(getattr(provider, fields[alias]) for alias in member)
+            ]
+            if len(set_members) > 1:
+                errors.append(
+                    f"{' and '.join(set_members)} are alternatives, so only one may be set. "
+                    "Clear the others in .env, or run `uv run openscientist setup` "
+                    "and answer - to clear them."
+                )
+        return errors
+
+    @classmethod
+    def settings_values(cls, provider_id: str, answers: Mapping[str, str]) -> dict[str, str]:
+        """The wizard's answers as the settings read them on the host, a mounted
+        host path standing for its setting."""
+        values = dict(answers)
+        values["OPENSCIENTIST_PROVIDER"] = provider_id
+        for question in cls.setup_questions():
+            if question.mount:
+                values[question.mount.alias] = answers.get(question.env, "")
+        return values
+
+    @classmethod
+    def setup_answers_errors(cls, provider_id: str, answers: Mapping[str, str]) -> list[str]:
+        """This provider's config errors against a setup wizard's answer set.
+
+        Runs the validation the web runs at startup, holding the answers in the
+        process environment for the duration of the check.
         """
+        values = cls.settings_values(provider_id, answers)
+        # The settings build logs the same errors the wizard will show, so the
+        # wizard's caller only sees its own copy.
+        settings_logger = logging.getLogger("openscientist.settings")
+        previous_level = settings_logger.level
+        settings_logger.setLevel(logging.ERROR)
+        try:
+            with _answers_env(values):
+                try:
+                    settings = ProviderSettings(_env_file=None)
+                except ValidationError as exc:
+                    return [
+                        str(error["msg"]).removeprefix("Value error, ") for error in exc.errors()
+                    ]
+                errors = cls.config_errors(settings)
+                model_error = cls.validate_model_format(settings.model)
+                if model_error:
+                    errors.append(model_error)
+                return errors
+        finally:
+            settings_logger.setLevel(previous_level)
+
+    @classmethod
+    def live_check_billed(cls) -> bool:
+        """Whether the live check makes a billed request (a minimal completion)."""
+        return False
+
+    @classmethod
+    def live_check(cls, provider_id: str, answers: Mapping[str, str]) -> LiveCheckResult:
+        """One real bounded-timeout call against the configured provider.
+
+        Holds the wizard's answers in the process environment only for the
+        duration of the call, then runs the provider-specific check.
+        """
+        values = cls.settings_values(provider_id, answers)
+        settings_logger = logging.getLogger("openscientist.settings")
+        previous_level = settings_logger.level
+        settings_logger.setLevel(logging.ERROR)
+        try:
+            with _answers_env(values):
+                try:
+                    p = ProviderSettings(_env_file=None)
+                except ValidationError as exc:
+                    return LiveCheckResult(
+                        ok=False,
+                        detail="; ".join(str(error["msg"]) for error in exc.errors()),
+                    )
+                return cls._live_check(p)
+        finally:
+            settings_logger.setLevel(previous_level)
+
+    @classmethod
+    def _live_check(cls, p: ProviderSettings) -> LiveCheckResult:
+        """Provider-specific live check against a settings snapshot. Base: none."""
+        return LiveCheckResult(ok=True, detail="No live check for this provider.")
 
     def _validate_optional_config(self) -> list[str]:
-        """
-        Validate optional configuration.
+        """Warning messages for optional misconfiguration."""
+        return []
 
-        Returns:
-            List of warning messages (empty if valid)
-        """
-        return []  # Default: no optional config
-
-    @abstractmethod
-    def setup_environment(self) -> None:
-        """Configure environment variables for Claude CLI."""
-
-    @abstractmethod
+    @abc.abstractmethod
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
-        """
-        Get project spending information.
+        """Project spending information."""
 
-        Args:
-            lookback_hours: Time window for recent_spend_usd
+    def effective_model_name(self) -> str | None:
+        """Model id this provider drives, or None when it defers to an account default."""
+        return None
 
-        Returns:
-            CostInfo with total and recent spend
-        """
+    def model_profile(self) -> ModelProfile:
+        """The active model's profile (mainly its context window).
 
-    def check_budget_limits(self, lookback_hours: int = 24) -> dict[str, Any]:
+        May fetch the litellm database (cached 24 hours), so callers resolve it once
+        per run off the event loop (``AbstractAgent.warm_model_profile``). A pinned
+        window skips the fetch.
         """
-        Check if budget limits are exceeded.
+        override = get_settings().provider.model_context_tokens
+        catalog = None if override else pricing._get_litellm_pricing()
+        return default_model_profile(self.effective_model_name(), override, catalog)
 
-        Returns:
-            {
-                "can_proceed": bool,
-                "warnings": List[str],
-                "errors": List[str]
-            }
+    def probe_context_window(self) -> int | None:
+        """Launched context window from a direct probe, or None (hosted APIs do not probe)."""
+        return None
+
+    def prelaunch_model_context_env(self) -> dict[str, str]:
+        """Window resolved app-side and injected as ``OPENSCIENTIST_MODEL_CONTEXT_TOKENS``,
+        because the proxied container cannot probe a root path like llama.cpp's ``/props``.
+        Empty only when nothing is pinned and the provider does not probe.
         """
+        pinned = get_settings().provider.model_context_tokens
+        if pinned is not None:
+            # Pass the pin on rather than skip it. The container resolves the
+            # window on its own side, so skipping it left the container probing
+            # and silently taking the 8192 fallback.
+            return {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": str(pinned)}
+        window = self.probe_context_window()
+        if not window:
+            return {}
+        return {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": str(window)}
+
+    def llm_upstream(self) -> LlmUpstream | None:
+        """Real endpoint and auth headers for the proxy, or None if not proxied."""
+        return None
+
+    def harness_routing_error(self) -> str | None:
+        """A clear reason the active harness cannot route this provider's proxied traffic, or None."""
+        return None
+
+    def prelaunch_routing_error(self) -> str | None:
+        """A clear reason the container's LLM traffic cannot be served through the proxy, or None; checked at launch."""
+        if self.airgap_egress().mode is not AirgapEgress.PROXY:
+            return None
         try:
-            cost_info = self.get_cost_info(lookback_hours=lookback_hours)
-        except (ProviderError, ValueError, OSError) as e:
-            logger.error("Could not fetch cost info for budget check: %s", e)
-            # If we can't check costs, allow job to proceed but warn
-            return {
-                "can_proceed": True,
-                "warnings": [f"Could not check budget limits: {e}"],
-                "errors": [],
-            }
-
-        warnings = []
-        errors = []
-
-        # If cost data is unavailable, warn but allow job to proceed
-        if cost_info.total_spend_usd is None or cost_info.recent_spend_usd is None:
-            warnings.append(
-                f"Cost data unavailable for budget check. "
-                f"Reason: {cost_info.data_lag_note or 'Unknown'}"
+            upstream = self.llm_upstream()
+        except ValueError as exc:
+            return str(exc)
+        if upstream is None:
+            return (
+                f"{self.display_name} has no credential the LLM proxy can sign "
+                "with; set the provider's auth (an API key, a host login file, "
+                "or OMP_AUTH_HOST_PATH to a vault with a matching login)."
             )
-        else:
-            settings = get_settings()
-            # Check total spend limit
-            max_total = settings.budget.max_project_spend_total_usd
-            if cost_info.total_spend_usd >= max_total:
-                errors.append(
-                    f"Total spend ${cost_info.total_spend_usd:.2f} exceeds limit ${max_total:.2f}"
-                )
+        return self.harness_routing_error()
 
-            # Check 24h spend limit (use settings for default, assumes 24h lookback)
-            max_recent = settings.budget.max_project_spend_24h_usd
-            if cost_info.recent_spend_usd >= max_recent:
-                errors.append(
-                    f"Last {lookback_hours}h spend ${cost_info.recent_spend_usd:.2f} "
-                    f"exceeds limit ${max_recent:.2f}"
-                )
+    def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
+        """Env that routes this provider's LLM calls through the proxy, or {}."""
+        return {}
 
-            # Check warning threshold
-            warn_recent = settings.budget.warn_project_spend_24h_usd
-            if (
-                cost_info.recent_spend_usd >= warn_recent
-                and cost_info.recent_spend_usd < max_recent
-            ):
-                warnings.append(
-                    f"Last {lookback_hours}h spend ${cost_info.recent_spend_usd:.2f} "
-                    f"approaching limit (warning threshold: ${warn_recent:.2f})"
-                )
+    def airgap_egress(self) -> AirgapPosture:
+        """Air-gapped egress posture for the active config, read by the firewall
+        and proxy-start. Pure, no network."""
+        return type(self).airgap_posture(get_settings().provider)
 
-        # Provider-specific budget (e.g., CBORG max_budget)
-        if cost_info.budget_remaining_usd is not None:
-            if cost_info.budget_remaining_usd <= 0:
-                errors.append(
-                    f"{self.name} budget exhausted (${cost_info.budget_limit_usd or 0:.2f} limit)"
-                )
-            elif cost_info.budget_remaining_usd < 10:
-                warnings.append(
-                    f"{self.name} budget low: ${cost_info.budget_remaining_usd:.2f} remaining"
-                )
+    @classmethod
+    def airgap_posture(cls, provider: ProviderSettings) -> AirgapPosture:
+        """Air-gapped egress posture for a settings snapshot, without the full app.
 
-        return {"can_proceed": len(errors) == 0, "warnings": warnings, "errors": errors}
+        The setup wizard evaluates it from the provider's own settings before the
+        database and other app settings exist, so it must not build the full
+        settings. Pure, no network. The default is a provider that cannot be
+        air-gapped; proxied providers override it.
+        """
+        return AirgapPosture(
+            AirgapEgress.UNSUPPORTED,
+            reason=f"{cls.display_name} cannot be air-gapped.",
+        )
 
-    @property
-    @abstractmethod
-    def name(self) -> str:
-        """Provider name for logging/display."""
-
-    @abstractmethod
-    async def send_message(
+    def proxied_container_env(
         self,
-        messages: list[dict[str, str]],
-        system: str | None = None,
-        model: str | None = None,
-        max_tokens: int = 4096,
-    ) -> str:
+        *,
+        proxy_base_url: str,
+        placeholder: str,
+    ) -> dict[str, str]:
+        """Job-container provider env with LLM traffic routed through the proxy."""
+        env = get_settings().provider.get_container_env_vars()
+        overrides = self.proxy_env_overrides(proxy_base_url=proxy_base_url, placeholder=placeholder)
+        env.update(overrides)
+        for key in self.credential_env_keys:
+            if overrides.get(key) != placeholder:
+                env.pop(key, None)
+        if (
+            self.proxied_env_condition_key
+            and env.get(self.proxied_env_condition_key) == proxy_base_url
+        ):
+            for key in self.proxied_env_strip_keys:
+                env.pop(key, None)
+        return env
+
+    @classmethod
+    def container_env(cls, provider: ProviderSettings) -> dict[str, str]:
+        """Agent-container env (auth + routing). Takes ``ProviderSettings`` so it
+        composes without instantiating the provider. Base: none."""
+        return {}
+
+    @abc.abstractmethod
+    def harness_env(self, *, proxy: str | None) -> dict[str, str]:
+        """Env a provider-agnostic harness (omp) needs to reach this provider.
+
+        ``proxy`` is the in-container LLM proxy URL when active, in which case
+        the returned env MUST route the harness at it. A provider nobody has
+        wired must fail loudly, so every concrete provider answers for itself.
+        Returning ``{}`` is valid for a provider that signs its own requests
+        and is reached directly.
         """
-        Send a message using the provider's SDK and return response text.
 
-        This method bypasses the Claude Code CLI and calls the API directly,
-        avoiding the CLI's local pre-flight content filter which can produce
-        false positives on legitimate scientific content.
+    def omp_model_catalog(self, *, context_window: int) -> OmpModelCatalog | None:
+        """``models.yml`` declaring this provider's model to the omp harness, or
+        None when omp's built-in catalog already knows it. Self-hosted providers
+        override because omp cannot resolve ``--model`` for a server it has
+        never heard of. The codex analog is ``codex_config_overrides``.
 
-        Args:
-            messages: List of message dicts with 'role' and 'content' keys
-            system: Optional system prompt
-            model: Optional model override (uses provider default if not set)
-            max_tokens: Maximum tokens in response (default 4096)
-
-        Returns:
-            The assistant's response text
-
-        Raises:
-            Exception: If the API call fails
+        ``context_window`` is passed in rather than resolved here because
+        resolving it can probe the live server, and the caller already holds the
+        run's cached profile.
         """
+        return None
 
-    @abstractmethod
-    async def send_message_with_tools(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        system: str | None = None,
-        model: str | None = None,
-        max_tokens: int = 4096,
-    ) -> dict[str, Any]:
-        """
-        Send a message with tool definitions and return full response.
+    @classmethod
+    def validate_model_format(cls, model: str | None) -> str | None:
+        """Error message if ``model`` does not match this provider's naming
+        convention, else None."""
+        return None
 
-        This method supports the agentic loop pattern where the model can
-        request tool calls, and the caller handles execution.
+    @staticmethod
+    def model_format_error(model: str | None, pattern: str, description: str) -> str | None:
+        """None if ``model`` is unset or matches ``pattern``, else a uniform
+        mismatch message naming ``description``."""
+        if not model or re.match(pattern, model):
+            return None
+        return (
+            f"OPENSCIENTIST_MODEL={model!r} does not look like {description}. "
+            "Either change the model id or change OPENSCIENTIST_PROVIDER."
+        )
 
-        Args:
-            messages: List of message dicts with 'role' and 'content' keys.
-                     Content can be a string or list of content blocks.
-            tools: List of tool definitions in Anthropic format:
-                   [{"name": str, "description": str, "input_schema": dict}, ...]
-            system: Optional system prompt
-            model: Optional model override (uses provider default if not set)
-            max_tokens: Maximum tokens in response (default 4096)
 
-        Returns:
-            Dict with:
-                - stop_reason: str ("end_turn", "tool_use", "max_tokens", etc.)
-                - content: List of content blocks (text and/or tool_use)
-                - model: str (the model used)
-                - usage: dict (token usage info)
+class ClaudeCompatible(Provider, abc.ABC):
+    """Provider that speaks the Anthropic Messages API and can be driven
+    by the Claude Code agent."""
 
-        Raises:
-            Exception: If the API call fails
-        """
+    #: CLAUDE_CODE_USE_* mode flag this provider drives the Claude CLI under,
+    #: or None for providers with no routing flag (direct API, CBORG).
+    mode_flag: ClassVar[str | None] = None
+
+    #: Whether the platform streams a tool's input as the model writes it
+    #: (``eager_input_streaming``). Claude Code asks for it on its own only for
+    #: platforms it reaches without a custom base URL, which the LLM proxy is.
+    streams_tool_input: ClassVar[bool] = False
+
+    #: Model fallback when OPENSCIENTIST_MODEL is unset.
+    default_claude_model: ClassVar[str] = "claude-sonnet-5-5"
+
+    #: Description of a valid model id, for validate_model_format.
+    model_format_description: ClassVar[str] = (
+        "an Anthropic model name (expected to start with 'claude-')"
+    )
+
+    @classmethod
+    def setup_questions(cls) -> tuple[SetupQuestion, ...]:
+        return (
+            SetupQuestion(
+                "OPENSCIENTIST_MODEL",
+                help=f"model to use (defaults to {cls.default_claude_model})",
+            ),
+        )
+
+    @classmethod
+    def validate_model_format(cls, model: str | None) -> str | None:
+        return cls.model_format_error(model, r"^claude-", cls.model_format_description)
+
+    def _set_own_flag(self) -> None:
+        """Set the provider's own mode flag, if it has one. Vertex keeps its
+        flag from the environment, so the default is a no-op."""
+
+    def _conflicting_env_vars(self) -> tuple[str, ...]:
+        """Env vars setup_environment clears after the mode flags."""
+        return ()
+
+    def setup_environment(self) -> None:
+        """Claude CLI env setup. Sets the provider's own mode flag
+        (``_set_own_flag``), clears the conflicting mode flags (keeping
+        ``mode_flag``) and the vars from ``_conflicting_env_vars``.
+        Subclasses that finish the setup (auth, logging) call this first."""
+        self._set_own_flag()
+        clear_provider_mode_flags(logger, active_flag=self.mode_flag)
+        clear_env_vars(logger, self._conflicting_env_vars())
+
+    @abc.abstractmethod
+    def claude_sdk_env(self) -> dict[str, str]:
+        """Environment variables the claude-agent-sdk CLI must see
+        (e.g., ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, AWS_REGION)."""
+
+    def claude_model_name(self) -> str:
+        """Model name to pass to ClaudeAgentOptions.model."""
+        return get_settings().provider.model or self.default_claude_model
+
+    def _validate_optional_config(self) -> list[str]:
+        if not get_settings().provider.model:
+            return [f"OPENSCIENTIST_MODEL not set (will use {self.default_claude_model})"]
+        return []
+
+    def effective_model_name(self) -> str | None:
+        return self.claude_model_name()
+
+
+class OpenAiWireCompatible(Provider, abc.ABC):
+    """Provider reachable over the OpenAI wire, drivable by a generic harness.
+
+    Speaking this wire does not make a provider a Codex backend. Codex needs the
+    extra contract in ``CodexCompatible`` and, in practice, tolerant handling of
+    non-gptoss models. A self-hosted server that omp drives happily belongs here
+    rather than there.
+    """
+
+    @abc.abstractmethod
+    def effective_model_name(self) -> str | None:
+        """The model id sent to the server, or None to let the harness decide."""
+
+    def harness_env(self, *, proxy: str | None) -> dict[str, str]:
+        # OpenAI-family harnesses read OPENAI_BASE_URL; point it at the proxy
+        # when active (codex uses config.toml instead, so this is omp's path).
+        return {"OPENAI_BASE_URL": proxy} if proxy else {}
+
+
+class SelfHostedOpenAiWire(OpenAiWireCompatible, abc.ABC):
+    """Shared plumbing for a self-hosted OpenAI-wire server driven by omp (vLLM, llama.cpp).
+
+    A subclass supplies its identity, its two settings fields, and the context probe.
+    """
+
+    server_name: ClassVar[str]
+    base_url_env: ClassVar[str]
+    api_key_env: ClassVar[str]
+
+    @classmethod
+    @abc.abstractmethod
+    def _base_url_of(cls, provider: ProviderSettings) -> str:
+        """The configured server base URL."""
+
+    @classmethod
+    @abc.abstractmethod
+    def _api_key_of(cls, provider: ProviderSettings) -> str | None:
+        """The configured API key, or None for a keyless server."""
+
+    @staticmethod
+    @abc.abstractmethod
+    def _probe_context_tokens(base_url: str, model_id: str, api_key: str | None) -> int | None:
+        """Read the launched context window from the live server, or None."""
+
+    @classmethod
+    def setup_questions(cls) -> tuple[SetupQuestion, ...]:
+        return (
+            SetupQuestion(
+                cls.base_url_env,
+                help=(
+                    f"{cls.server_name} endpoint, "
+                    f"e.g. http://host.docker.internal:<port>/v1 for a host server"
+                ),
+            ),
+            SetupQuestion(
+                cls.api_key_env,
+                kind="secret",
+                help="only if the server was launched with an API key",
+            ),
+            SetupQuestion(
+                "OPENSCIENTIST_MODEL",
+                help=f"the model the {cls.server_name} server serves",
+            ),
+        )
+
+    def _base_url(self) -> str:
+        return self._base_url_of(get_settings().provider)
+
+    def _api_key(self) -> str | None:
+        return self._api_key_of(get_settings().provider)
+
+    @classmethod
+    def container_env(cls, provider: ProviderSettings) -> dict[str, str]:
+        return env_from_pairs(
+            [
+                (cls.base_url_env, cls._base_url_of(provider)),
+                (cls.api_key_env, cls._api_key_of(provider)),
+            ]
+        )
+
+    def harness_env(self, *, proxy: str | None) -> dict[str, str]:
+        if proxy:
+            return super().harness_env(proxy=proxy)
+        # OpenAI clients require a non-empty key, so a keyless server gets a dummy.
+        return {"OPENAI_BASE_URL": self._base_url(), "OPENAI_API_KEY": self._api_key() or self.id}
+
+    def validate_required_config(self) -> list[str]:
+        return self.config_errors(get_settings().provider)
+
+    @classmethod
+    def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
+        # One server serves one model, so it must be named.
+        if provider.model:
+            return []
+        return [f"OPENSCIENTIST_MODEL must name the model the {cls.server_name} server serves."]
+
+    def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
+        # No per-call cost, so report zero spend and keep budget checks quiet.
+        return CostInfo(
+            provider_name=self.display_name,
+            month_spend_usd=0.0,
+            recent_spend_usd=0.0,
+            recent_period_hours=lookback_hours,
+            data_lag_note=f"Self-hosted {self.server_name} inference incurs no API cost.",
+        )
+
+    def llm_upstream(self) -> LlmUpstream | None:
+        key = self._api_key()
+        headers = {"authorization": f"Bearer {key}"} if key else {}
+        return LlmUpstream(self._base_url(), StaticHeadersSigning(headers))
+
+    def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
+        # omp reads OPENAI_API_KEY, which the proxy swaps for the real key.
+        env = {"OPENAI_API_KEY": placeholder, LLM_PROXY_URL_ENV: proxy_base_url}
+        if self._api_key():
+            # Never ship the real key into the container.
+            env[self.api_key_env] = placeholder
+        return env
+
+    @classmethod
+    def airgap_posture(cls, provider: ProviderSettings) -> AirgapPosture:
+        # Self-hosted servers always route through the proxy.
+        return AirgapPosture(AirgapEgress.PROXY)
+
+    def _endpoint(self) -> tuple[str, str | None]:
+        """Base URL and key to reach the server, the proxy and placeholder when
+        proxied, else the real values."""
+        proxy = os.environ.get(LLM_PROXY_URL_ENV)
+        if proxy:
+            return proxy, os.environ.get("OPENAI_API_KEY")
+        return self._base_url(), self._api_key()
+
+    def effective_model_name(self) -> str | None:
+        return get_settings().provider.model or None
+
+    def probe_context_window(self) -> int | None:
+        # Probe the real server directly, since the proxy cannot forward a root /props.
+        model = self.effective_model_name()
+        if not model:
+            return None
+        return self._probe_context_tokens(self._base_url(), model, self._api_key())
+
+    def model_profile(self) -> ModelProfile:
+        # Probe the live window, not the trained maximum. The launcher normally
+        # resolves it app-side, so this proxied probe is a fallback.
+        base_url, key = self._endpoint()
+        return probed_model_profile(
+            model_id=self.effective_model_name(),
+            override=get_settings().provider.model_context_tokens,
+            probe=lambda mid: self._probe_context_tokens(base_url, mid, key),
+            server_name=self.server_name,
+            provider_logger=logging.getLogger(type(self).__module__),
+        )
+
+    def omp_model_catalog(self, *, context_window: int) -> OmpModelCatalog | None:
+        model_id = self.effective_model_name()
+        if not model_id:
+            return None
+        base_url, key = self._endpoint()
+        return self_hosted_omp_model_catalog(
+            provider_id=self.id,
+            name=self.display_name,
+            base_url=base_url,
+            model_id=model_id,
+            context_window=context_window,
+            api_key=key,
+        )
+
+
+class CodexCompatible(OpenAiWireCompatible, abc.ABC):
+    """Provider that speaks the OpenAI Responses API and can be driven by
+    the Codex agent."""
+
+    @abc.abstractmethod
+    def codex_config_overrides(self) -> list[str]:
+        """TOML lines for the per-job ``$CODEX_HOME/config.toml``, typically a
+        ``[model_providers.<id>]`` table. The SDK has no programmatic override."""
+
+    @abc.abstractmethod
+    def codex_model_name(self) -> str | None:
+        """Model for ``thread_start(model=...)``, or None to use codex's account
+        default (some accounts reject an explicit id, e.g. ChatGPT-auth)."""
+
+    @abc.abstractmethod
+    def codex_model_provider_id(self) -> str:
+        """The ``model_providers.<id>`` key, written as the top-level
+        ``model_provider = "<id>"`` in config.toml to select this
+        provider."""
+
+    @abc.abstractmethod
+    def codex_sdk_env(self) -> dict[str, str]:
+        """Auth env for the codex child, at minimum the secret named by this
+        provider's ``model_providers.<id>.env_key``. Codex analog of ``claude_sdk_env``."""
+
+    def effective_model_name(self) -> str | None:
+        return self.codex_model_name()

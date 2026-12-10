@@ -2,14 +2,17 @@
 
 import asyncio
 import os
+import shutil
 import subprocess
 import tempfile
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Callable, Generator, Mapping
+from functools import cache, partial
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -26,6 +29,21 @@ from openscientist.database.models import (
     SkillSource,
     User,
 )
+from openscientist.exec_broker_client import BudgetCheck
+from openscientist.orchestrator import discovery
+from tests.admin_row import reset_admin_settings_row
+from tests.db_logins import (
+    ADMIN_PASSWORD,
+    BOOTSTRAP_ENV,
+    BOOTSTRAP_SQL,
+    CONTAINER_BOOTSTRAP_DIR,
+    OWNER_PASSWORD,
+    WEB_PASSWORD,
+    login_url,
+    reset_database_state,
+    run_bootstrap,
+)
+from tests.db_outage import Forwarder
 
 
 # Clear any cached settings after environment setup
@@ -40,15 +58,159 @@ def _clear_settings_cache():
         pass
 
 
+#: Set in CI, where a test whose system requirement is missing fails instead of skipping.
+_REQUIRE_SYSTEM_TESTS = "OPENSCIENTIST_REQUIRE_SYSTEM_TESTS"
+#: Variables named with this prefix configure the test run itself, such as the
+#: executor image the Docker tests use.
+_TEST_RUN_PREFIX = "OPENSCIENTIST_TEST_"
+
+
+def _isolate_from_the_checkout() -> None:
+    """Read no .env and drop the OPENSCIENTIST_* configuration the shell
+    exported, so a deployed checkout's values never reach a test that does
+    not set them itself."""
+    from pydantic_settings import BaseSettings
+
+    from openscientist import settings
+
+    for value in vars(settings).values():
+        if isinstance(value, type) and issubclass(value, BaseSettings):
+            value.model_config["env_file"] = None
+    for name in list(os.environ):
+        if (
+            name.startswith("OPENSCIENTIST_")
+            and not name.startswith(_TEST_RUN_PREFIX)
+            and name != _REQUIRE_SYSTEM_TESTS
+        ):
+            del os.environ[name]
+
+
+_isolate_from_the_checkout()
+
 # Set up required env vars for Settings validation at import time.
 # The real DATABASE_URL comes from the testcontainer later.
-if "OPENSCIENTIST_SECRET_KEY" not in os.environ:
-    os.environ["OPENSCIENTIST_SECRET_KEY"] = "test-secret-key-for-pytest-do-not-use-in-production"
+# The settings gate needs a 64-character key.
+os.environ["OPENSCIENTIST_SECRET_KEY"] = "0123456789abcdef" * 4
 if "DATABASE_URL" not in os.environ:
     os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost:5432/test"
+# There is no default provider, so tests that do not select one explicitly need a
+# valid OPENSCIENTIST_PROVIDER so Settings construction does not raise.
+os.environ["OPENSCIENTIST_PROVIDER"] = "anthropic"
+# Pin the model context window so building report prompts never makes a live
+# Ollama probe during tests (the override path short-circuits Provider.model_profile),
+# keeping the suite hermetic and deterministic.
+os.environ["OPENSCIENTIST_MODEL_CONTEXT_TOKENS"] = "131072"
+# openscientist_tools binds STATE at import, so give it dummy job values.
+os.environ["OPENSCIENTIST_JOB_ID"] = "test-job"
+os.environ["OPENSCIENTIST_JOB_DIR"] = "/tmp/openscientist-test-job"
 
 # Clear and reload settings cache after setting up test environment
 _clear_settings_cache()
+
+
+@cache
+def _weasyprint_unavailable() -> str | None:
+    """Why WeasyPrint cannot load here, or None when it can. WeasyPrint opens
+    Pango and its companions when imported and raises OSError without them,
+    which a Python install alone does not provide."""
+    try:
+        import weasyprint  # type: ignore[import-untyped]  # noqa: F401
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+@cache
+def _graphviz_unavailable() -> str | None:
+    """Why the report diagrams cannot be drawn here, or None when they can."""
+    return None if shutil.which("dot") else "the dot command is not on PATH"
+
+
+@cache
+def _docker_compose_unavailable() -> str | None:
+    """Why ``docker compose`` cannot run here, or None when it can."""
+    try:
+        result = subprocess.run(
+            ("docker", "compose", "version"), capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    return None if result.returncode == 0 else result.stderr.strip() or "docker compose failed"
+
+
+#: Each marker of a test that needs a system program uv cannot install, with
+#: the check that says why the program is missing and the reason a skip reports.
+_SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
+    "requires_weasyprint": (
+        _weasyprint_unavailable,
+        "WeasyPrint system libraries (Pango) not installed; see CONTRIBUTING",
+    ),
+    "requires_graphviz": (
+        _graphviz_unavailable,
+        "Graphviz (the dot command) not installed; see CONTRIBUTING",
+    ),
+    "requires_docker_compose": (_docker_compose_unavailable, "Docker Compose not available"),
+}
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Skip a test whose system requirement is missing on this host, or fail it
+    when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set, as CI does."""
+    for marker, (unavailable, reason) in _SYSTEM_REQUIREMENTS.items():
+        if item.get_closest_marker(marker) is None:
+            continue
+        missing = unavailable()
+        if missing is None:
+            continue
+        if os.environ.get(_REQUIRE_SYSTEM_TESTS):
+            pytest.fail(f"{_REQUIRE_SYSTEM_TESTS} is set, but {reason}: {missing}")
+        pytest.skip(reason)
+
+
+def _guarded_environment() -> dict[str, str]:
+    """The environment without the variable pytest rewrites at each test phase."""
+    return {name: value for name, value in os.environ.items() if name != "PYTEST_CURRENT_TEST"}
+
+
+@pytest.fixture(autouse=True)
+def _environment_guard() -> Generator[None, None, None]:
+    """Keep the checkout's .env out of the process environment, and fail a test
+    that leaves the environment changed, restoring it for the next test.
+
+    web_app.main() loads .env into os.environ, which no settings option can
+    stop, so it loads nothing here. The guard is set up before the test's own
+    fixtures and holds its own patch, so it compares after their teardown has
+    undone their changes.
+    """
+    patch = pytest.MonkeyPatch()
+    patch.setattr("openscientist.web_app.load_dotenv", lambda *_args, **_kwargs: False)
+    before = _guarded_environment()
+    try:
+        yield
+    finally:
+        patch.undo()
+    after = _guarded_environment()
+    if after == before:
+        return
+    changed = sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
+    for name in changed:
+        if name in before:
+            os.environ[name] = before[name]
+        else:
+            os.environ.pop(name, None)
+    pytest.fail(f"the test left the environment changed: {', '.join(changed)}")
+
+
+@pytest.fixture
+def web_main_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """For a test that runs web_app.main(), which exports the jobs directory for
+    uvicorn's reload workers. Setting the variable first records it, so the
+    test's undo removes what main() writes."""
+    from openscientist import web_app
+
+    monkeypatch.setenv(web_app.JOBS_DIR_ENV, str(tmp_path / "jobs"))
 
 
 @pytest.fixture
@@ -61,6 +223,24 @@ def event_loop():
     loop = asyncio.new_event_loop()
     yield loop
     loop.close()
+
+
+@pytest.fixture(autouse=True)
+def isolated_model_call_reservations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own outstanding reservations and settlement debt."""
+    from openscientist import llm_reservations
+
+    monkeypatch.setattr(llm_reservations, "_outstanding", {})
+
+
+@pytest.fixture(autouse=True)
+def discovery_budget_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop's budget check allows by default. The budget tests override it."""
+
+    async def _allow(*, job_id: str) -> BudgetCheck:
+        return BudgetCheck(True, None, None)
+
+    monkeypatch.setattr(discovery, "ask_budget", _allow)
 
 
 @pytest.fixture(scope="session")
@@ -84,12 +264,22 @@ def postgres_container() -> Generator[PostgresContainer, None, None]:
         username="openscientist",
         password="openscientist_dev_password",
         dbname="openscientist",
-    ) as postgres:
+    ).with_volume_mapping(str(BOOTSTRAP_SQL.parent), CONTAINER_BOOTSTRAP_DIR, "ro") as postgres:
         yield postgres
 
 
 @pytest.fixture(scope="session")
-def _apply_migrations_once(test_database_url: str) -> None:
+def bootstrap(
+    test_database_url: str, postgres_container: PostgresContainer | None
+) -> Callable[[Mapping[str, str]], tuple[int, str]]:
+    """Run ``docker/postgres/bootstrap.sql`` with the given passwords."""
+    return partial(run_bootstrap, test_database_url, postgres_container)
+
+
+@pytest.fixture(scope="session")
+def _apply_migrations_once(
+    test_database_url: str, bootstrap: Callable[[Mapping[str, str]], tuple[int, str]]
+) -> None:
     """Apply migrations once at session start (synchronous).
 
     This fixture applies Alembic migrations once per test session rather than
@@ -103,77 +293,53 @@ def _apply_migrations_once(test_database_url: str) -> None:
     async def _setup_schema() -> None:
         engine = create_async_engine(test_database_url, echo=False)
 
-        # Clean schema before applying migrations
+        # Clean schema before applying migrations. The schema is recreated the
+        # way initdb leaves it, owned by the database owner.
         async with engine.begin() as conn:
             await conn.execute(text("DROP TABLE IF EXISTS alembic_version CASCADE"))
             await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
-            await conn.execute(text("CREATE SCHEMA public"))
-            await conn.execute(text("GRANT ALL ON SCHEMA public TO PUBLIC"))
+            await conn.execute(text("CREATE SCHEMA public AUTHORIZATION pg_database_owner"))
+            await conn.execute(text("GRANT USAGE ON SCHEMA public TO PUBLIC"))
 
         await engine.dispose()
 
-    async def _setup_roles() -> None:
-        engine = create_async_engine(test_database_url, echo=False)
-
-        # Create roles to match production environment:
-        # - openscientist_app: Non-superuser role subject to RLS (used by get_session)
-        # - openscientist_admin: Role with BYPASSRLS (used by get_admin_session)
-        async with engine.begin() as conn:
-            # App role - subject to RLS
-            await conn.execute(
-                text(
-                    "DO $$ BEGIN CREATE ROLE openscientist_app NOLOGIN; "
-                    "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
-                )
-            )
-            await conn.execute(
-                text("GRANT ALL ON ALL TABLES IN SCHEMA public TO openscientist_app")
-            )
-            await conn.execute(
-                text("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO openscientist_app")
-            )
-
-            # Admin role - bypasses RLS (matches docker/postgres/init.sql)
-            await conn.execute(
-                text(
-                    "DO $$ BEGIN CREATE ROLE openscientist_admin NOLOGIN BYPASSRLS; "
-                    "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
-                )
-            )
-            await conn.execute(
-                text("GRANT ALL ON ALL TABLES IN SCHEMA public TO openscientist_admin")
-            )
-            await conn.execute(
-                text("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO openscientist_admin")
-            )
-
-        await engine.dispose()
-
-    # Run schema setup
     asyncio.run(_setup_schema())
 
-    # Apply Alembic migrations (creates tables AND adds RLS policies)
-    _apply_alembic_migrations(test_database_url)
+    exit_code, output = bootstrap(BOOTSTRAP_ENV)
+    if exit_code != 0:
+        raise RuntimeError(f"bootstrap.sql failed with exit code {exit_code}:\n{output}")
 
-    # Create app and admin roles
-    asyncio.run(_setup_roles())
+    _apply_alembic_migrations(login_url(test_database_url, "openscientist_owner", OWNER_PASSWORD))
+
+    # A running deployment seeds the admin settings row at startup, so the
+    # session starts the same way and holds the default row between tests.
+    async def _seed_admin_row() -> None:
+        engine = create_async_engine(test_database_url, echo=False)
+        try:
+            await reset_admin_settings_row(engine)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_seed_admin_row())
 
 
-def _apply_alembic_migrations(database_url: str) -> None:
+def _apply_alembic_migrations(owner_database_url: str) -> None:
     """Apply all Alembic migrations to the test database.
 
     This ensures RLS policies and other migrations are properly applied.
     Uses subprocess for complete isolation from async event loop.
 
     Args:
-        database_url: Async database URL (postgresql+asyncpg://...)
+        owner_database_url: Async URL of the openscientist_owner login
 
     Raises:
         RuntimeError: If migrations fail to apply
     """
-    # Set environment variable for Alembic
+    # The variables win over a developer's .env.db, which the settings also read.
     env = os.environ.copy()
-    env["DATABASE_URL"] = database_url
+    env["OWNER_DATABASE_URL"] = owner_database_url
+    env["POSTGRES_OWNER_PASSWORD"] = OWNER_PASSWORD
+    env["POSTGRES_ADMIN_PASSWORD"] = ADMIN_PASSWORD
 
     # Get the path to the project root (where alembic.ini is)
     project_root = Path(__file__).parent.parent
@@ -201,7 +367,7 @@ def _apply_alembic_migrations(database_url: str) -> None:
             f"STDOUT: {result.stdout}\n"
             f"STDERR: {result.stderr}\n\n"
             f"Common causes:\n"
-            f"1. Database not accessible at {database_url}\n"
+            f"1. Database not accessible at {owner_database_url}\n"
             f"2. Migration file syntax errors\n"
             f"3. Database permissions issues\n"
             f"4. Migration dependencies not met"
@@ -217,9 +383,9 @@ def test_database_url(postgres_container: PostgresContainer | None) -> str:
     1. TEST_DATABASE_URL if explicitly set
     2. Testcontainer PostgreSQL (auto-started)
 
-    Also propagates the real URL to env/settings so that code paths using
-    AsyncSessionLocal(thread_safe=True) connect to the testcontainer DB
-    instead of the dummy placeholder URL set at import time.
+    Also propagates the real URL to env/settings so that the app's own sessions
+    connect to the testcontainer DB instead of the dummy placeholder URL set at
+    import time.
     """
     # Check for explicit test database URL
     test_url = os.getenv("TEST_DATABASE_URL")
@@ -236,22 +402,31 @@ def test_database_url(postgres_container: PostgresContainer | None) -> str:
         sync_url: str = postgres_container.get_connection_url()
         url = sync_url.replace("postgresql+psycopg2://", "postgresql+asyncpg://")
 
-    # Propagate the real URL so thread-safe session factories connect correctly
+    # Propagate the real URL to the app's sessions
     os.environ["DATABASE_URL"] = url
+    os.environ["ADMIN_DATABASE_URL"] = login_url(url, "openscientist_admin", ADMIN_PASSWORD)
     from openscientist.settings import clear_settings_cache
 
     clear_settings_cache()
-
-    # Reset engine/session factory globals so they pick up the new URL
-    import openscientist.database.engine as engine_mod
-    import openscientist.database.session as session_mod
-
-    engine_mod._engine = None
-    engine_mod._admin_engine = None
-    session_mod._session_factory = None
-    session_mod._admin_session_factory = None
-
     return url
+
+
+@pytest.fixture
+def web_login(test_database_url: str, _apply_migrations_once: None) -> Generator[None, None, None]:
+    """Point ``DATABASE_URL`` and ``ADMIN_DATABASE_URL`` at the web's real logins."""
+    saved = {name: os.environ.get(name) for name in ("DATABASE_URL", "ADMIN_DATABASE_URL")}
+    os.environ["DATABASE_URL"] = login_url(test_database_url, "openscientist_web", WEB_PASSWORD)
+    os.environ["ADMIN_DATABASE_URL"] = login_url(
+        test_database_url, "openscientist_admin", ADMIN_PASSWORD
+    )
+    reset_database_state()
+    yield
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    reset_database_state()
 
 
 @pytest_asyncio.fixture
@@ -288,6 +463,24 @@ async def test_engine(
 
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture
+def database(test_engine: AsyncEngine) -> Generator[Forwarder, None, None]:
+    """Point every app login at a forwarder to the test database, which starts
+    up. ``database.down()`` refuses connects until ``database.up()``."""
+    names = ("DATABASE_URL", "ADMIN_DATABASE_URL")
+    saved = {name: os.environ[name] for name in names}
+    target = make_url(saved["DATABASE_URL"])
+    forwarder = Forwarder((target.host or "127.0.0.1", target.port or 5432))
+    for name in names:
+        url = make_url(saved[name]).set(host="127.0.0.1", port=forwarder.port)
+        os.environ[name] = url.render_as_string(hide_password=False)
+    reset_database_state()
+    yield forwarder
+    forwarder.down()
+    os.environ.update(saved)
+    reset_database_state()
 
 
 @pytest_asyncio.fixture
@@ -416,7 +609,7 @@ async def test_job(db_session: AsyncSession, test_user: User) -> Job:
     """Create a test job owned by test_user."""
     job = Job(
         owner_id=test_user.id,
-        title="Test Job",
+        research_question="Test Job",
         description="A test job for testing",
         llm_provider="mock",
         llm_config={"model": "mock-model-v1"},

@@ -1,74 +1,180 @@
-"""
-Direct Anthropic API provider.
-
-For users who want to use their own Anthropic API key.
-"""
+"""Direct Anthropic API provider."""
 
 import logging
 import os
-from typing import Any
+from pathlib import Path
 
-from openscientist.settings import get_settings
+from openscientist.settings import ProviderSettings, get_settings
 
-from ._anthropic_common import (
-    send_anthropic_message,
-    send_anthropic_message_with_tools,
+from ._anthropic_common import ANTHROPIC_CREDENTIAL_ENV_KEYS, anthropic_container_env
+from ._env_cleanup import VERTEX_PROVIDER_ENV_VARS
+from .base import (
+    AirgapEgress,
+    AirgapPosture,
+    Alternatives,
+    ClaudeCompatible,
+    CostInfo,
+    LiveCheckResult,
+    LlmUpstream,
+    SetupQuestion,
+    StaticHeadersSigning,
+    _listing_live_check,
 )
-from ._env_cleanup import VERTEX_PROVIDER_ENV_VARS, clear_env_vars, clear_provider_mode_flags
-from .base import BaseProvider, CostInfo
+from .vault import vault_llm_upstream, vault_writability_warnings
 
 logger = logging.getLogger(__name__)
 
 
-class AnthropicProvider(BaseProvider):
-    """
-    Direct Anthropic API provider.
+class AnthropicProvider(ClaudeCompatible):
+    """Direct Anthropic API provider (API key or OAuth token from claude login)."""
 
-    Uses ANTHROPIC_API_KEY for authentication directly with Anthropic's API.
-    This is for users who want to bring their own personal API key.
-    """
+    streams_tool_input = True
 
     @property
-    def name(self) -> str:
-        return "Anthropic"
+    def id(self) -> str:
+        return "anthropic"
 
-    def _validate_required_config(self) -> list[str]:
-        """Check required Anthropic configuration."""
-        errors = []
-        settings = get_settings()
+    display_name = "Anthropic"
+    credential_env_keys = ANTHROPIC_CREDENTIAL_ENV_KEYS
 
-        if (
-            not settings.provider.anthropic_api_key
-            and not settings.provider.claude_code_oauth_token
-        ):
-            errors.append(
-                "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN not set. "
-                "Get your API key from https://console.anthropic.com "
-                "or run 'claude login' for OAuth."
-            )
-
-        return errors
+    def validate_required_config(self) -> list[str]:
+        return self.config_errors(get_settings().provider)
 
     def _validate_optional_config(self) -> list[str]:
-        """Check optional configuration."""
-        warnings = []
-        settings = get_settings()
-
-        if not settings.provider.anthropic_model:
-            warnings.append("ANTHROPIC_MODEL not set (will use Claude CLI default)")
-
+        warnings = super()._validate_optional_config()
+        p = get_settings().provider
+        # The vault signs the LLM only when it is the active auth source.
+        if p.omp_auth_host_path and not p.anthropic_api_key and not p.claude_code_oauth_token:
+            warnings.extend(vault_writability_warnings(Path(p.omp_auth_host_path).expanduser()))
         return warnings
 
-    def setup_environment(self) -> None:
-        """Set up environment for Anthropic direct API or OAuth token."""
+    @classmethod
+    def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
+        if (
+            not provider.anthropic_api_key
+            and not provider.claude_code_oauth_token
+            and not provider.omp_auth_host_path
+        ):
+            return [
+                "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN not set. "
+                "Get your API key from https://console.anthropic.com "
+                "or run 'claude login' for OAuth. "
+                "Or set OMP_AUTH_HOST_PATH to the omp vault of an `omp login`."
+            ]
+        return []
+
+    @classmethod
+    def setup_questions(cls) -> tuple[SetupQuestion, ...]:
+        return (
+            SetupQuestion(
+                "ANTHROPIC_API_KEY",
+                kind="secret",
+                help="API key from https://console.anthropic.com",
+            ),
+            SetupQuestion(
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                kind="secret",
+                help="or the OAuth token from `claude setup-token`",
+            ),
+            *super().setup_questions(),
+        )
+
+    @classmethod
+    def setup_alternatives(cls) -> Alternatives:
+        return ((("ANTHROPIC_API_KEY",), ("CLAUDE_CODE_OAUTH_TOKEN",)),)
+
+    @classmethod
+    def _live_check(cls, p: ProviderSettings) -> LiveCheckResult:
+        if not p.anthropic_api_key and not p.claude_code_oauth_token:
+            return LiveCheckResult(
+                ok=True, detail="No Anthropic credential to check with; skipped."
+            )
+        base = (p.anthropic_base_url or "https://api.anthropic.com").rstrip("/")
+        if p.anthropic_api_key:
+            headers = {"x-api-key": p.anthropic_api_key}
+        else:
+            headers = {"authorization": f"Bearer {p.claude_code_oauth_token}"}
+        return _listing_live_check(f"{base}/v1/models", headers, cls.display_name)
+
+    def claude_sdk_env(self) -> dict[str, str]:
+        """Auth env vars the claude-agent-sdk CLI must see."""
         settings = get_settings()
+        if settings.provider.claude_code_oauth_token and not settings.provider.anthropic_api_key:
+            return {"CLAUDE_CODE_OAUTH_TOKEN": settings.provider.claude_code_oauth_token}
+        if settings.provider.anthropic_api_key:
+            return {"ANTHROPIC_API_KEY": settings.provider.anthropic_api_key}
+        return {}
 
-        # Unset conflicting provider routing vars
-        clear_provider_mode_flags(logger)
-        clear_env_vars(logger, VERTEX_PROVIDER_ENV_VARS)
+    @classmethod
+    def container_env(cls, provider: ProviderSettings) -> dict[str, str]:
+        return anthropic_container_env(provider)
 
-        # If using OAuth token (from claude login), set CLAUDE_CODE_OAUTH_TOKEN
-        # which is what the Claude Code CLI expects for OAuth authentication
+    def llm_upstream(self) -> LlmUpstream | None:
+        p = get_settings().provider
+        if p.anthropic_api_key:
+            return LlmUpstream(
+                "https://api.anthropic.com",
+                StaticHeadersSigning({"x-api-key": p.anthropic_api_key}),
+            )
+        if p.claude_code_oauth_token:
+            return LlmUpstream(
+                "https://api.anthropic.com",
+                StaticHeadersSigning({"authorization": f"Bearer {p.claude_code_oauth_token}"}),
+            )
+        if p.omp_auth_host_path:
+            return vault_llm_upstream(p.omp_auth_host_path, "anthropic")
+        return None
+
+    def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
+        p = get_settings().provider
+        if p.anthropic_api_key:
+            return {"ANTHROPIC_BASE_URL": proxy_base_url, "ANTHROPIC_API_KEY": placeholder}
+        if p.claude_code_oauth_token or p.omp_auth_host_path:
+            return {"ANTHROPIC_BASE_URL": proxy_base_url, "CLAUDE_CODE_OAUTH_TOKEN": placeholder}
+        return {}
+
+    @classmethod
+    def airgap_posture(cls, provider: ProviderSettings) -> AirgapPosture:
+        if (
+            provider.anthropic_api_key
+            or provider.claude_code_oauth_token
+            or provider.omp_auth_host_path
+        ):
+            return AirgapPosture(AirgapEgress.PROXY)
+        return AirgapPosture(
+            AirgapEgress.UNSUPPORTED,
+            reason=f"{cls.display_name} cannot be air-gapped.",
+        )
+
+    def harness_env(self, *, proxy: str | None) -> dict[str, str]:
+        """Route omp at Anthropic.
+
+        ``ANTHROPIC_BASE_URL`` is spelled as Claude Code uses it, so the endpoint
+        needs no translation. The OAuth token name differs though. omp reads
+        ``ANTHROPIC_OAUTH_TOKEN``, but the real token and the proxy placeholder
+        are published under Claude Code's ``CLAUDE_CODE_OAUTH_TOKEN``, so omp
+        sees no credential on the OAuth path without this copy.
+        """
+        p = get_settings().provider
+        env = {}
+        if proxy:
+            env["ANTHROPIC_BASE_URL"] = proxy
+        # Under the proxy the runner has replaced the token with the job
+        # placeholder in the container env, so read it from there rather than
+        # from settings, which still holds the real one.
+        oauth = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") if proxy else p.claude_code_oauth_token
+        if oauth and not p.anthropic_api_key:
+            env["ANTHROPIC_OAUTH_TOKEN"] = oauth
+        return env
+
+    def _conflicting_env_vars(self) -> tuple[str, ...]:
+        return VERTEX_PROVIDER_ENV_VARS
+
+    def setup_environment(self) -> None:
+        super().setup_environment()
+
+        settings = get_settings()
+        # The Claude Code CLI expects the OAuth token in CLAUDE_CODE_OAUTH_TOKEN
         if settings.provider.claude_code_oauth_token and not settings.provider.anthropic_api_key:
             os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = (
                 settings.provider.claude_code_oauth_token
@@ -80,86 +186,10 @@ class AnthropicProvider(BaseProvider):
         logger.info("Anthropic provider initialized (using %s)", auth_method)
 
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
-        """
-        Get cost information.
-
-        Note: Anthropic's API doesn't provide a usage/billing endpoint,
-        so we return unknown for cost tracking.
-        """
-        return CostInfo(
-            provider_name=self.name,
-            total_spend_usd=None,
-            recent_spend_usd=None,
-            recent_period_hours=lookback_hours,
-            data_lag_note="Cost tracking not available for direct Anthropic API",
-        )
-
-    async def send_message(
-        self,
-        messages: list[dict[str, str]],
-        system: str | None = None,
-        model: str | None = None,
-        max_tokens: int = 4096,
-    ) -> str:
-        """
-        Send message using Anthropic SDK directly.
-
-        This bypasses the Claude Code CLI and its local pre-flight content
-        filter, which can produce false positives on legitimate scientific content.
-        """
-        import anthropic
-
-        settings = get_settings()
-        api_key = settings.provider.anthropic_api_key
-        if not api_key:
-            raise RuntimeError(
-                "ANTHROPIC_API_KEY is required for direct SDK calls. "
-                "OAuth tokens (CLAUDE_CODE_OAUTH_TOKEN) only work via the CLI path."
-            )
-        client = anthropic.Anthropic(api_key=api_key)
-        return send_anthropic_message(
-            client=client,
-            messages=messages,
-            system=system,
-            model=model,
-            configured_model=settings.provider.anthropic_model,
-            provider_default_model="claude-sonnet-4-20250514",
-            max_tokens=max_tokens,
-        )
-
-    async def send_message_with_tools(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        system: str | None = None,
-        model: str | None = None,
-        max_tokens: int = 4096,
-    ) -> dict[str, Any]:
-        """
-        Send message with tool definitions using Anthropic SDK.
-
-        Returns full response including stop_reason and content blocks.
-        Uses prompt caching for the system prompt to reduce costs and latency.
-        """
-        import anthropic
-        from anthropic.types import ToolUseBlock
-
-        settings = get_settings()
-        api_key = settings.provider.anthropic_api_key
-        if not api_key:
-            raise RuntimeError(
-                "ANTHROPIC_API_KEY is required for direct SDK calls. "
-                "OAuth tokens (CLAUDE_CODE_OAUTH_TOKEN) only work via the CLI path."
-            )
-        client = anthropic.Anthropic(api_key=api_key)
-        return send_anthropic_message_with_tools(
-            client=client,
-            messages=messages,
-            tools=tools,
-            system=system,
-            model=model,
-            configured_model=settings.provider.anthropic_model,
-            provider_default_model="claude-sonnet-4-20250514",
-            max_tokens=max_tokens,
-            tool_use_block_type=ToolUseBlock,
+        """Cost information. Anthropic's API has no billing endpoint, so
+        spend is unknown."""
+        return CostInfo.unavailable(
+            self.display_name,
+            "Cost tracking not available for direct Anthropic API",
+            lookback_hours,
         )

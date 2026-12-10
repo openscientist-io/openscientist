@@ -1,11 +1,4 @@
-"""
-Job sharing endpoints.
-
-Provides REST API endpoints for managing job shares, including:
-- Creating and revoking shares
-- Listing shares for a job
-- Searching for users by email/name
-"""
+"""Job sharing endpoints."""
 
 import logging
 
@@ -19,9 +12,10 @@ from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_admin_session, get_session
 from openscientist.share_service import (
     create_or_update_share,
+    find_share_target_by_email,
     list_shares_for_owned_job,
+    require_share_approval,
     revoke_share_for_owned_job,
-    search_active_users,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,16 +26,7 @@ SESSION_DEP = Depends(get_session)
 
 
 def _share_to_response(share: JobShare, target_user: User) -> "ShareResponse":
-    """
-    Convert persisted sharing rows into API response shape.
-
-    Args:
-        share: Job share row.
-        target_user: User row referenced by ``share.shared_with_user_id``.
-
-    Returns:
-        Serialized share response.
-    """
+    """Convert a share row and target user into a ShareResponse."""
     return ShareResponse(
         id=str(share.id),
         job_id=str(share.job_id),
@@ -52,7 +37,6 @@ def _share_to_response(share: JobShare, target_user: User) -> "ShareResponse":
     )
 
 
-# Pydantic models for request/response
 class ShareCreate(BaseModel):
     """Request body for creating a job share."""
 
@@ -91,19 +75,17 @@ class ShareListResponse(BaseModel):
     total: int = Field(..., description="Total number of shares")
 
 
-class UserSearchResult(BaseModel):
-    """Result for user search."""
+class ShareTarget(BaseModel):
+    """A resolved share target."""
 
     id: str = Field(..., description="User ID")
-    email: str = Field(..., description="Email address")
     name: str = Field(..., description="Display name")
 
 
-class UserSearchResponse(BaseModel):
-    """Response for user search."""
+class ShareTargetLookupResponse(BaseModel):
+    """A looked-up share target; ``target`` is null when no active user uses the email."""
 
-    users: list[UserSearchResult] = Field(..., description="Matching users")
-    total: int = Field(..., description="Total number of results")
+    target: ShareTarget | None = Field(None, description="The matched user, or null")
 
 
 @router.post(
@@ -117,21 +99,7 @@ async def create_share(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> ShareResponse:
-    """
-    Share a job with another user.
-
-    The authenticated user must be the owner of the job.
-    Users can only share jobs they own.
-
-    Args:
-        share_data: Job ID, target email, and permission payload.
-        user: Authenticated API-key user.
-        session: Request-scoped database session.
-
-    Returns:
-        Persisted share metadata for the target user.
-    """
-    # Set RLS context
+    """Share a job with another user. Only the job owner may do so."""
     await set_current_user(session, user.id)
 
     share, target_user = await create_or_update_share(
@@ -156,20 +124,7 @@ async def list_job_shares(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> ShareListResponse:
-    """
-    List all shares for a specific job.
-
-    Only the job owner can see the list of shares.
-
-    Args:
-        job_id: Target job UUID string.
-        user: Authenticated API-key user.
-        session: Request-scoped database session.
-
-    Returns:
-        All shares configured for the job.
-    """
-    # Set RLS context
+    """List the shares of a job. Only the job owner may do so."""
     await set_current_user(session, user.id)
 
     shares = await list_shares_for_owned_job(
@@ -195,17 +150,7 @@ async def revoke_share(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> None:
-    """
-    Revoke a job share.
-
-    Only the job owner can revoke shares.
-
-    Args:
-        share_id: Share UUID string.
-        user: Authenticated API-key user.
-        session: Request-scoped database session.
-    """
-    # Set RLS context
+    """Revoke a job share. Only the job owner may do so."""
     await set_current_user(session, user.id)
 
     await revoke_share_for_owned_job(
@@ -217,53 +162,30 @@ async def revoke_share(
 
 
 @router.get(
-    "/search/users",
-    response_model=UserSearchResponse,
-    summary="Search for users by email or name",
+    "/lookup",
+    response_model=ShareTargetLookupResponse,
+    summary="Look up a share target by exact email",
 )
-async def search_users(
-    q: str = Query(
+async def lookup_share_target(
+    email: str = Query(
         ...,
-        min_length=2,
-        description="Search query (email or name)",
+        description="Exact email address of the user to share with",
         examples=["alice@example.com"],
     ),
-    limit: int = Query(
-        10,
-        ge=1,
-        le=100,
-        description="Maximum number of results",
-    ),
-    _user: User = CURRENT_USER_DEP,
-) -> UserSearchResponse:
-    """
-    Search for users by email or name.
+    user: User = CURRENT_USER_DEP,
+    session: AsyncSession = SESSION_DEP,
+) -> ShareTargetLookupResponse:
+    """Resolve one active user by exact email. ``target`` is null when no active
+    user uses the email or the email is malformed."""
+    await set_current_user(session, user.id)
 
-    Returns users whose email or name contains the search query.
-    Used for finding users to share jobs with.
+    await require_share_approval(session, user.id)
 
-    Args:
-        q: Case-insensitive search query.
-        limit: Maximum number of users to return.
-        _user: Authenticated API-key user (auth gate only).
-
-    Returns:
-        Matching users plus total count.
-    """
-    users = await search_active_users(
-        q,
-        limit,
+    target = await find_share_target_by_email(
+        email,
         admin_session_factory=get_admin_session,
     )
 
-    return UserSearchResponse(
-        users=[
-            UserSearchResult(
-                id=str(u.id),
-                email=u.email,
-                name=u.name,
-            )
-            for u in users
-        ],
-        total=len(users),
+    return ShareTargetLookupResponse(
+        target=ShareTarget(id=str(target.id), name=target.name) if target else None
     )

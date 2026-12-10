@@ -14,13 +14,14 @@ from openscientist.auth import get_current_user_id, is_current_user_admin, requi
 from openscientist.database.models import APIKey, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_admin_session, get_session_ctx
-from openscientist.webapp_components.ui_components import (
+from openscientist.webapp_components.components.common import (
     format_relative_time,
     render_dialog_actions,
     render_empty_state,
-    render_navigator,
 )
-from openscientist.webapp_components.utils import setup_timer_cleanup
+from openscientist.webapp_components.components.navigation import render_navigator
+from openscientist.webapp_components.utils import get_event_value, in_page_client
+from openscientist.webapp_components.utils.permissions import revalidate_session
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,9 @@ async def _key_name_exists(session: Any, user_uuid: UUID, key_name: str) -> bool
 
 async def _create_key_for_user(user_id: str, key_name: str) -> str:
     """Create API key and return plaintext key to display exactly once."""
+    caller = await revalidate_session()
+    if caller is None or caller["user_id"] != user_id:
+        raise ValueError("Your session is no longer valid. Please sign in again.")
     user_uuid = UUID(user_id)
     async with get_session_ctx() as session:
         await set_current_user(session, user_uuid)
@@ -162,6 +166,9 @@ async def _create_key_for_user(user_id: str, key_name: str) -> str:
 
 async def _revoke_key(api_key_id: str, requester_id: str, is_admin: bool) -> bool:
     """Revoke API key by id, enforcing ownership for non-admin users."""
+    caller = await revalidate_session()
+    if caller is None or caller["user_id"] != requester_id or (is_admin and not caller["is_admin"]):
+        return False
     key_uuid = UUID(api_key_id)
     requester_uuid = UUID(requester_id)
 
@@ -190,6 +197,9 @@ async def _revoke_key(api_key_id: str, requester_id: str, is_admin: bool) -> boo
 
 async def _query_api_keys(search_query: str, is_admin: bool, user_id: str) -> list[APIKey]:
     """Query API keys according to role and search string."""
+    caller = await revalidate_session()
+    if caller is None or caller["user_id"] != user_id or (is_admin and not caller["is_admin"]):
+        return []
     normalized = search_query.strip().lower()
     if is_admin:
         async with get_admin_session() as session:
@@ -276,6 +286,7 @@ def _open_revoke_dialog(
 ) -> None:
     """Open confirmation dialog for key revocation."""
 
+    @in_page_client
     async def do_revoke() -> None:
         try:
             requester_id = get_current_user_id()
@@ -411,7 +422,6 @@ def _make_load_keys_handler(
 async def api_keys_page() -> None:
     """API Keys management page."""
     ui.page_title("API Keys - OpenScientist")
-    _active_timers = setup_timer_cleanup()
     is_admin = is_current_user_admin()
     render_navigator(active_page="api-keys")
 
@@ -465,8 +475,10 @@ async def api_keys_page() -> None:
         )
 
         async def on_search_change(event: Any) -> None:
-            state["search"] = event.value or ""
+            state["search"] = get_event_value(event) or ""
             await load_keys()
 
         search_input.on("update:model-value", on_search_change)
-        _active_timers.append(ui.timer(0.1, load_keys, once=True))
+        # NiceGUI sends an async page once it returns, so loading here puts
+        # the keys into the first HTML.
+        await load_keys()
