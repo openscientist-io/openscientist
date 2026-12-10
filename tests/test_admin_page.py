@@ -16,6 +16,7 @@ from openscientist.database.rls import set_current_user
 from openscientist.webapp_components.pages.admin import (
     _filter_users_for_admin_table,
     admin_page,
+    delete_user,
     set_user_approval_status,
 )
 from tests.helpers import fake_admin_session
@@ -27,13 +28,13 @@ async def test_list_orphaned_jobs(db_session: AsyncSession, test_user: User):
     # Create orphaned jobs
     orphaned_job1 = Job(
         owner_id=None,
-        title="Orphaned Job 1",
+        research_question="Orphaned Job 1",
         description="No owner",
         status="completed",
     )
     orphaned_job2 = Job(
         owner_id=None,
-        title="Orphaned Job 2",
+        research_question="Orphaned Job 2",
         description="No owner",
         status="failed",
     )
@@ -41,7 +42,7 @@ async def test_list_orphaned_jobs(db_session: AsyncSession, test_user: User):
     # Create owned job for comparison
     owned_job = Job(
         owner_id=test_user.id,
-        title="Owned Job",
+        research_question="Owned Job",
         description="Has owner",
         status="running",
     )
@@ -56,7 +57,7 @@ async def test_list_orphaned_jobs(db_session: AsyncSession, test_user: User):
 
     assert len(orphaned_jobs) == 2
     assert all(job.owner_id is None for job in orphaned_jobs)
-    orphaned_titles = {job.title for job in orphaned_jobs}
+    orphaned_titles = {job.research_question for job in orphaned_jobs}
     assert orphaned_titles == {"Orphaned Job 1", "Orphaned Job 2"}
 
 
@@ -66,7 +67,7 @@ async def test_assign_orphaned_job_to_user(db_session: AsyncSession, test_user: 
     # Create orphaned job
     orphaned_job = Job(
         owner_id=None,
-        title="Job to Assign",
+        research_question="Job to Assign",
         description="Will be assigned",
         status="completed",
     )
@@ -97,7 +98,7 @@ async def test_user_claims_orphaned_job(db_session: AsyncSession, test_user: Use
     # Create orphaned job
     orphaned_job = Job(
         owner_id=None,
-        title="Job to Claim",
+        research_question="Job to Claim",
         description="Available for claiming",
         status="completed",
     )
@@ -130,19 +131,19 @@ async def test_search_orphaned_jobs_by_title(db_session: AsyncSession):
     jobs = [
         Job(
             owner_id=None,
-            title="Protein Structure Analysis",
+            research_question="Protein Structure Analysis",
             description="Structure",
             status="completed",
         ),
         Job(
             owner_id=None,
-            title="DNA Sequencing Study",
+            research_question="DNA Sequencing Study",
             description="Sequencing",
             status="completed",
         ),
         Job(
             owner_id=None,
-            title="Protein Binding Analysis",
+            research_question="Protein Binding Analysis",
             description="Binding",
             status="completed",
         ),
@@ -154,13 +155,13 @@ async def test_search_orphaned_jobs_by_title(db_session: AsyncSession):
     # Search for "Protein"
     stmt = select(Job).where(
         Job.owner_id.is_(None),
-        Job.title.ilike("%Protein%"),
+        Job.research_question.ilike("%Protein%"),
     )
     result = await db_session.execute(stmt)
     protein_jobs = result.scalars().all()
 
     assert len(protein_jobs) == 2
-    titles = {job.title for job in protein_jobs}
+    titles = {job.research_question for job in protein_jobs}
     assert titles == {"Protein Structure Analysis", "Protein Binding Analysis"}
 
 
@@ -234,7 +235,7 @@ async def test_assign_multiple_orphaned_jobs_to_same_user(
     jobs = [
         Job(
             owner_id=None,
-            title=f"Orphaned Job {i}",
+            research_question=f"Orphaned Job {i}",
             description="No owner",
             status="completed",
         )
@@ -270,7 +271,7 @@ async def test_cannot_assign_already_owned_job(
     # Create job owned by test_user
     owned_job = Job(
         owner_id=test_user.id,
-        title="Already Owned",
+        research_question="Already Owned",
         description="Has an owner",
         status="completed",
     )
@@ -294,7 +295,7 @@ async def test_orphaned_job_count(db_session: AsyncSession, test_user: User):
     for i in range(3):
         orphaned = Job(
             owner_id=None,
-            title=f"Orphaned {i}",
+            research_question=f"Orphaned {i}",
             description="No owner",
             status="pending",
         )
@@ -303,7 +304,7 @@ async def test_orphaned_job_count(db_session: AsyncSession, test_user: User):
     for i in range(2):
         owned = Job(
             owner_id=test_user.id,
-            title=f"Owned {i}",
+            research_question=f"Owned {i}",
             description="Has owner",
             status="running",
         )
@@ -327,7 +328,7 @@ async def test_filter_orphaned_jobs_by_status(db_session: AsyncSession):
     for status in statuses:
         job = Job(
             owner_id=None,
-            title=f"Job {status}",
+            research_question=f"Job {status}",
             description="Test",
             status=status,
         )
@@ -359,7 +360,7 @@ async def test_orphaned_jobs_sorted_by_creation(db_session: AsyncSession):
     for i in range(3):
         job = Job(
             owner_id=None,
-            title=f"Job {i}",
+            research_question=f"Job {i}",
             description="Test",
             status="pending",
             # Set explicit timestamps - Job 0 oldest, Job 2 newest
@@ -376,8 +377,8 @@ async def test_orphaned_jobs_sorted_by_creation(db_session: AsyncSession):
     sorted_jobs = result.scalars().all()
 
     # Newest should be first
-    assert sorted_jobs[0].title == "Job 2"
-    assert sorted_jobs[-1].title == "Job 0"
+    assert sorted_jobs[0].research_question == "Job 2"
+    assert sorted_jobs[-1].research_question == "Job 0"
 
 
 @pytest.mark.asyncio
@@ -509,3 +510,102 @@ def test_admin_page_defaults_to_users_tab():
 
     source = inspect.getsource(admin_page)
     assert 'with ui.tab_panels(tabs, value=users_tab).classes("w-full"):' in source
+
+
+@pytest.mark.asyncio
+async def test_delete_user_removes_user(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch):
+    """delete_user should remove the user from the database."""
+    monkeypatch.setattr(
+        "openscientist.webapp_components.pages.admin.get_admin_session",
+        fake_admin_session(db_session),
+    )
+
+    user = User(email="deleteme@example.com", name="Delete Me")
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+
+    success, message = await delete_user(user.id)
+
+    assert success is True
+    assert message == "User deleted successfully"
+
+    result = await db_session.execute(select(User).where(User.id == user.id))
+    assert result.scalar_one_or_none() is None
+
+
+@pytest.mark.asyncio
+async def test_delete_user_rejects_self_delete(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+):
+    """delete_user should prevent admins from deleting themselves."""
+    monkeypatch.setattr(
+        "openscientist.webapp_components.pages.admin.get_admin_session",
+        fake_admin_session(db_session),
+    )
+
+    user = User(email="selfadmin@example.com", name="Self Admin")
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+
+    monkeypatch.setattr(
+        "openscientist.webapp_components.pages.admin.get_current_user_id",
+        lambda: str(user.id),
+    )
+
+    success, message = await delete_user(user.id)
+
+    assert success is False
+    assert message == "You cannot delete your own account"
+
+    result = await db_session.execute(select(User).where(User.id == user.id))
+    assert result.scalar_one_or_none() is not None
+
+
+@pytest.mark.asyncio
+async def test_delete_user_handles_missing_user(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+):
+    """delete_user should return not found for unknown user IDs."""
+    monkeypatch.setattr(
+        "openscientist.webapp_components.pages.admin.get_admin_session",
+        fake_admin_session(db_session),
+    )
+
+    success, message = await delete_user(uuid4())
+
+    assert success is False
+    assert message == "User not found"
+
+
+@pytest.mark.asyncio
+async def test_delete_user_orphans_jobs(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch):
+    """Deleting a user should orphan their jobs (SET NULL on owner_id)."""
+    monkeypatch.setattr(
+        "openscientist.webapp_components.pages.admin.get_admin_session",
+        fake_admin_session(db_session),
+    )
+
+    user = User(email="jobowner@example.com", name="Job Owner")
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+
+    job = Job(
+        owner_id=user.id,
+        research_question="User's Job",
+        description="Should become orphaned",
+        status="completed",
+    )
+    db_session.add(job)
+    await db_session.commit()
+    await db_session.refresh(job)
+    job_id = job.id
+
+    success, _ = await delete_user(user.id)
+    assert success is True
+
+    result = await db_session.execute(select(Job).where(Job.id == job_id))
+    orphaned_job = result.scalar_one()
+    assert orphaned_job.owner_id is None
