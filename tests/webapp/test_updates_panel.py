@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+import asyncio
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,10 +17,13 @@ from nicegui import ui
 from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
 from packaging.version import Version
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from openscientist.database.models import Administrator, Session, User
+from openscientist import web_app
+from openscientist.admin_settings import current_admin_settings
+from openscientist.auth import require_auth
+from openscientist.database.models import Administrator, AdminSettings, Job, Session, User
 from openscientist.releases import Release, ReleaseCheckError
 from openscientist.update_gate import UpdateGate
 from openscientist.update_handoff import Heartbeat, Phase, UpdateFolder, UpdateStatus
@@ -76,7 +80,9 @@ def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[UpdateGate
     folder.request_dir.mkdir()
     folder.write_heartbeat(Heartbeat(version="0.2.0", beat_at=datetime.now(UTC)))
     update_gate = UpdateGate(folder)
-    monkeypatch.setattr(updates_panel, "_gate", lambda: update_gate)
+    monkeypatch.setattr(
+        web_app, "get_job_manager", Mock(return_value=Mock(update_gate=update_gate))
+    )
     monkeypatch.setattr(updates_panel, "_checked", None)
     yield update_gate
 
@@ -90,7 +96,7 @@ def _releases(monkeypatch: pytest.MonkeyPatch, *releases: Release) -> None:
 
 @asynccontextmanager
 async def _open(admin: _Admin) -> AsyncIterator[SimulatedBrowser]:
-    async with user_simulation(root=render_updates_panel) as browser:
+    async with user_simulation(root=require_auth(render_updates_panel)) as browser:
         browser.http_client.cookies.set("session_token", admin.token)
         await browser.open("/")
         yield browser
@@ -112,8 +118,8 @@ async def test_update_when_quiet_writes_a_wait_and_cancel_removes_it(
     admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _releases(monkeypatch, _release(_STABLE))
-    resumed = AsyncMock()
-    monkeypatch.setattr(updates_panel, "_start_queued_jobs", resumed)
+    resumed = Mock()
+    monkeypatch.setattr(web_app.get_job_manager(), "start_queued_jobs", resumed)
     async with _open(admin) as browser:
         browser.find(kind=ui.button, content="Update when quiet").click()
         await browser.should_see(f"Waiting to update to {_STABLE}", retries=50)
@@ -124,7 +130,7 @@ async def test_update_when_quiet_writes_a_wait_and_cancel_removes_it(
         browser.find(kind=ui.button, content="Cancel").click()
         await browser.should_not_see(f"Waiting to update to {_STABLE}", retries=50)
     assert gate.folder.read_waiting() is None
-    resumed.assert_awaited_once()
+    resumed.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -204,3 +210,261 @@ async def test_air_gap_offers_nothing(
     async with _open(admin) as browser:
         await browser.should_see("Updates need internet access")
         await browser.should_not_see(_STABLE)
+
+
+async def _wait_until(predicate: Callable[[], bool]) -> None:
+    async with asyncio.timeout(5):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+async def _revoke_admin(admin: _Admin, test_engine: AsyncEngine) -> None:
+    async with AsyncSession(test_engine) as session:
+        user_id = select(User.id).where(User.email == admin.email).scalar_subquery()
+        await session.execute(delete(Administrator).where(Administrator.user_id == user_id))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_revoked_admin_cannot_open_updates(
+    admin: _Admin, gate: UpdateGate, test_engine: AsyncEngine
+) -> None:
+    await _revoke_admin(admin, test_engine)
+    async with _open(admin) as browser:
+        await browser.should_see("Your admin session is no longer valid.")
+        await browser.should_not_see("Check for updates")
+
+
+@pytest.mark.asyncio
+async def test_missing_settings_shows_an_error(
+    admin: _Admin, gate: UpdateGate, test_engine: AsyncEngine
+) -> None:
+    async with AsyncSession(test_engine) as session:
+        await session.execute(delete(AdminSettings))
+        await session.commit()
+    async with _open(admin) as browser:
+        await browser.should_see("Failed to load settings. Check server logs.")
+        await browser.should_not_see("Update now")
+
+
+@pytest.mark.asyncio
+async def test_unacknowledged_update_shows_why_it_did_not_start(
+    admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.notice = "The updater did not answer the request to update to " + _STABLE + "."
+    _releases(monkeypatch, _release(_STABLE))
+    async with _open(admin) as browser:
+        await browser.should_see("The update did not start")
+        await browser.should_see(gate.notice)
+        await browser.should_see("Update now")
+
+
+@pytest.mark.asyncio
+async def test_completed_update_shows_success_and_releases_controls(
+    admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert gate.update_now(_STABLE, admin.email)
+    request = gate.folder.read_request()
+    assert request is not None
+    gate.folder.write_status(
+        UpdateStatus(request.id, _STABLE, Phase.SUCCEEDED, "", "", datetime.now(UTC))
+    )
+    _releases(monkeypatch, _release(_BETA, prerelease=True))
+    async with _open(admin) as browser:
+        await browser.should_see(f"Updated to {_STABLE}")
+        await browser.should_see("The update finished at")
+        await browser.should_not_see(f"Updating to {_STABLE}")
+
+
+@pytest.mark.asyncio
+async def test_old_outcome_is_hidden_while_new_request_waits(
+    admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert gate.update_now(_STABLE, admin.email)
+    gate.folder.write_status(
+        UpdateStatus("older-request", _STABLE, Phase.FAILED, "Old failure", "", datetime.now(UTC))
+    )
+    _releases(monkeypatch, _release(_STABLE))
+    async with _open(admin) as browser:
+        await browser.should_see("Waiting for the updater to pick the request up.")
+        await browser.should_not_see("Old failure")
+        await browser.should_not_see("Update now")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "message"),
+    [
+        (Phase.STARTED, "The updater is checking the release."),
+        (Phase.DEPLOYING, "The updater is downloading and starting the release."),
+    ],
+)
+async def test_pending_update_reports_updater_progress(
+    admin: _Admin,
+    gate: UpdateGate,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: Phase,
+    message: str,
+) -> None:
+    assert gate.update_now(_STABLE, admin.email)
+    request = gate.folder.read_request()
+    assert request is not None
+    gate.folder.write_status(UpdateStatus(request.id, _STABLE, phase, "", "", datetime.now(UTC)))
+    _releases(monkeypatch, _release(_STABLE))
+    async with _open(admin) as browser:
+        await browser.should_see(message)
+        await browser.should_not_see("Update now")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["Update when quiet", "Update and restart", "Cancel"])
+async def test_revoked_admin_cannot_change_update_request(
+    admin: _Admin,
+    gate: UpdateGate,
+    monkeypatch: pytest.MonkeyPatch,
+    test_engine: AsyncEngine,
+    action: str,
+) -> None:
+    _releases(monkeypatch, _release(_STABLE))
+    if action == "Cancel":
+        assert gate.update_when_quiet(_STABLE, admin.email)
+    waiting = gate.folder.read_waiting()
+    async with _open(admin) as browser:
+        if action == "Update and restart":
+            browser.find(kind=ui.button, content="Update now").click()
+            await browser.should_see(f"Update to {_STABLE} now?")
+        await _revoke_admin(admin, test_engine)
+        browser.find(kind=ui.button, content=action).click()
+        await browser.should_see("Your admin session is no longer valid.", retries=50)
+        assert gate.folder.read_waiting() == waiting
+        assert gate.folder.read_request() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["Update when quiet", "Update and restart"])
+async def test_competing_admin_request_is_preserved(
+    admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    _releases(monkeypatch, _release(_STABLE))
+    async with _open(admin) as browser:
+        if action == "Update and restart":
+            browser.find(kind=ui.button, content="Update now").click()
+            await browser.should_see(f"Update to {_STABLE} now?")
+        assert gate.update_now(_BETA, "other-admin@example.org")
+        competing = gate.folder.read_request()
+        browser.find(kind=ui.button, content=action).click()
+        await browser.should_see("Another update is already pending.", retries=50)
+        assert gate.folder.read_request() == competing
+        assert gate.folder.read_waiting() is None
+
+
+@pytest.mark.asyncio
+async def test_waiting_update_can_restart_now_with_job_warning(
+    admin: _Admin,
+    gate: UpdateGate,
+    monkeypatch: pytest.MonkeyPatch,
+    test_engine: AsyncEngine,
+) -> None:
+    _releases(monkeypatch, _release(_STABLE))
+    async with AsyncSession(test_engine, expire_on_commit=False) as session:
+        jobs = [
+            Job(research_question="A running analysis", status="running"),
+            Job(research_question="An analysis awaiting feedback", status="awaiting_feedback"),
+        ]
+        session.add_all(jobs)
+        await session.commit()
+        job_ids = [job.id for job in jobs]
+    try:
+        assert gate.update_when_quiet(_STABLE, admin.email)
+        async with _open(admin) as browser:
+            browser.find(kind=ui.button, content="Update now").click()
+            await browser.should_see("Updating now cancels 2 jobs")
+            await browser.should_see("1 running or writing a report, 1 awaiting feedback")
+            browser.find(kind=ui.button, content="Update and restart").click()
+            await _wait_until(lambda: gate.folder.read_request() is not None)
+            assert gate.folder.read_waiting() is None
+            request = gate.folder.read_request()
+            assert request is not None
+            assert (request.tag, request.requested_by) == (_STABLE, admin.email)
+            await browser.should_see(f"Updating to {_STABLE}", retries=50)
+    finally:
+        async with AsyncSession(test_engine) as session:
+            await session.execute(delete(Job).where(Job.id.in_(job_ids)))
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_beta_switch_persists_and_offers_beta(
+    admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _releases(monkeypatch, _release(_STABLE), _release(_BETA, prerelease=True))
+    async with _open(admin) as browser:
+        browser.find(kind=ui.switch, content="Offer beta releases").click()
+        await browser.should_see(f"OpenScientist {_BETA} is available", retries=50)
+        await browser.should_see("Beta")
+        assert (await current_admin_settings()).include_prereleases
+
+
+@pytest.mark.asyncio
+async def test_beta_switch_reports_missing_settings(
+    admin: _Admin,
+    gate: UpdateGate,
+    monkeypatch: pytest.MonkeyPatch,
+    test_engine: AsyncEngine,
+) -> None:
+    _releases(monkeypatch, _release(_STABLE))
+    async with _open(admin) as browser:
+        async with AsyncSession(test_engine) as session:
+            await session.execute(delete(AdminSettings))
+            await session.commit()
+        browser.find(kind=ui.switch, content="Offer beta releases").click()
+        await browser.should_see("The admin settings row is missing.", retries=50)
+        await browser.should_see("Failed to load settings.", retries=50)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hours", [None, 0, -1])
+async def test_feedback_wait_rejects_nonpositive_or_empty_values(
+    admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch, hours: float | None
+) -> None:
+    _releases(monkeypatch)
+    async with _open(admin) as browser:
+        browser.find(kind=ui.number).elements.pop().set_value(hours)
+        browser.find(kind=ui.button, content="Save").click()
+        await browser.should_see("Enter a number of hours above 0.")
+        assert (await current_admin_settings()).update_feedback_wait_hours == 24
+
+
+@pytest.mark.asyncio
+async def test_feedback_wait_save_persists_and_refreshes(
+    admin: _Admin, gate: UpdateGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _releases(monkeypatch)
+    async with _open(admin) as browser:
+        original = browser.find(kind=ui.number).elements.pop()
+        original.set_value(6)
+        browser.find(kind=ui.button, content="Save").click()
+        await browser.should_see("Settings saved.", retries=50)
+        await _wait_until(lambda: original.is_deleted)
+        assert browser.find(kind=ui.number).elements.pop().value == 6
+        assert (await current_admin_settings()).update_feedback_wait_hours == 6
+
+
+@pytest.mark.asyncio
+async def test_feedback_wait_save_failure_keeps_the_form(
+    admin: _Admin,
+    gate: UpdateGate,
+    monkeypatch: pytest.MonkeyPatch,
+    test_engine: AsyncEngine,
+) -> None:
+    _releases(monkeypatch)
+    async with _open(admin) as browser:
+        original = browser.find(kind=ui.number).elements.pop()
+        original.set_value(6)
+        async with AsyncSession(test_engine) as session:
+            await session.execute(delete(AdminSettings))
+            await session.commit()
+        browser.find(kind=ui.button, content="Save").click()
+        await browser.should_see("The admin settings row is missing.", retries=50)
+        assert not original.is_deleted
+        assert original.value == 6

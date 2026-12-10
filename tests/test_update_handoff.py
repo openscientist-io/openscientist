@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 from openscientist.update_handoff import (
     Heartbeat,
@@ -89,4 +92,21 @@ def test_unreadable_file_reads_as_missing(tmp_path: Path) -> None:
     folder.request_path.write_text('{"id": "a1"}', encoding="utf-8")
 
     assert folder.read_status() is None
+    assert folder.read_request() is None
+
+
+@pytest.mark.parametrize("value", [None, 42, ["v0.3.0"], {"tag": "v0.3.0"}])
+def test_non_string_request_tag_is_rejected(tmp_path: Path, value: object) -> None:
+    folder = _folder(tmp_path)
+    folder.request_path.write_text(
+        json.dumps(
+            {
+                "id": "a1",
+                "tag": value,
+                "requested_by": "ada@lab.org",
+                "requested_at": _AT.isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
     assert folder.read_request() is None

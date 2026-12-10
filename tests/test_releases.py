@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import httpx
 import pytest
 from packaging.version import Version
@@ -11,6 +13,7 @@ from openscientist.releases import (
     Release,
     ReleaseCheckError,
     fetch_releases,
+    fetch_releases_sync,
     newest_release,
     parse_releases,
 )
@@ -110,3 +113,63 @@ async def test_unreachable_github_is_one_error() -> None:
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(ReleaseCheckError):
             await fetch_releases(client)
+
+
+@pytest.mark.parametrize("payload", [None, {}, "unavailable"])
+def test_non_list_payload_is_rejected(payload: object) -> None:
+    with pytest.raises(ReleaseCheckError, match="other than a release list"):
+        parse_releases(payload)
+
+
+@pytest.mark.parametrize("tag", [None, 42, ["v0.3.0"]])
+def test_invalid_tag_does_not_hide_valid_releases(tag: object) -> None:
+    releases = parse_releases([{"tag_name": tag}, _entry("v0.3.0")])
+    assert [release.tag for release in releases] == ["v0.3.0"]
+
+
+async def test_fetch_without_client_reads_releases_and_closes_connection() -> None:
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=_PAYLOAD))
+    )
+    with patch("openscientist.releases.httpx.AsyncClient", return_value=client):
+        releases = await fetch_releases()
+    assert releases == parse_releases(_PAYLOAD)
+    assert client.is_closed
+
+
+@pytest.mark.parametrize("provided_client", [True, False])
+def test_sync_fetch_reads_releases(provided_client: bool) -> None:
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=_PAYLOAD))
+    )
+    try:
+        with patch("openscientist.releases.httpx.Client", return_value=client):
+            releases = fetch_releases_sync(client if provided_client else None)
+        assert releases == parse_releases(_PAYLOAD)
+        if not provided_client:
+            assert client.is_closed
+    finally:
+        client.close()
+
+
+def test_sync_unreachable_github_is_one_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ReleaseCheckError, match="GitHub could not be reached"):
+            fetch_releases_sync(client)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(403, json={"message": "API rate limit exceeded"}),
+        httpx.Response(200, text="<html>"),
+        httpx.Response(200, json={"message": "unavailable"}),
+    ],
+)
+def test_sync_fetch_failure_is_one_error(response: httpx.Response) -> None:
+    with httpx.Client(transport=httpx.MockTransport(lambda _: response)) as client:
+        with pytest.raises(ReleaseCheckError):
+            fetch_releases_sync(client)

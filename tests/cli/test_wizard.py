@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import typer
 from typer.testing import CliRunner
 
@@ -231,6 +232,28 @@ def test_default_command_propagates_the_start_failure(checkout: Path, monkeypatc
     assert runner.invoke(cli_app.app, ["setup"], input=ANTHROPIC_SETUP_ANSWERS).exit_code == 0
     monkeypatch.setattr(stack, "run_command", lambda argv, env: 5)
     assert runner.invoke(cli_app.app, []).exit_code == 5
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_updater_command_platform_and_exit_status(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    roots: list[Path] = []
+
+    def run(root: Path) -> int:
+        roots.append(root)
+        return 7
+
+    monkeypatch.setattr(cli_app.sys, "platform", platform)
+    monkeypatch.setattr(cli_app.host_updater, "run", run)
+    result = runner.invoke(cli_app.app, ["updater"])
+    if platform == "win32":
+        assert result.exit_code == 1
+        assert "The updater supports Linux and macOS only." in result.output
+        assert roots == []
+    else:
+        assert result.exit_code == 7
+        assert roots == [checkout]
 
 
 def test_module_entry_point_prints_the_help():

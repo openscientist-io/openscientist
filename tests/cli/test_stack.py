@@ -588,6 +588,29 @@ def test_prepare_update_dir_permissions(checkout: Path) -> None:
     assert "chmod 0755 /update /update/request" in script
 
 
+@pytest.mark.parametrize("deploy", [False, True])
+def test_update_directory_failure_prevents_stack_start(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    deploy: bool,
+) -> None:
+    commands: list[tuple[str, ...]] = []
+
+    def run(command: tuple[str, ...], environment: Mapping[str, str]) -> int:
+        commands.append(command)
+        return 7 if f"{checkout.resolve() / 'update'}:/update" in command else 0
+
+    monkeypatch.setattr(stack, "_image_id", lambda image: "sha256:" + "a" * 64)
+    if deploy:
+        assert stack.deploy(checkout, "v999.0.0", run) == 1
+    else:
+        assert stack.start(checkout, run) == 7
+    assert "Preparing the update directory failed (exit 7)." in capsys.readouterr().out
+    assert all(stack.WEB_SERVICE not in command for command in commands if "up" in command)
+    assert f"{checkout.resolve() / 'update'}:/update" in commands[-1]
+
+
 @pytest.mark.parametrize(
     "interactive, installed, accept",
     [(False, False, True), (True, True, True), (True, False, False), (True, False, True)],

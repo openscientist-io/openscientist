@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from openscientist.update_gate import StartedJobs, UpdateGate
+from openscientist.admin_settings import AdminSettingsValues
+from openscientist.job_manager import JobManager
+from openscientist.update_gate import StartedJobs, UpdateGate, run_update_watch
 from openscientist.update_handoff import (
     REQUEST_ACK_SECONDS,
     Phase,
@@ -171,3 +175,74 @@ async def test_an_outcome_ends_the_request_and_releases_the_queue(tmp_path: Path
     assert gate.notice is None
     status = gate.folder.read_status()
     assert status is not None and status.phase is Phase.SUCCEEDED
+
+
+def test_immediate_update_cannot_override_a_wait(tmp_path: Path) -> None:
+    gate, _ = _gate(tmp_path)
+    assert gate.update_when_quiet("v0.3.0", "ada@lab.org")
+    waiting = gate.folder.read_waiting()
+
+    assert gate.update_now("v0.4.0", "bob@lab.org") is False
+    assert gate.folder.read_waiting() == waiting
+    assert gate.folder.read_request() is None
+    assert gate.held_for() == "v0.3.0"
+
+
+async def test_idle_tick_does_not_release_the_queue(tmp_path: Path) -> None:
+    gate, _ = _gate(tmp_path)
+    started = AsyncMock()
+
+    assert await gate.tick(started, _WAIT, airgapped=False) is False
+    started.assert_not_awaited()
+    assert gate.notice is None
+
+
+@pytest.mark.parametrize("initial_failure", [False, True])
+async def test_watch_resumes_queue_after_update_and_survives_settings_failure(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, initial_failure: bool
+) -> None:
+    gate, _ = _gate(tmp_path)
+    assert gate.update_now("v0.3.0", "ada@lab.org")
+    _status(gate, Phase.SUCCEEDED)
+    manager = MagicMock(spec=JobManager)
+    manager.update_gate = gate
+    settings = AdminSettingsValues(
+        max_job_cost_usd=None,
+        max_project_spend_month_usd=None,
+        max_project_spend_24h_usd=None,
+        warn_project_spend_24h_usd=None,
+        agent_cpu=1,
+        executor_cpu=1,
+        agent_memory_mib=1024,
+        executor_memory_mib=1024,
+        agent_timeout_seconds=60,
+        executor_timeout_seconds=60,
+        max_file_size_mb=100,
+        max_concurrent_jobs=1,
+        max_iterations=10,
+        scheduler_window_hours=24,
+        airgapped=False,
+        airgap_locked=False,
+        session_duration_days=7,
+        updated_at=_START,
+        updated_by=None,
+    )
+    outcomes = [OSError("settings unavailable"), settings] if initial_failure else [settings] * 2
+    with (
+        patch(
+            "openscientist.update_gate.current_admin_settings",
+            new=AsyncMock(side_effect=outcomes),
+        ),
+        patch(
+            "openscientist.update_gate.asyncio.sleep",
+            new=AsyncMock(side_effect=[None, asyncio.CancelledError]),
+        ),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run_update_watch(manager), timeout=2)
+
+    manager.start_queued_jobs.assert_called_once_with()
+    assert gate.folder.read_request() is None
+    assert gate.held_for() is None
+    if initial_failure:
+        assert "Update watch failed: settings unavailable" in caplog.text

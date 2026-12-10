@@ -313,3 +313,164 @@ def test_timeout_kills_deploy_process_group(
         updater.run_command(("uv", "run"), tmp_path, 1800, tmp_path / "update" / "deploy.log")
     assert popen.call_args.kwargs["start_new_session"] is True
     assert killed == [(12345, signal.SIGKILL)]
+
+
+@pytest.mark.parametrize("logged", [False, True])
+def test_run_command_preserves_exit_and_output(tmp_path: Path, logged: bool) -> None:
+    import sys
+
+    log = tmp_path / "deploy.log" if logged else None
+    command = (
+        sys.executable,
+        "-c",
+        "import sys; print('deployment output'); print('deployment error', file=sys.stderr); sys.exit(7)",
+    )
+    result = updater.run_command(command, tmp_path, 10, log)
+    assert result.returncode == 7
+    if log is not None:
+        assert set(log.read_text().splitlines()) == {"deployment output", "deployment error"}
+    else:
+        assert result.stdout == "deployment output\n"
+        assert result.stderr == "deployment error\n"
+
+
+def test_uv_path_resolves_executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    executable = tmp_path / "uv"
+    executable.write_text("#!/bin/sh\n")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert updater.uv_path() == str(executable)
+
+
+def test_missing_uv_refuses_deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    handoff = folder(tmp_path)
+    monkeypatch.setenv("PATH", "")
+    runner = Runner()
+    assert not updater.process_request(tmp_path, runner, releases, lambda: NOW)
+    status = handoff.read_status()
+    assert status is not None and status.phase == Phase.FAILED
+    assert status.message == "Could not check out the release."
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize("returncode, output", [(1, ""), (0, " \n")])
+def test_missing_checkout_ref_refuses_deployment(
+    tmp_path: Path, returncode: int, output: str
+) -> None:
+    handoff = folder(tmp_path)
+    commands: list[tuple[str, ...]] = []
+
+    def run(
+        command: tuple[str, ...], root: Path, timeout: float, log: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, returncode, output, "")
+
+    assert not updater.process_request(tmp_path, run, releases, lambda: NOW, "/bin/uv")
+    status = handoff.read_status()
+    assert status is not None and status.phase == Phase.FAILED
+    assert status.message == "Could not record the current checkout."
+    assert all(command[1] in ("symbolic-ref", "rev-parse") for command in commands)
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_failed_restore_is_reported(tmp_path: Path, raises: bool) -> None:
+    handoff = folder(tmp_path)
+    runner = Runner(("/bin/uv", "run", "--locked", "openscientist", "deploy", "v999.0.0"))
+
+    def run(
+        command: tuple[str, ...], root: Path, timeout: float, log: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if command == ("git", "checkout", "main"):
+            if raises:
+                raise OSError("Checkout unavailable")
+            return subprocess.CompletedProcess(command, 1, "", "")
+        return runner(command, root, timeout, log)
+
+    assert not updater.process_request(tmp_path, run, releases, lambda: NOW, "/bin/uv")
+    status = handoff.read_status()
+    assert status is not None and status.phase == Phase.FAILED
+    assert status.message == "The deployment failed. The previous checkout could not be restored."
+    assert status.log_tail.splitlines() == [f"line {number}" for number in range(10, 50)]
+
+
+def test_installed_service_detection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(updater.sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert not updater.installed(tmp_path)
+    target = updater.service_path(tmp_path, "darwin", tmp_path)
+    target.parent.mkdir(parents=True)
+    target.write_text("installed")
+    assert updater.installed(tmp_path)
+    assert not updater.installed(tmp_path / "other-checkout")
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    assert not updater.installed(tmp_path)
+
+
+def test_failed_bootout_keeps_service_file(tmp_path: Path) -> None:
+    target = updater.service_path(tmp_path, "darwin", tmp_path)
+    target.parent.mkdir(parents=True)
+    target.write_text("installed")
+    command = ("launchctl", "bootout", f"gui/1234/{updater.service_name(tmp_path)}")
+    runner = Runner(command)
+    assert (
+        updater.install(
+            tmp_path, runner, uninstall=True, platform="darwin", home=tmp_path, user_id=1234
+        )
+        == 1
+    )
+    assert target.read_text() == "installed"
+    assert runner.calls[-1] == command
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_install_adds_uv_directory_to_service_path(tmp_path: Path, platform: str) -> None:
+    assert (
+        updater.install(
+            tmp_path,
+            Runner(),
+            platform=platform,
+            uv="/opt/uv/bin/uv",
+            home=tmp_path,
+            user_id=1234,
+            path="/usr/bin",
+        )
+        == 0
+    )
+    name = updater.service_name(tmp_path)
+    if platform == "linux":
+        source = tmp_path / "update" / f"{name}.service"
+        assert 'Environment="PATH=/opt/uv/bin:/usr/bin"' in source.read_text()
+    else:
+        target = updater.service_path(tmp_path, platform, tmp_path)
+        assert (
+            plistlib.loads(target.read_bytes())["EnvironmentVariables"]["PATH"]
+            == "/opt/uv/bin:/usr/bin"
+        )
+
+
+@pytest.mark.parametrize("failure", ["stderr", "empty", "oserror", "timeout"])
+def test_service_management_failure_is_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], failure: str
+) -> None:
+    commands: list[tuple[str, ...]] = []
+
+    def run(
+        command: tuple[str, ...], root: Path, timeout: float, log: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        if failure == "oserror":
+            raise OSError("sudo unavailable")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(command, timeout)
+        return subprocess.CompletedProcess(
+            command, 7, "", "Permission denied" if failure == "stderr" else ""
+        )
+
+    result = updater.install(tmp_path, run, uninstall=True, platform="linux")
+    assert result == (7 if failure in ("stderr", "empty") else 1)
+    output = capsys.readouterr().out
+    assert ("Permission denied" if failure == "stderr" else "Service management failed.") in output
+    assert commands == [
+        ("sudo", "systemctl", "disable", "--now", f"{updater.service_name(tmp_path)}.service")
+    ]
