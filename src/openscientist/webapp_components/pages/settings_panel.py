@@ -427,7 +427,9 @@ async def _render_settings(container: ui.column) -> None:
                     await _render_settings(container)
 
             with ui.row().classes("w-full justify-end mt-4"):
-                ui.button("Save", icon="save", on_click=save).props("color=primary")
+                ui.button("Save", icon="save", on_click=save).props("color=primary").mark(
+                    "save-settings"
+                )
 
         history = ui.column().classes("w-full")
         await _load_history(history)

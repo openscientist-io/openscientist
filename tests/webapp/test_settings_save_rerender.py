@@ -23,7 +23,7 @@ async def test_the_form_is_still_shown_after_a_save(admin_token: str) -> None:
         await browser.should_see("Agent CPU", retries=50)
         for cpu in browser.find(kind=ui.number, content="Agent CPU").elements:
             cpu.value = 3
-        browser.find("Save").click()
+        browser.find(marker="save-settings").click()
         for _ in range(100):
             if browser.notify.messages:
                 break
