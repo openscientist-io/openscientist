@@ -146,6 +146,16 @@ def _docker_compose_unavailable() -> str | None:
     return None if result.returncode == 0 else result.stderr.strip() or "docker compose failed"
 
 
+@cache
+def _docker_unavailable() -> str | None:
+    """Why no container can start here, or None when one can."""
+    try:
+        result = subprocess.run(("docker", "info"), capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    return None if result.returncode == 0 else result.stderr.strip() or "docker info failed"
+
+
 #: Each marker of a test that needs a system program uv cannot install, with
 #: the check that says why the program is missing and the reason a skip reports.
 _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
@@ -158,6 +168,7 @@ _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
         "Graphviz (the dot command) not installed; see CONTRIBUTING",
     ),
     "requires_docker_compose": (_docker_compose_unavailable, "Docker Compose not available"),
+    "requires_docker": (_docker_unavailable, "Docker not available"),
     "requires_omp": (
         _omp_unavailable,
         "the omp binary not installed; see CONTRIBUTING",

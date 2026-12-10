@@ -185,6 +185,7 @@ markers = [
     "requires_weasyprint: renders with WeasyPrint, which needs the Pango system libraries (skipped without them, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_graphviz: draws report diagrams with the Graphviz dot command (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_docker_compose: runs the real docker compose (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
+    "requires_docker: starts a container of its own (skipped without Docker, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_omp: runs the real omp harness binary (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
 ]
 
