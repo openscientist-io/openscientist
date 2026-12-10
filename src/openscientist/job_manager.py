@@ -30,11 +30,30 @@ from openscientist.job.types import JobInfo, JobStatus, JobStatusUpdateResult
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.ntfy import notify_job_status_change
 from openscientist.orchestrator import create_job
-from openscientist.orchestrator import regenerate_report as _regenerate_report
 from openscientist.providers import get_provider
 from openscientist.version import get_version_string
 
 logger = logging.getLogger(__name__)
+
+
+def _effective_model(settings: Any) -> str | None:
+    """Resolve the model the active provider will actually use, for recording
+    on the job so the UI can show a model badge.
+
+    ``OPENSCIENTIST_MODEL`` (and the anthropic default) are checked first, but
+    codex providers may carry their model in provider-specific config (for example
+    the Azure deployment) or in a provider default, so when those are unset we ask
+    the provider itself. Returns None when nothing resolves (for example codex
+    on the account default), leaving the job with a provider badge only.
+    """
+    model = settings.provider.model or settings.provider.anthropic_default_sonnet_model
+    if model:
+        return str(model)
+    try:
+        return get_provider().effective_model_name()
+    except Exception as exc:  # provider misconfigured, unavailable, etc.
+        logger.debug("Could not resolve provider model for job: %s", exc)
+    return None
 
 
 # Database helper functions for async operations
@@ -46,6 +65,13 @@ async def _apply_rls_context(session: AsyncSession, user_id: UUID | None) -> Non
         return
     await session.execute(text("SET ROLE openscientist_app"))
     await set_current_user(session, user_id)
+
+
+def _derive_progress_from_db(status: str, current_iteration: int) -> int:
+    """Derive iterations_completed from Job model columns (no KS load needed)."""
+    if status in ("running", "awaiting_feedback"):
+        return current_iteration - 1 if current_iteration > 1 else 0
+    return current_iteration
 
 
 def _load_progress_from_knowledge_state(
@@ -78,21 +104,23 @@ async def _db_create_job(
     use_hypotheses: bool = False,
     investigation_mode: str = "autonomous",
     owner_id: UUID | None = None,
-    title: str | None = None,
+    short_title: str | None = None,
     description: str | None = None,
     pdb_code: str | None = None,
     space_group: str | None = None,
+    llm_provider: str | None = None,
+    llm_config: dict[str, Any] | None = None,
 ) -> JobModel:
     """Create a job in the database (thread-safe for worker threads).
 
     Args:
         job_id: UUID string for the job (used as primary key)
-        research_question: The research question/title
+        research_question: The full research question; drives the agent prompt
         max_iterations: Maximum iterations allowed
         use_hypotheses: Whether hypothesis tracking tools are enabled for this job
         investigation_mode: Investigation mode ('autonomous' or 'coinvestigate')
         owner_id: UUID of the job owner (optional)
-        title: Display title for the job (defaults to research_question)
+        short_title: Optional short display label (truncated to 100 chars)
         description: Optional job description
         pdb_code: Optional PDB code
         space_group: Optional crystal space group
@@ -106,7 +134,8 @@ async def _db_create_job(
         job = JobModel(
             id=UUID(job_id),
             owner_id=owner_id,
-            title=title or research_question,
+            research_question=research_question,
+            short_title=short_title[:100] if short_title else None,
             description=description,
             use_hypotheses=use_hypotheses,
             investigation_mode=investigation_mode,
@@ -115,6 +144,8 @@ async def _db_create_job(
             current_iteration=0,
             pdb_code=pdb_code,
             space_group=space_group,
+            llm_provider=llm_provider,
+            llm_config=llm_config,
         )
         session.add(job)
         await session.commit()
@@ -182,6 +213,10 @@ async def _db_update_job_status(
                 job.cancellation_reason = cancellation_reason
             await session.commit()
 
+            result.owner_id = str(job.owner_id) if job.owner_id else None
+            result.job_title = job.short_title or job.research_question
+            result.current_iteration = job.current_iteration
+
             # Fetch owner's ntfy settings for notifications
             if job.owner_id:
                 user_stmt = select(User.ntfy_enabled, User.ntfy_topic).where(
@@ -194,6 +229,16 @@ async def _db_update_job_status(
                     result.ntfy_topic = user_row.ntfy_topic
 
     return result
+
+
+async def _db_get_job_statuses(job_ids: list[str]) -> dict[str, str]:
+    """Batch-fetch job statuses by ID."""
+    async with AsyncSessionLocal(thread_safe=True) as session:
+        stmt = select(JobModel.id, JobModel.status).where(
+            JobModel.id.in_([UUID(jid) for jid in job_ids])
+        )
+        result = await session.execute(stmt)
+        return {str(row.id): row.status for row in result}
 
 
 async def _db_list_jobs(
@@ -355,10 +400,12 @@ class JobManager:
         use_hypotheses: bool,
         investigation_mode: str,
         owner_id: str | None,
-        title: str | None,
+        short_title: str | None,
         description: str | None,
         pdb_code: str | None,
         space_group: str | None,
+        llm_provider: str | None = None,
+        llm_config: dict[str, Any] | None = None,
     ) -> UUID | None:
         owner_uuid = UUID(owner_id) if owner_id else None
         try:
@@ -370,10 +417,12 @@ class JobManager:
                     use_hypotheses=use_hypotheses,
                     investigation_mode=investigation_mode,
                     owner_id=owner_uuid,
-                    title=title,
+                    short_title=short_title,
                     description=description,
                     pdb_code=pdb_code,
                     space_group=space_group,
+                    llm_provider=llm_provider,
+                    llm_config=llm_config,
                 )
             )
         except Exception as e:
@@ -428,7 +477,7 @@ class JobManager:
         auto_start: bool = True,
         investigation_mode: str = "autonomous",
         owner_id: str | None = None,
-        title: str | None = None,
+        short_title: str | None = None,
         description: str | None = None,
         pdb_code: str | None = None,
         space_group: str | None = None,
@@ -438,14 +487,14 @@ class JobManager:
 
         Args:
             job_id: Unique job identifier
-            research_question: Research question
+            research_question: The full research question; drives the agent prompt
             data_files: List of data file paths (can be empty for literature-only jobs)
             max_iterations: Maximum iterations
             use_hypotheses: Whether to enable hypothesis tracking tools
             auto_start: Whether to start job immediately
             investigation_mode: "autonomous" (default) or "coinvestigate"
             owner_id: UUID of the job owner (optional, for orphaned jobs)
-            title: Display title for UI/API responses (defaults to research_question)
+            short_title: Optional short display label (truncated to 100 chars)
             description: Optional job description
             pdb_code: Optional PDB code metadata
             space_group: Optional crystal space group metadata
@@ -460,6 +509,14 @@ class JobManager:
         self._ensure_job_not_exists(job_id)
         self._check_budget_before_creation()
 
+        # Capture provider & model from current settings
+        from openscientist.settings import get_settings
+
+        settings = get_settings()
+        llm_provider = settings.provider.provider_id.lower()
+        model = _effective_model(settings)
+        llm_config = {"model": model} if model else None
+
         # Create job in database
         logger.info("Creating job %s in database", job_id)
         owner_uuid = self._create_db_job_record(
@@ -469,10 +526,12 @@ class JobManager:
             use_hypotheses=use_hypotheses,
             investigation_mode=investigation_mode,
             owner_id=owner_id,
-            title=title,
+            short_title=short_title,
             description=description,
             pdb_code=pdb_code,
             space_group=space_group,
+            llm_provider=llm_provider,
+            llm_config=llm_config,
         )
 
         # Create job directory and files
@@ -530,12 +589,51 @@ class JobManager:
             self._running_jobs[job_id] = thread
             thread.start()
 
-    def _run_job(self, job_id: str) -> None:
-        """Run a job (internal, called by thread)."""
-        self._run_job_in_container(job_id)
+    def regenerate_report(self, job_id: str) -> None:
+        """Re-run only the report-generation phase for a completed job.
 
-    def _run_job_in_container(self, job_id: str) -> None:
-        """Launch an agent container for the job and block until it reaches a terminal status."""
+        Backs the admin "Regenerate report" action. Launches the agent
+        container in report-only mode (no discovery iterations: the findings in
+        the persisted KnowledgeState are reused). The job must exist, be
+        completed, and not currently running, and a concurrency slot must be
+        free. Unlike ``start_job`` this does NOT queue: report regeneration is a
+        one-off admin action, so it fails loudly rather than waiting.
+
+        Raises:
+            ValueError: If the job is missing, not completed, already running,
+                or the max concurrent limit is reached.
+        """
+        with self._lock:
+            job_info = self.get_job(job_id)
+            if job_info is None:
+                raise ValueError(f"Job {job_id} not found")
+            if job_info.status != JobStatus.COMPLETED:
+                raise ValueError(f"Job {job_id} is not completed (status: {job_info.status.value})")
+            if job_id in self._running_jobs:
+                raise ValueError(f"Job {job_id} is already running")
+            if self._get_active_job_count() >= self.max_concurrent:
+                raise ValueError("Cannot regenerate report: maximum concurrent jobs reached")
+
+            logger.info("Regenerating report for job %s", job_id)
+            thread = threading.Thread(
+                target=self._run_job,
+                args=(job_id,),
+                kwargs={"run_mode": "report_only"},
+                daemon=True,
+            )
+            self._running_jobs[job_id] = thread
+            thread.start()
+
+    def _run_job(self, job_id: str, run_mode: str = "discovery") -> None:
+        """Run a job (internal, called by thread)."""
+        self._run_job_in_container(job_id, run_mode=run_mode)
+
+    def _run_job_in_container(self, job_id: str, run_mode: str = "discovery") -> None:
+        """Launch an agent container for the job and block until it reaches a terminal status.
+
+        ``run_mode`` is "discovery" for the full loop or "report_only" to
+        re-run just the report-generation phase against the persisted findings.
+        """
         from openscientist.job_container import JobContainerRunner
 
         poll_interval = 5
@@ -546,12 +644,15 @@ class JobManager:
 
         try:
             self._update_job_status(job_id, JobStatus.RUNNING)
-            runner.launch(job_id, job_dir)
-            logger.info("Agent container launched for job %s", job_id)
+            runner.launch(job_id, job_dir, run_mode=run_mode)
+            logger.info("Agent container launched for job %s (mode=%s)", job_id, run_mode)
 
             # Poll the database until the container's agent writes a terminal status.
             # Also check if the container has exited unexpectedly (crash before DB write).
-            timeout_seconds = 4 * 3600
+            from openscientist.settings import get_settings
+
+            timeout_seconds = get_settings().container.agent_timeout
+            timeout_hours = timeout_seconds / 3600
             elapsed = 0
             while elapsed < timeout_seconds:
                 time.sleep(poll_interval)
@@ -573,7 +674,10 @@ class JobManager:
                 exit_code = runner.get_exit_code(job_id)
                 if exit_code is not None and exit_code != 0:
                     logger.error(
-                        "Agent container for job %s exited with code %d before writing terminal status",
+                        (
+                            "Agent container for job %s exited with code %d before "
+                            "writing terminal status"
+                        ),
                         job_id,
                         exit_code,
                     )
@@ -585,9 +689,11 @@ class JobManager:
                     return
 
             # Hard timeout reached.
-            logger.error("Container job %s timed out after 4 hours", job_id)
+            logger.error("Container job %s timed out after %.1f hours", job_id, timeout_hours)
             self._update_job_status(
-                job_id, JobStatus.FAILED, error_message="Job timed out after 4 hours"
+                job_id,
+                JobStatus.FAILED,
+                error_message=f"Job timed out after {timeout_hours:.1f} hours",
             )
 
         except Exception as e:
@@ -601,76 +707,6 @@ class JobManager:
             with self._lock:
                 self._running_jobs.pop(job_id, None)
             self._start_next_queued_job()
-
-    def regenerate_report(self, job_id: str) -> None:
-        """
-        Re-run report generation for a completed or failed job.
-
-        Validates that the job exists and is in a terminal state.
-        Spawns a background thread.
-
-        Args:
-            job_id: Job ID
-
-        Raises:
-            ValueError: If job not found or not in valid state
-        """
-        job_info = self.get_job(job_id)
-        if job_info is None:
-            raise ValueError(f"Job {job_id} not found")
-
-        if job_info.status not in [JobStatus.COMPLETED, JobStatus.FAILED]:
-            raise ValueError(
-                f"Can only regenerate report for completed or failed jobs "
-                f"(current status: {job_info.status.value})"
-            )
-
-        with self._lock:
-            if job_id in self._running_jobs:
-                raise ValueError(f"Job {job_id} already has an operation in progress")
-
-            thread = threading.Thread(
-                target=self._run_regenerate_report, args=(job_id,), daemon=True
-            )
-            self._running_jobs[job_id] = thread
-            thread.start()
-
-    def _run_regenerate_report(self, job_id: str) -> None:
-        """
-        Run report regeneration (internal, called by thread).
-
-        Args:
-            job_id: Job ID
-        """
-        job_dir = self.jobs_dir / job_id
-
-        try:
-            self._update_job_status(job_id, JobStatus.GENERATING_REPORT)
-
-            logger.info("Regenerating report for job %s", job_id)
-            result = _regenerate_report(job_dir)
-
-            logger.info("Report regeneration for job %s completed: %s", job_id, result)
-
-            final_status = result.get("status", "completed")
-            if final_status == "completed":
-                self._update_job_status(job_id, JobStatus.COMPLETED)
-            elif final_status == "failed":
-                self._update_job_status(job_id, JobStatus.FAILED, error_message=result.get("error"))
-
-        except Exception as e:
-            logger.error(
-                "Report regeneration for job %s failed [%s]: %s",
-                job_id,
-                get_version_string(),
-                e,
-                exc_info=True,
-            )
-            self._update_job_status(job_id, JobStatus.FAILED, error_message=str(e))
-
-        finally:
-            with self._lock:
-                self._running_jobs.pop(job_id, None)
 
     def _start_next_queued_job(self) -> None:
         """Start the next queued job if slots available."""
@@ -860,12 +896,11 @@ class JobManager:
         Jobs in AWAITING_FEEDBACK status don't count against the concurrent limit
         so scientists can take unlimited time without blocking the queue.
         """
-        count = 0
-        for job_id in self._running_jobs:
-            job_info = self.get_job(job_id)
-            if job_info and job_info.status != JobStatus.AWAITING_FEEDBACK:
-                count += 1
-        return count
+        if not self._running_jobs:
+            return 0
+        job_ids = list(self._running_jobs.keys())
+        statuses = _run_async(_db_get_job_statuses(job_ids))
+        return sum(1 for s in statuses.values() if s != JobStatus.AWAITING_FEEDBACK.value)
 
     def get_coinvestigate_count(self) -> int:
         """
@@ -912,7 +947,7 @@ class JobManager:
         try:
             provider = get_provider()
             cost_info = provider.get_cost_info(lookback_hours=24)
-            budget_check = provider.check_budget_limits()
+            budget_check = provider.evaluate_budget(cost_info)
         except (ValueError, ProviderError) as e:
             logger.warning("Could not fetch cost info: %s", e)
             cost_info = None
@@ -977,37 +1012,33 @@ class JobManager:
         cancellation_reason: str | None = None,
     ) -> None:
         """Update job status in the database."""
-        # Get job to find owner
-        job_info = self._load_job_info(job_id)
-        owner_id = UUID(job_info.owner_id) if job_info and job_info.owner_id else None
-
-        # Update database and get ntfy settings
         ntfy_result: JobStatusUpdateResult | None = None
         try:
             ntfy_result = _run_async(
-                _db_update_job_status(job_id, status, error_message, owner_id, cancellation_reason)
+                _db_update_job_status(job_id, status, error_message, None, cancellation_reason)
             )
         except Exception as e:
             logger.error("Failed to update job status in database: %s", e)
 
-        # Send push notification if user has ntfy enabled
-        # Note: notify_job_status_change will create topic if not exists
-        if owner_id and job_info and ntfy_result and ntfy_result.ntfy_enabled:
-            try:
-                _run_async(
-                    notify_job_status_change(
-                        user_id=owner_id,
-                        job_id=job_id,
-                        job_title=job_info.research_question,
-                        new_status=status.value,
-                        error_message=error_message,
-                        cancellation_reason=cancellation_reason,
-                        iteration=job_info.iterations_completed,
-                        ntfy_topic=ntfy_result.ntfy_topic,
-                    )
+        if not ntfy_result or not ntfy_result.ntfy_enabled or not ntfy_result.owner_id:
+            return
+
+        iterations_completed = _derive_progress_from_db(status.value, ntfy_result.current_iteration)
+        try:
+            _run_async(
+                notify_job_status_change(
+                    user_id=UUID(ntfy_result.owner_id),
+                    job_id=job_id,
+                    job_title=ntfy_result.job_title or "",
+                    new_status=status.value,
+                    error_message=error_message,
+                    cancellation_reason=cancellation_reason,
+                    iteration=iterations_completed,
+                    ntfy_topic=ntfy_result.ntfy_topic,
                 )
-            except Exception as e:
-                logger.warning("Failed to send ntfy notification: %s", e)
+            )
+        except Exception as e:
+            logger.warning("Failed to send ntfy notification: %s", e)
 
 
 def main() -> None:

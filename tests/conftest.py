@@ -46,6 +46,20 @@ if "OPENSCIENTIST_SECRET_KEY" not in os.environ:
     os.environ["OPENSCIENTIST_SECRET_KEY"] = "test-secret-key-for-pytest-do-not-use-in-production"
 if "DATABASE_URL" not in os.environ:
     os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost:5432/test"
+# There is no default provider, so tests that do not select one explicitly need a
+# valid OPENSCIENTIST_PROVIDER so Settings construction does not raise.
+if "OPENSCIENTIST_PROVIDER" not in os.environ:
+    os.environ["OPENSCIENTIST_PROVIDER"] = "anthropic"
+# Pin the model context window so building report prompts never makes a live
+# Ollama probe during tests (the override path short-circuits Provider.model_profile),
+# keeping the suite hermetic and deterministic.
+if "OPENSCIENTIST_MODEL_CONTEXT_TOKENS" not in os.environ:
+    os.environ["OPENSCIENTIST_MODEL_CONTEXT_TOKENS"] = "131072"
+# openscientist_tools binds STATE at import, so give it dummy job values.
+if "OPENSCIENTIST_JOB_ID" not in os.environ:
+    os.environ["OPENSCIENTIST_JOB_ID"] = "test-job"
+if "OPENSCIENTIST_JOB_DIR" not in os.environ:
+    os.environ["OPENSCIENTIST_JOB_DIR"] = "/tmp/openscientist-test-job"
 
 # Clear and reload settings cache after setting up test environment
 _clear_settings_cache()
@@ -416,7 +430,7 @@ async def test_job(db_session: AsyncSession, test_user: User) -> Job:
     """Create a test job owned by test_user."""
     job = Job(
         owner_id=test_user.id,
-        title="Test Job",
+        research_question="Test Job",
         description="A test job for testing",
         llm_provider="mock",
         llm_config={"model": "mock-model-v1"},

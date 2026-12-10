@@ -8,10 +8,24 @@ from unittest.mock import Mock, patch
 
 from openscientist.job_manager import JobStatus
 from openscientist.webapp_components.ui_components import (
+    OPENSCIENTIST_GITHUB_URL,
+    OPENSCIENTIST_PAPER_URL,
+    OPENSCIENTIST_RELEASE_URL,
     STATUS_COLORS,
     STATUS_ICONS,
+    _get_job_id_badge_html,
+    _get_pubmed_badge_html,
+    _inject_thinking_status_styles,
+    get_project_resource_links,
     get_status_badge_props,
+    register_badge_head_html,
+    render_job_id_badge,
+    render_job_id_slot,
+    render_pmid_badge,
     render_status_cell_slot,
+    render_text_with_pmid_links,
+    render_thinking_status,
+    transform_pmid_references,
 )
 
 
@@ -29,6 +43,19 @@ class TestStatusConstants:
         for status in JobStatus:
             assert status in STATUS_ICONS
             assert isinstance(STATUS_ICONS[status], str)
+
+
+class TestProjectResourceLinks:
+    """Tests for shared public resource links."""
+
+    def test_links_expose_repo_paper_and_release(self):
+        """Resource strip should expose only links reachable without auth."""
+        assert OPENSCIENTIST_PAPER_URL is not None
+        assert get_project_resource_links() == [
+            ("GitHub", OPENSCIENTIST_GITHUB_URL),
+            ("Paper", OPENSCIENTIST_PAPER_URL),
+            ("Latest Release", OPENSCIENTIST_RELEASE_URL),
+        ]
 
 
 class TestGetStatusBadgeProps:
@@ -208,7 +235,7 @@ class TestPmidLinkParsing:
     """Tests for PMID link parsing in render_text_with_pmid_links."""
 
     # Regex pattern used in render_text_with_pmid_links
-    PMID_PATTERN = re.compile(r"(PMID[:\s]+)(\d{1,8}(?:\s*,\s*\d{1,8})*)", re.IGNORECASE)
+    PMID_PATTERN = re.compile(r"(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)", re.IGNORECASE)
 
     def test_single_pmid_with_colon(self):
         """Test matching single PMID with colon format."""
@@ -277,13 +304,13 @@ class TestPmidLinkParsing:
         assert matches[0].end() == len(text)
 
     def test_pmid_boundary_lengths(self):
-        """Test PMIDs at boundary lengths (1 to 8 digits)."""
-        # Minimum: 1 digit
-        matches = list(self.PMID_PATTERN.finditer("PMID: 1"))
+        """Test PMIDs at boundary lengths (5 to 8 digits)."""
+        # Minimum supported length: 5 digits
+        matches = list(self.PMID_PATTERN.finditer("PMID: 12345"))
         assert len(matches) == 1
-        assert matches[0].group(2) == "1"
+        assert matches[0].group(2) == "12345"
 
-        # Maximum: 8 digits
+        # Maximum supported length: 8 digits
         matches = list(self.PMID_PATTERN.finditer("PMID: 12345678"))
         assert len(matches) == 1
         assert matches[0].group(2) == "12345678"
@@ -294,6 +321,11 @@ class TestPmidLinkParsing:
         assert len(matches) == 1
         # The regex will match 12345678 and leave 9 behind
         assert matches[0].group(2) == "12345678"
+
+    def test_short_year_like_number_is_not_treated_as_pmid(self):
+        """Test that short 4-digit year-like numbers do not match."""
+        matches = list(self.PMID_PATTERN.finditer("PMID: 2025"))
+        assert len(matches) == 0
 
     def test_html_escape_in_text(self):
         """Test that special characters would be escaped properly."""
@@ -317,3 +349,77 @@ class TestPmidLinkParsing:
         pmid = "12345678"
         url = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
         assert url == "https://pubmed.ncbi.nlm.nih.gov/12345678/"
+
+    def test_transform_pmid_references_leaves_years_plain(self):
+        """A 4-digit year after PMID should stay as plain text, not a badge."""
+        transformed = transform_pmid_references("Background note PMID: 2025")
+
+        assert "pubmed-badge" not in transformed
+        assert transformed == "Background note PMID: 2025"
+
+
+class TestInlineBadgeMarkup:
+    """Inline badges should keep icon and text on one line."""
+
+    def test_pubmed_badge_html_keeps_inline_layout(self):
+        badge_html = _get_pubmed_badge_html("12345678")
+
+        assert 'class="pubmed-badge"' in badge_html
+        assert "display:inline-flex" in badge_html
+        assert "white-space:nowrap" in badge_html
+        assert "display:inline !important" in badge_html
+
+    def test_job_id_badge_html_keeps_inline_layout(self):
+        badge_html = _get_job_id_badge_html("12345678-1234-1234-1234-1234567890ab")
+
+        assert 'class="job-id-badge"' in badge_html
+        assert "display:inline-flex" in badge_html
+        assert "white-space:nowrap" in badge_html
+        assert "display:inline !important" in badge_html
+
+    def test_job_id_slot_keeps_icon_inline(self):
+        template = render_job_id_slot()
+
+        assert "display:inline-flex" in template
+        assert "display:inline !important" in template
+
+
+class TestBadgeStylesRegisteredOnceAtBootstrap:
+    """add_head_html(shared=True) appends to a process-global string with no
+    dedup, so badge CSS/JS must be registered exactly once, at app bootstrap
+    (register_badge_head_html, called from web_app._configure_host_app) --
+    never from per-render code, no matter how many badges get rendered."""
+
+    def test_register_badge_head_html_registers_both_style_blocks(self):
+        with patch("openscientist.webapp_components.ui_components.ui.add_head_html") as mock_add:
+            register_badge_head_html()
+
+        assert mock_add.call_count == 2
+
+    def test_rendering_many_badges_never_touches_add_head_html(self):
+        with (
+            patch("openscientist.webapp_components.ui_components.ui.add_head_html") as mock_add,
+            patch("openscientist.webapp_components.ui_components.ui.html"),
+        ):
+            for i in range(50):
+                render_pmid_badge(str(12000000 + i))
+                render_job_id_badge(f"12345678-1234-1234-1234-{i:012d}")
+                render_text_with_pmid_links(f"See PMID: {12000000 + i}")
+
+        mock_add.assert_not_called()
+
+    def test_inject_thinking_status_styles_adds_head_html(self):
+        with patch("openscientist.webapp_components.ui_components.ui.add_head_html") as mock_add:
+            _inject_thinking_status_styles()
+
+        mock_add.assert_called_once()
+
+    def test_rendering_many_thinking_statuses_never_touches_add_head_html(self):
+        """render_thinking_status is refreshed on a 2-second poll timer for any
+        actively-watched running job -- this is the call site that produced
+        the original leak, so it must never call add_head_html itself."""
+        with patch("openscientist.webapp_components.ui_components.ui.add_head_html") as mock_add:
+            for _ in range(50):
+                render_thinking_status("Searching PubMed...")
+
+        mock_add.assert_not_called()
