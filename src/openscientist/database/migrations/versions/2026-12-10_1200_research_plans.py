@@ -177,6 +177,9 @@ def downgrade() -> None:
         WHERE kind = 'plan' AND status NOT IN ('completed', 'failed', 'cancelled')
         """
     )
+    # A run's ``inputs/`` holds other jobs' reports and hand-off files, which
+    # the earlier release serves to every reader of a public job.
+    op.execute("UPDATE jobs SET is_public = false WHERE parent_job_id IS NOT NULL AND is_public")
     op.execute("ALTER TABLE jobs FORCE ROW LEVEL SECURITY")
     op.execute("DROP TABLE research_plans")
     op.execute("DROP POLICY jobs_insert_parent_owned ON jobs")

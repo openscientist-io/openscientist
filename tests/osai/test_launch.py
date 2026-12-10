@@ -12,6 +12,7 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,6 +27,7 @@ from openscientist.job.types import JobKind, JobStatus
 from openscientist.job_manager import JobManager
 from openscientist.osai import launch
 from openscientist.osai.agents import AGENT_PROFILES
+from openscientist.osai.brief import disabled_tools
 from openscientist.osai.launch import (
     LaunchError,
     free_run_key,
@@ -43,6 +45,7 @@ from openscientist.osai.plan import (
     plan_bytes,
 )
 from openscientist.osai.store import load_plan, record_proposed_plan
+from openscientist.osai.tools import SELECTABLE_TOOLS
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.osai.plans import plan, run
 
@@ -599,6 +602,52 @@ async def test_a_run_is_stored_with_the_plans_hypotheses_criteria_and_limitation
     assert brief.limitations == ["Only adult male mice"]
 
 
+async def test_an_empty_tools_choice_launches_a_run_without_the_optional_tools(
+    world: World,
+) -> None:
+    """None takes the agent's tools; an empty choice is the owner's choice of none."""
+    plan_id = await _planned(world, plan(run("lit-a"), run("lit-b", tools=[])))
+    saved = await _save(world, plan_id)
+    assert saved.run("lit-a").tools == list(AGENT_PROFILES["literature-scout"].tools)  # type: ignore[union-attr]
+    assert saved.run("lit-b").tools == []  # type: ignore[union-attr]
+    await launch_ready_runs(world.manager, plan_id, world.owner)
+    briefs = {
+        _run_key(job): RunBrief.model_validate(job.brief) for job in await _children(world, plan_id)
+    }
+    assert briefs["lit-a"].tools == saved.run("lit-a").tools  # type: ignore[union-attr]
+    assert disabled_tools(briefs["lit-b"]) == sorted(SELECTABLE_TOOLS)
+
+
+async def test_a_save_takes_the_retrieved_mark_from_osais_proposal(world: World) -> None:
+    """The owner's save cannot mark a reference retrieved by OSAI, nor clear the mark."""
+    proposal = plan(
+        run("lit-a"),
+        references=[
+            {"pmid": "31234567", "title": "Retrieved by OSAI", "verified": True},
+            {"pmid": "29876543", "title": "Named by OSAI only"},
+        ],
+    )
+    plan_id = await _planned(world, proposal)
+    sent = PlanSpec.model_validate(
+        {
+            **proposal.model_dump(mode="json"),
+            "references": [
+                {"pmid": "31234567", "title": "Retrieved by OSAI", "verified": False},
+                {"pmid": "29876543", "title": "Named by OSAI only", "verified": True},
+                {"pmid": "11111111", "title": "Added by the owner", "verified": True},
+                {"pmid": "", "title": "No PMID", "verified": True},
+            ],
+        }
+    )
+    saved = await _save(world, plan_id, sent)
+    assert [(ref.pmid, ref.verified) for ref in saved.references] == [
+        ("31234567", True),
+        ("29876543", False),
+        ("11111111", False),
+        ("", False),
+    ]
+
+
 async def test_a_run_is_stored_with_its_analysis_plan(world: World) -> None:
     registered = {"primary_outcome": "Time in the open arm", "planned_test": "Welch t-test"}
     plan_id = await _planned(world, plan(run("lit-a", analysis_plan=registered)))
@@ -665,6 +714,105 @@ async def test_the_analysis_plan_of_a_launched_run_is_no_longer_changed(world: W
         await save_plan(world.manager, plan_id, world.owner, None, version=stored.version)
 
 
+def _with_outcome(saved: PlanSpec, key: str, outcome: str) -> PlanSpec:
+    """``saved`` with the primary outcome of run ``key`` changed."""
+    return PlanSpec.model_validate(
+        {
+            **saved.model_dump(mode="json"),
+            "runs": [
+                r.model_dump(mode="json")
+                | (
+                    {
+                        "analysis_plan": {
+                            **r.analysis_plan.model_dump(mode="json"),
+                            "primary_outcome": outcome,
+                        }
+                    }
+                    if r.key == key
+                    else {}
+                )
+                for r in saved.runs
+            ],
+        }
+    )
+
+
+async def _refused_with_outcome(world: World, plan_id: UUID, base: PlanSpec, outcome: str) -> None:
+    stored = await load_plan(plan_id, world.owner)
+    assert stored is not None
+    with pytest.raises(LaunchError) as changed:
+        await save_plan(
+            world.manager,
+            plan_id,
+            world.owner,
+            _with_outcome(base, "lit-a", outcome),
+            version=stored.version,
+        )
+    assert changed.value.problems == [
+        'The run "The lit-a run" was launched, so its analysis plan stays as it was registered.'
+    ]
+
+
+async def test_a_reset_to_the_proposal_does_not_free_a_launched_runs_analysis_plan(
+    world: World,
+) -> None:
+    registered = {"primary_outcome": "Time in the open arm", "planned_test": "Welch t-test"}
+    plan_id = await _planned(world, plan(run("lit-a", analysis_plan=registered), run("lit-b")))
+    saved = await _save(world, plan_id)
+    await launch_run(world.manager, plan_id, world.owner, "lit-a")
+
+    # The proposal registers the same analysis plan, so going back to it is allowed...
+    stored = await load_plan(plan_id, world.owner)
+    assert stored is not None
+    await save_plan(world.manager, plan_id, world.owner, None, version=stored.version)
+    stored = await load_plan(plan_id, world.owner)
+    assert stored is not None and stored.edited is None
+
+    # ...but the next save is still held to what the run was launched with.
+    await _refused_with_outcome(world, plan_id, saved, "Distance travelled")
+
+
+async def test_an_unreadable_saved_plan_does_not_free_a_launched_runs_analysis_plan(
+    world: World,
+) -> None:
+    registered = {"primary_outcome": "Time in the open arm", "planned_test": "Welch t-test"}
+    plan_id = await _planned(world, plan(run("lit-a", analysis_plan=registered), run("lit-b")))
+    saved = await _save(world, plan_id)
+    await launch_run(world.manager, plan_id, world.owner, "lit-a")
+    async with world.engine.begin() as conn:
+        await conn.execute(
+            update(ResearchPlan).where(ResearchPlan.job_id == plan_id).values(edited={"title": "x"})
+        )
+    stored = await load_plan(plan_id, world.owner)
+    assert stored is not None and stored.edited is None and stored.unreadable
+
+    await _refused_with_outcome(world, plan_id, saved, "Distance travelled")
+
+
+async def test_a_launched_run_keeps_the_analysis_plan_of_its_latest_job(world: World) -> None:
+    """The proposal may have changed underneath an edited plan; the run's job
+    is what the analysis plan was registered with."""
+    registered = {"primary_outcome": "Time in the open arm", "planned_test": "Welch t-test"}
+    plan_id = await _planned(world, plan(run("lit-a", analysis_plan=registered), run("lit-b")))
+    saved = await _save(world, plan_id)
+    await launch_run(world.manager, plan_id, world.owner, "lit-a")
+    # The edited plan drifts from the job's brief behind the check's back.
+    drifted = _with_outcome(saved, "lit-a", "Distance travelled")
+    async with world.engine.begin() as conn:
+        await conn.execute(
+            update(ResearchPlan)
+            .where(ResearchPlan.job_id == plan_id)
+            .values(edited=drifted.model_dump(mode="json"))
+        )
+    # Saving the drifted plan again would register a changed analysis plan.
+    stored = await load_plan(plan_id, world.owner)
+    assert stored is not None
+    with pytest.raises(LaunchError, match="problems"):
+        await save_plan(world.manager, plan_id, world.owner, drifted, version=stored.version)
+    # Saving what the run was launched with is fine.
+    assert (await _save(world, plan_id, saved)).run("lit-a") == saved.run("lit-a")
+
+
 async def test_planning_is_refused_while_an_administrator_has_switched_it_off(
     world: World,
 ) -> None:
@@ -684,6 +832,74 @@ async def test_planning_is_refused_while_an_administrator_has_switched_it_off(
     assert (
         await launch_run(world.manager, plan_id, world.owner, "lit-b")
     ).kind == JobKind.DISCOVERY
+
+
+async def _status(world: World, job_id: str) -> tuple[str, str | None]:
+    async with world.engine.connect() as conn:
+        row = (
+            await conn.execute(
+                select(Job.status, Job.cancellation_reason).where(Job.id == UUID(job_id))
+            )
+        ).one()
+    return row.status, row.cancellation_reason
+
+
+async def test_a_waiting_plan_job_does_not_start_once_planning_is_switched_off(
+    world: World,
+) -> None:
+    """A restart puts the waiting jobs back in the queue; a plan job among them
+    ends cancelled while planning is off, and the queue moves on."""
+    plan_job = await start_planning(
+        world.manager, user_id=world.owner, goal="Gut microbes and anxiety", data_files=[]
+    )
+    other = await world.manager.create_job(
+        str(uuid4()),
+        "Does the gut microbiome change anxiety-like behaviour in mice?",
+        [],
+        max_iterations=1,
+        owner_id=str(world.owner),
+    )
+    async with world.engine.begin() as conn:
+        await conn.execute(
+            update(Job)
+            .where(Job.id == UUID(plan_job.job_id))
+            .values(status=JobStatus.PENDING.value)
+        )
+    await set_admin_settings_row(world.engine, max_concurrent_jobs=1, osai_enabled=False)
+
+    with (
+        patch.object(world.manager, "_run_job"),
+        patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send,
+    ):
+        await asyncio.to_thread(world.manager.recover_after_restart)
+
+    status, reason = await _status(world, plan_job.job_id)
+    assert status == JobStatus.CANCELLED.value
+    assert reason == "An administrator switched research planning off."
+    assert plan_job.job_id not in world.manager._running_jobs
+    assert other.job_id in world.manager._running_jobs
+    assert send.call_count == 1
+
+
+async def test_a_plan_job_with_a_free_slot_does_not_start_once_planning_is_switched_off(
+    world: World,
+) -> None:
+    plan_job = await start_planning(
+        world.manager, user_id=world.owner, goal="Gut microbes and anxiety", data_files=[]
+    )
+    await set_admin_settings_row(world.engine, max_concurrent_jobs=1, osai_enabled=False)
+
+    with (
+        patch.object(world.manager, "_run_job"),
+        patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send,
+    ):
+        await asyncio.to_thread(world.manager.start_job, plan_job.job_id)
+
+    status, reason = await _status(world, plan_job.job_id)
+    assert status == JobStatus.CANCELLED.value
+    assert reason == "An administrator switched research planning off."
+    assert plan_job.job_id not in world.manager._running_jobs
+    assert send.call_count == 1
 
 
 async def test_a_new_run_key_is_free_of_the_plans_runs_and_jobs(world: World) -> None:

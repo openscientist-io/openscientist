@@ -192,3 +192,48 @@ async def test_the_downgrade_ends_the_plan_jobs_still_under_way(test_engine: Asy
 
     async with test_engine.connect() as conn:
         await conn.run_sync(run)
+
+
+@pytest.mark.asyncio
+async def test_the_downgrade_makes_the_runs_of_plans_private(test_engine: AsyncEngine) -> None:
+    """The earlier release serves a public job's ``inputs/``, which holds other
+    jobs' reports and hand-off files, to every signed-in reader."""
+    module = _migration()
+
+    def run(connection: Connection) -> None:
+        transaction = connection.begin()
+        try:
+            owner = connection.execute(
+                text(
+                    "INSERT INTO users (email, name, is_approved)"
+                    " VALUES (:email, 'Owner', true) RETURNING id"
+                ),
+                {"email": f"downgrade-{uuid4().hex}@osai.test"},
+            ).scalar_one()
+
+            def job(**values: object) -> object:
+                columns = ", ".join(["owner_id", "research_question", *values])
+                params = ", ".join([":owner", "'A goal'", *(f":{name}" for name in values)])
+                return connection.execute(
+                    text(f"INSERT INTO jobs ({columns}) VALUES ({params}) RETURNING id"),
+                    {"owner": owner, **values},
+                ).scalar_one()
+
+            plan = job(kind="plan", status="completed", is_public=True)
+            launched = job(parent_job_id=plan, status="completed", is_public=True)
+            other = job(status="completed", is_public=True)
+            with Operations.context(MigrationContext.configure(connection)):
+                module.downgrade()
+            public = {
+                row.id: row.is_public
+                for row in connection.execute(
+                    text("SELECT id, is_public FROM jobs WHERE id IN (:a, :b, :c)"),
+                    {"a": plan, "b": launched, "c": other},
+                )
+            }
+            assert public == {plan: True, launched: False, other: True}
+        finally:
+            transaction.rollback()
+
+    async with test_engine.connect() as conn:
+        await conn.run_sync(run)

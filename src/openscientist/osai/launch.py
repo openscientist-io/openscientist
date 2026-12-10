@@ -35,6 +35,7 @@ from openscientist.osai.plan import (
     HANDOFF_DIR,
     MAX_HANDOFF_FILE_BYTES,
     MAX_HANDOFF_FILES,
+    AnalysisPlan,
     Catalog,
     PlanSpec,
     RunBrief,
@@ -43,9 +44,10 @@ from openscientist.osai.plan import (
     SiblingRun,
     excerpt,
     plan_problems,
+    read_brief,
     resolve_plan,
 )
-from openscientist.osai.store import jobs_under_plan, load_plan, save_edited_plan
+from openscientist.osai.store import StoredPlan, jobs_under_plan, load_plan, save_edited_plan
 
 logger = logging.getLogger(__name__)
 
@@ -343,20 +345,50 @@ def _sound(plan: PlanSpec, catalog: Catalog) -> PlanSpec:
     return resolved
 
 
-def _reanalysed(
-    saved: PlanSpec | None, plan: PlanSpec | None, launched: Iterable[str]
-) -> list[str]:
-    """The launched runs whose analysis plan ``plan`` changes. A run is
-    launched from the saved plan, and its job is told that its analysis plan
-    was registered before any result, so the plan it was launched with stays."""
-    if saved is None or plan is None:
+def _marked(plan: PlanSpec, proposed: PlanSpec | None) -> PlanSpec:
+    """``plan`` with each reference marked retrieved only when OSAI's proposal
+    has its PMID marked so, whatever the owner's save says."""
+    retrieved = (
+        {ref.pmid for ref in proposed.references if ref.pmid and ref.verified}
+        if proposed is not None
+        else set()
+    )
+    return plan.model_copy(
+        update={
+            "references": [
+                ref.model_copy(update={"verified": bool(ref.pmid) and ref.pmid in retrieved})
+                for ref in plan.references
+            ]
+        }
+    )
+
+
+def _registered(stored: StoredPlan, launched: dict[str, RunJobs]) -> dict[str, AnalysisPlan]:
+    """The analysis plan each launched run was registered with: the one in
+    the brief of its latest job, which is never rewritten, or else the one in
+    the plan as it stands."""
+    current = stored.current
+    registered: dict[str, AnalysisPlan] = {}
+    for key, jobs in launched.items():
+        latest = jobs.latest
+        brief = read_brief(RunBrief, latest.brief) if latest is not None else None
+        if brief is not None:
+            registered[key] = brief.analysis_plan
+        elif current is not None and (spec := current.run(key)) is not None:
+            registered[key] = spec.analysis_plan
+    return registered
+
+
+def _reanalysed(registered: dict[str, AnalysisPlan], plan: PlanSpec | None) -> list[str]:
+    """The launched runs whose analysis plan ``plan`` changes. A launched run's
+    job is told that its analysis plan was registered before any result, so
+    the plan it was launched with stays."""
+    if plan is None:
         return []
     return sorted(
         key
-        for key in launched
-        if (before := saved.run(key)) is not None
-        and (after := plan.run(key)) is not None
-        and before.analysis_plan != after.analysis_plan
+        for key, before in registered.items()
+        if (after := plan.run(key)) is not None and before != after.analysis_plan
     )
 
 
@@ -387,12 +419,14 @@ async def save_plan(
         if stored is None:
             raise LaunchError("This job has no research plan.")
         if plan is not None:
-            plan = _sound(plan, await _live_catalog(user_id, stored.catalog))
+            plan = _marked(
+                _sound(plan, await _live_catalog(user_id, stored.catalog)), stored.proposed
+            )
         # A run key names the jobs launched for it, so a launched run stays in the
         # plan: its report is what later runs build on.
         launched = (await plan_jobs(plan_job_id, user_id)).runs
         titles = {run.key: run.title for run in stored.current.runs} if stored.current else {}
-        reanalysed = _reanalysed(stored.edited, plan or stored.proposed, launched)
+        reanalysed = _reanalysed(_registered(stored, launched), plan or stored.proposed)
         if plan is None:
             proposed = stored.proposed
             if any(proposed is None or proposed.run(key) is None for key in launched):

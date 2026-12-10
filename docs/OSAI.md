@@ -17,7 +17,7 @@ OSAI's proposal is kept as it was submitted. You can drop your edits with **Rese
 
 ### Switching OSAI on and off
 
-OSAI is off until an administrator switches on **Research planning with OSAI** in the admin settings (`admin_settings.osai_enabled`, off by default). While it is off, the New page does not offer **Work with OSAI**, and no plan starts, from the page or the REST API. Existing plans stay readable and editable, and their runs still launch.
+OSAI is off until an administrator switches on **Research planning with OSAI** in the admin settings (`admin_settings.osai_enabled`, off by default). While it is off, the New page does not offer **Work with OSAI**, and no plan starts, from the page or the REST API. A plan that was waiting in the queue when OSAI was switched off ends cancelled when its turn comes, with the reason "An administrator switched research planning off.", and the queue moves on. Existing plans stay readable and editable, and their runs still launch.
 
 ## The plan form
 
@@ -30,7 +30,7 @@ Plan:
 - **Approach**: how the runs together answer the question.
 - **Background**: what the literature search found, with PMIDs.
 - **Working hypotheses**, **Success criteria**, **Limitations**, **Open questions to settle before launching**: one item per line, up to 12 items of 300 characters each.
-- References are shown, not edited. A reference is marked "not retrieved by OSAI" when it has no PMID, or when the plan job that submitted the plan did not retrieve that PMID with its PubMed search. OSAI cannot set or clear the mark itself.
+- References are shown, not edited. A reference is marked "not retrieved by OSAI" when it has no PMID, or when the plan job that submitted the plan did not retrieve that PMID with its PubMed search. The plan tool sets the mark when OSAI submits the plan, and a save takes it from OSAI's proposal, so neither the plan form nor the REST API can set or clear it. The mark rests on what the plan job recorded, so it is a hint and not a proof.
 
 Each run:
 
@@ -38,9 +38,9 @@ Each run:
 - **Agent**: the profile that gives the run its role. See the agent profiles below.
 - **Research question**: 10 to 4000 characters. The run works on this question.
 - **What the run hands over**: what the run must deliver when it ends.
-- **Analysis plan**: what a run that analyses data commits to before it sees a result. It has five optional fields of up to 600 characters each: **Primary outcome**, **Comparison**, **Planned test**, **Controls** and **Minimum effect or power**. The section starts collapsed. Once the run has been launched, its analysis plan can no longer be changed: the fields are disabled, and a save that changes them is refused.
+- **Analysis plan**: what a run that analyses data commits to before it sees a result. It has five optional fields of up to 600 characters each: **Primary outcome**, **Comparison**, **Planned test**, **Controls** and **Minimum effect or power**. The section starts collapsed. Once the run has been launched, its analysis plan can no longer be changed: the fields are disabled, and a save that changes them is refused. A save is compared with the analysis plan in the latest job of the run, whatever was saved or reset in between.
 - **Skills**: skills the run starts with, from the skills enabled in the deployment. Workflow skills are not listed because every run follows them.
-- **Tools**: the optional tools the run starts with. An empty choice means the agent's own tools. The tools are `execute_code`, `search_pubmed` and `read_document`, and three Phenix tools where Phenix is installed.
+- **Tools**: the optional tools the run starts with. A new run starts with its agent's tools. An empty choice gives the run none of the optional tools, only its harness's own file and shell tools. The tools are `execute_code`, `search_pubmed` and `read_document`, and three Phenix tools where Phenix is installed.
 - **MCP servers**: the servers the run may call. A deployment offers only the built-in `openscientist-tools` server.
 - **Builds on**: the runs whose reports this run reads. See "What a run that builds on others receives" below.
 - **Iterations**: from 1 up to the cap an administrator set for jobs. A new run starts at 5, or at the cap if that is lower.

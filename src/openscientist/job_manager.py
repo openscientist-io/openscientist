@@ -71,6 +71,9 @@ from openscientist.version import get_version_string
 
 logger = logging.getLogger(__name__)
 
+#: Why a plan job that would start while research planning is off ends cancelled.
+PLANNING_SWITCHED_OFF = "An administrator switched research planning off."
+
 
 def _effective_model(provider: ProviderSettings) -> str | None:
     """Resolve the model the active provider will actually use, for the job's UI badge.
@@ -404,7 +407,11 @@ class JobManager:
                     f"Job {job_id} cannot be started from status {job_info.status.value}"
                 )
 
-            if self._get_active_job_count() >= current_admin_settings_sync().max_concurrent_jobs:
+            admin = current_admin_settings_sync()
+            if self._planning_switched_off(job_id, job_info.kind, admin.osai_enabled):
+                return
+
+            if self._get_active_job_count() >= admin.max_concurrent_jobs:
                 if not self._update_job_status(
                     job_id, JobStatus.QUEUED, allowed_from=self.WAITING_STATUSES, retry=False
                 ):
@@ -658,6 +665,9 @@ class JobManager:
                     return False
                 self._repick_delays = None
 
+                if self._planning_switched_off(job_id, job.kind, admin.osai_enabled):
+                    continue
+
                 if verdict.limit in ("project_month", "project_24h"):
                     reason = verdict.message or "A project budget limit is reached"
                     first_hold = run_sync(set_queue_reason(job_id, reason)) is None
@@ -686,6 +696,21 @@ class JobManager:
                 self._running_jobs[job_id] = thread
                 thread.start()
                 return True
+
+    def _planning_switched_off(self, job_id: str, kind: str, osai_enabled: bool) -> bool:
+        """End a plan job about to start while an administrator has switched
+        research planning off, which may have happened since it was created."""
+        if kind != JobKind.PLAN or osai_enabled:
+            return False
+        logger.info("Plan job %s not starting: research planning is switched off", job_id)
+        self._update_job_status(
+            job_id,
+            JobStatus.CANCELLED,
+            allowed_from=self.WAITING_STATUSES,
+            cancellation_reason=PLANNING_SWITCHED_OFF,
+            retry=True,
+        )
+        return True
 
     def _schedule_repick(self, error: Exception) -> None:
         """Pick again after the next backoff delay, unless a retry is already pending.
