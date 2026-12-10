@@ -1,9 +1,22 @@
-.PHONY: start stop restart build rebuild logs shell clean clean-jobs reset-db help deploy status
+.PHONY: start stop restart build rebuild logs shell clean clean-jobs reset-db help deploy status quality-fast quality-contract quality-integration
 
 # Deployment configuration
 DEPLOY_HOST ?= gassh
 DEPLOY_DIR ?= ~/openscientist
 COMPOSE_FILE ?= docker-compose.yml
+
+# Load .env if present so OPENSCIENTIST_*_IMAGE values steer build tags
+# (same source of truth as docker-compose substitution).
+-include .env
+export
+
+# Image tags — derived from .env, fall back to :latest when unset.
+# Set OPENSCIENTIST_AGENT_IMAGE=openscientist-agent:staging in
+# ~/shandy-staging/.env to make `make build` produce :staging-tagged
+# images automatically and never clobber prod's :latest tags.
+BASE_IMAGE     ?= $(if $(OPENSCIENTIST_BASE_IMAGE),$(OPENSCIENTIST_BASE_IMAGE),openscientist-base:latest)
+EXECUTOR_IMAGE ?= $(if $(OPENSCIENTIST_EXECUTOR_IMAGE),$(OPENSCIENTIST_EXECUTOR_IMAGE),openscientist-executor:latest)
+AGENT_IMAGE    ?= $(if $(OPENSCIENTIST_AGENT_IMAGE),$(OPENSCIENTIST_AGENT_IMAGE),openscientist-agent:latest)
 
 # Default target
 help:
@@ -19,6 +32,11 @@ help:
 	@echo "  make shell      - Open shell in main container"
 	@echo "  make clean      - Remove containers and volumes"
 	@echo "  make reset-db   - Flush database and run migrations"
+	@echo ""
+	@echo "Quality:"
+	@echo "  make quality-fast        - Lock, compile, lint, format, and type checks"
+	@echo "  make quality-contract    - Backend-neutral contract tests (no Docker)"
+	@echo "  make quality-integration - Full coverage suite (requires Docker)"
 	@echo ""
 	@echo "Deployment:"
 	@echo "  make deploy     - Deploy to production server"
@@ -36,17 +54,17 @@ stop:
 restart: stop start
 
 build:
-	@echo "Building base image (Python, uv)..."
-	DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f Dockerfile.base -t openscientist-base:latest .
+	@echo "Building base image (Python, uv) as $(BASE_IMAGE)..."
+	DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f Dockerfile.base -t $(BASE_IMAGE) .
 	@echo "Building OpenScientist main image..."
 	DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose -f $(COMPOSE_FILE) build \
 		--build-arg OPENSCIENTIST_COMMIT=$$(git rev-parse --short HEAD 2>/dev/null || echo "unknown") \
 		--build-arg BUILD_TIME=$$(date -u +%Y-%m-%dT%H:%M:%SZ)
-	@echo "Building executor image..."
-	DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f Dockerfile.executor -t openscientist-executor:latest .
-	@echo "Building agent image..."
-	DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f Dockerfile.agent -t openscientist-agent:latest .
-	@echo "All images built: openscientist-base, openscientist, openscientist-executor, openscientist-agent"
+	@echo "Building executor image as $(EXECUTOR_IMAGE)..."
+	DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f Dockerfile.executor -t $(EXECUTOR_IMAGE) .
+	@echo "Building agent image as $(AGENT_IMAGE)..."
+	DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f Dockerfile.agent -t $(AGENT_IMAGE) .
+	@echo "All images built: $(BASE_IMAGE), openscientist, $(EXECUTOR_IMAGE), $(AGENT_IMAGE)"
 
 rebuild: build
 	docker compose -f $(COMPOSE_FILE) down --remove-orphans
@@ -99,6 +117,15 @@ reset-db:
 status:
 	@echo "Job status:"
 	docker compose -f $(COMPOSE_FILE) exec openscientist python -m openscientist.job_manager summary
+
+quality-fast:
+	uv run --locked python -m openscientist.quality fast
+
+quality-contract:
+	uv run --locked python -m openscientist.quality contract
+
+quality-integration:
+	uv run --locked python -m openscientist.quality integration
 
 # Deploy to production server
 deploy:
