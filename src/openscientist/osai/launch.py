@@ -480,11 +480,13 @@ async def _data_files(job_id: UUID, user_id: UUID, jobs_dir: Path) -> list[Path]
 
 
 def _hand_over(
-    source: Job, run_key: str, title: str, question: str, jobs_dir: Path, file_budget: int
+    source: Job, run_key: str, jobs_dir: Path, file_budget: int
 ) -> tuple[RunInput, dict[str, bytes]]:
     """What a job that builds on ``source`` receives: its report, and the files
     it left in its hand-off directory, up to ``file_budget`` bytes of them.
     Blocking: it reads the files."""
+    brief = read_brief(RunBrief, source.brief)
+    title = brief.run_title if brief is not None else source.short_title or run_key
     source_dir = jobs_dir / str(source.id)
     report = read_job_file_bytes(source_dir, REPORT_FILE, max_size=MAX_REPORT_BYTES)
     if report is None:
@@ -515,7 +517,7 @@ def _hand_over(
         RunInput(
             run_key=run_key,
             title=title[:100],
-            research_question=question[:4000],
+            research_question=source.research_question[:4000],
             job_id=str(source.id),
             file=f"{INPUTS_DIR}/{report_name}",
             handoff_files=handed,
@@ -525,23 +527,13 @@ def _hand_over(
     )
 
 
-@dataclass(frozen=True)
-class _Source:
-    """The finished job of a run that another run builds on."""
-
-    key: str
-    title: str
-    question: str
-    job: Job
-
-
-def _finished_source(key: str, plan: PlanSpec, jobs: PlanJobs, user_id: UUID) -> _Source:
+def _finished_source(key: str, plan: PlanSpec, jobs: PlanJobs, user_id: UUID) -> Job:
     needed = plan.run(key)
     source = jobs.of(key).completed if needed is not None else None
     if needed is None or source is None or source.owner_id != user_id:
         title = needed.title if needed is not None else key
         raise LaunchError(f'The run "{title}" must finish before this one starts.')
-    return _Source(key, needed.title, needed.research_question, source)
+    return source
 
 
 async def _inputs(
@@ -552,9 +544,7 @@ async def _inputs(
     budget = MAX_HANDOFF_BYTES
     for key in run.depends_on:
         source = _finished_source(key, plan, jobs, user_id)
-        handed, copies = await asyncio.to_thread(
-            _hand_over, source.job, key, source.title, source.question, jobs_dir, budget
-        )
+        handed, copies = await asyncio.to_thread(_hand_over, source, key, jobs_dir, budget)
         if clash := sorted(files.keys() & copies.keys()):
             raise LaunchError(f'Two runs this run builds on hand over a file named "{clash[0]}".')
         budget -= sum(
@@ -638,7 +628,9 @@ async def _launch(
         raise LaunchError(_NOT_CREATED) from failed
 
 
-async def _launchable(plan_job_id: UUID, user_id: UUID) -> tuple[PlanSpec, Catalog]:
+async def _launchable(
+    plan_job_id: UUID, user_id: UUID, expected_version: datetime | None
+) -> tuple[PlanSpec, Catalog]:
     """The plan the owner saved, checked against what the deployment offers now.
 
     Runs are launched from the owner's saved version only. OSAI's proposal is
@@ -651,12 +643,19 @@ async def _launchable(plan_job_id: UUID, user_id: UUID) -> tuple[PlanSpec, Catal
     stored = await load_plan(plan_job_id, user_id)
     if stored is None or stored.edited is None:
         raise LaunchError("Save the plan before launching its runs.")
+    if expected_version is not None and stored.version != expected_version:
+        raise LaunchError("The plan changed before launch. Reload the page and review the plan.")
     catalog = await _live_catalog(user_id, stored.catalog)
     return _sound(stored.edited, catalog), catalog
 
 
 async def launch_run(
-    job_manager: JobManager, plan_job_id: UUID, user_id: UUID, run_key: str
+    job_manager: JobManager,
+    plan_job_id: UUID,
+    user_id: UUID,
+    run_key: str,
+    *,
+    expected_version: datetime | None = None,
 ) -> JobInfo:
     """Start one run of the saved plan as a job of ``user_id``.
 
@@ -668,7 +667,7 @@ async def launch_run(
     """
     lock = job_manager.plan_lock(str(plan_job_id))
     async with lock:
-        plan, catalog = await _launchable(plan_job_id, user_id)
+        plan, catalog = await _launchable(plan_job_id, user_id, expected_version)
         run = plan.run(run_key)
         if run is None:
             raise LaunchError(f'The saved plan has no run "{run_key}".')
@@ -679,7 +678,11 @@ async def launch_run(
 
 
 async def launch_ready_runs(
-    job_manager: JobManager, plan_job_id: UUID, user_id: UUID
+    job_manager: JobManager,
+    plan_job_id: UUID,
+    user_id: UUID,
+    *,
+    expected_version: datetime | None = None,
 ) -> LaunchBatch:
     """Start every run of the saved plan that was never launched and whose
     dependencies have finished. A run launched before is left alone.
@@ -689,7 +692,7 @@ async def launch_ready_runs(
     """
     lock = job_manager.plan_lock(str(plan_job_id))
     async with lock:
-        plan, catalog = await _launchable(plan_job_id, user_id)
+        plan, catalog = await _launchable(plan_job_id, user_id, expected_version)
         jobs = await plan_jobs(plan_job_id, user_id)
         batch = LaunchBatch()
         for run in plan.runs:

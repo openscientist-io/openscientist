@@ -345,15 +345,24 @@ async def test_a_dependent_run_receives_the_reports_and_hand_off_files(world: Wo
             run("analysis", agent="critic", depends_on=["curate"]),
         ),
     )
-    await _save(world, plan_id)
+    saved = await _save(world, plan_id)
     (curate,) = (await launch_ready_runs(world.manager, plan_id, world.owner)).started
     curate_dir = world.jobs_dir / curate.job_id
     (curate_dir / "outputs").mkdir()
     (curate_dir / "outputs" / "clean.csv").write_text("mouse,score\n1,3\n")
     (curate_dir / "outputs" / "secret.csv").symlink_to("/etc/hostname")
     await _finish(
-        world, curate.job_id, report="# Curation\nAll columns checked.\n", consensus_answer="Ready."
+        world,
+        curate.job_id,
+        report="# Curation\nAll columns checked.\n",
+        consensus_answer="Ready.",
+        short_title="Updated display title",
     )
+
+    source_run = saved.runs[0]
+    source_run.title = "Another curation task"
+    source_run.research_question = "What does this dataset say about age?"
+    await _save(world, plan_id, saved)
 
     analysis = await launch_run(world.manager, plan_id, world.owner, "analysis")
     inputs = world.jobs_dir / analysis.job_id / "inputs"
@@ -362,6 +371,8 @@ async def test_a_dependent_run_receives_the_reports_and_hand_off_files(world: Wo
     assert not (inputs / "curate--secret.csv").exists()
     (child,) = [job for job in await _children(world, plan_id) if _run_key(job) == "analysis"]
     brief = RunBrief.model_validate(child.brief)
+    assert brief.inputs[0].title == curate.short_title
+    assert brief.inputs[0].research_question == curate.research_question
     assert brief.inputs[0].file == "inputs/curate-report.md"
     assert brief.inputs[0].handoff_files == ["inputs/curate--clean.csv"]
     assert brief.inputs[0].consensus_answer == "Ready."

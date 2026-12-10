@@ -221,17 +221,25 @@ async def test_the_downgrade_makes_the_runs_of_plans_private(test_engine: AsyncE
 
             plan = job(kind="plan", status="completed", is_public=True)
             launched = job(parent_job_id=plan, status="completed", is_public=True)
-            other = job(status="completed", is_public=True)
+            deleted_plan = job(kind="plan", status="completed")
+            orphaned = job(
+                parent_job_id=deleted_plan,
+                brief='{"run_key":"analysis"}',
+                status="completed",
+                is_public=True,
+            )
+            other = job(status="completed", is_public=True, brief="null")
+            connection.execute(text("DELETE FROM jobs WHERE id = :id"), {"id": deleted_plan})
             with Operations.context(MigrationContext.configure(connection)):
                 module.downgrade()
             public = {
                 row.id: row.is_public
                 for row in connection.execute(
-                    text("SELECT id, is_public FROM jobs WHERE id IN (:a, :b, :c)"),
-                    {"a": plan, "b": launched, "c": other},
+                    text("SELECT id, is_public FROM jobs WHERE owner_id = :owner"),
+                    {"owner": owner},
                 )
             }
-            assert public == {plan: True, launched: False, other: True}
+            assert public == {plan: True, launched: False, orphaned: False, other: True}
         finally:
             transaction.rollback()
 

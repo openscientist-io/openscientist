@@ -56,7 +56,7 @@ Above the run cards, a graph shows the runs as boxes, with an arrow from each ru
 
 ## Launching runs
 
-Runs launch only from your saved version of the plan, once the plan job has completed. OSAI's unsaved proposal cannot be launched. **Launch** on a run's card and **Launch all ready runs** each save the plan first, and launch nothing if the save is refused.
+Runs launch only from your saved version of the plan, once the plan job has completed. OSAI's unsaved proposal cannot be launched. **Launch** on a run's card and **Launch all ready runs** each save the plan first, and launch the version just saved. If another edit is saved before launch, reload the page and review the updated plan before trying again.
 
 - A run that builds on nothing is ready at once.
 - A run that builds on other runs waits for them. Its card says "Waits for" and names them, and **Launch** is disabled until each one has a completed job.
@@ -76,7 +76,7 @@ When a run launches, its job directory gets an `inputs/` directory with, for eac
 - `<run key>-report.md`: that run's `final_report.md`. A report that is missing or larger than 5 MiB refuses the launch.
 - `<run key>--<file>`: the regular files that run left directly in its `outputs/` directory.
 
-A run's key is lowercase words joined by single hyphens, so two runs never produce the same file name. The run's prompt also quotes the start of each run's answer, up to 1500 characters, and the full answer is in the report. The runs it builds on must be completed jobs of the same owner under the same plan.
+A run's key is lowercase words joined by single hyphens, so two runs never produce the same file name. The run's prompt also quotes the start of each run's answer, up to 1500 characters, and the full answer is in the report. Each report is identified by the source job's title at launch and the question that job actually ran. Later edits to the plan do not change that attribution. The runs it builds on must be completed jobs of the same owner under the same plan.
 
 Every run's prompt also carries its role, what it must hand over, its analysis plan, the plan's working hypotheses, success criteria and limitations, and the titles of the plan's other runs. A run with an analysis plan is told to follow it and to report every deviation. A run of a plan with working hypotheses or success criteria is asked to say in its report which of them its results bear on and how.
 

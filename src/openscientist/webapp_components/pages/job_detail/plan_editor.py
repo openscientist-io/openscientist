@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import nullcontext
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -175,25 +176,26 @@ class PlanEditor:
             return hide_cost_amounts(message) or message
         return message
 
-    async def save(self, *, quiet: bool = False) -> bool:
+    async def save(self, *, quiet: bool = False) -> datetime | None:
         """Store the form as the owner's plan. Launching first saves, so that a
         run starts from what the owner saw."""
         if not await self._owner_still():
-            return False
+            return None
         try:
             plan = self._form_plan()
-            self.version = await save_plan(
+            saved_version = await save_plan(
                 self.context.job_manager, self.plan_job_id, self.user_id, plan, version=self.version
             )
         except LaunchError as error:
             self._show_problems(error)
             ui.notify(str(error), type="warning")
-            return False
+            return None
+        self.version = saved_version
         self._show_problems(None)
         await self.render_runs.refresh()
         if not quiet:
             ui.notify("Plan saved", type="positive")
-        return True
+        return saved_version
 
     async def reset(self) -> None:
         if self.proposed is None or not await self._owner_still():
@@ -219,11 +221,18 @@ class PlanEditor:
 
     async def launch(self, run_key: str) -> None:
         async def go() -> None:
-            if not await self._may_start_jobs() or not await self.save(quiet=True):
+            if not await self._may_start_jobs():
+                return
+            version = await self.save(quiet=True)
+            if version is None:
                 return
             try:
                 job = await launch_run(
-                    self.context.job_manager, self.plan_job_id, self.user_id, run_key
+                    self.context.job_manager,
+                    self.plan_job_id,
+                    self.user_id,
+                    run_key,
+                    expected_version=version,
                 )
             except LaunchError as error:
                 ui.notify(await self._refused(str(error)), type="warning")
@@ -235,11 +244,17 @@ class PlanEditor:
 
     async def launch_ready(self) -> None:
         async def go() -> None:
-            if not await self._may_start_jobs() or not await self.save(quiet=True):
+            if not await self._may_start_jobs():
+                return
+            version = await self.save(quiet=True)
+            if version is None:
                 return
             try:
                 batch = await launch_ready_runs(
-                    self.context.job_manager, self.plan_job_id, self.user_id
+                    self.context.job_manager,
+                    self.plan_job_id,
+                    self.user_id,
+                    expected_version=version,
                 )
             except LaunchError as error:
                 ui.notify(await self._refused(str(error)), type="warning")

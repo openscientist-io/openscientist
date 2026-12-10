@@ -30,10 +30,11 @@ from openscientist.database.models import (
 from openscientist.job_manager import JobManager
 from openscientist.osai.plan import (
     ANALYSIS_PLAN_LABELS,
+    PlanSpec,
     RunBrief,
 )
 from openscientist.webapp_components.pages import new_job
-from openscientist.webapp_components.pages.job_detail import job_detail_page
+from openscientist.webapp_components.pages.job_detail import job_detail_page, plan_editor
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.db_outage import Forwarder
 from tests.osai.plans import catalog, plan, run
@@ -311,6 +312,40 @@ async def test_the_owner_edits_and_launches_the_plan(
     # A launched run stays in the plan.
     assert not _remove_button(client, "lit-b").enabled
     assert _remove_button(client, "synthesis").enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button", ["Launch", "Launch all ready runs"])
+async def test_launch_refuses_an_edit_saved_after_the_click(
+    database: Forwarder,
+    plan_page: PlanPage,
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    button: str,
+) -> None:
+    client = await _open(served_page, plan_page.owner, plan_page.plan_job.id)
+    save = plan_editor.save_plan
+    changed_question = "What does the other tab ask instead?"
+
+    async def save_then_edit(
+        manager: JobManager, job_id: UUID, owner: UUID, reviewed: PlanSpec, *, version: datetime
+    ) -> datetime:
+        saved = await save(manager, job_id, owner, reviewed, version=version)
+        other_edit = reviewed.model_copy(deep=True)
+        other_edit.runs[1].research_question = changed_question
+        await save(manager, job_id, owner, other_edit, version=saved)
+        return saved
+
+    monkeypatch.setattr(plan_editor, "save_plan", save_then_edit)
+    await _click_and_wait(client, _buttons(client, button)[0], monkeypatch)
+
+    row = await _plan_row(test_engine, plan_page.plan_job.id)
+    assert PlanSpec.model_validate(row.edited).runs[1].research_question == changed_question
+    assert await _launched(test_engine, plan_page) == []
+    assert "The plan changed before launch. Reload the page and review the plan." in _notices(
+        client
+    )
 
 
 @pytest.mark.asyncio
