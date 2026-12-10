@@ -1,28 +1,163 @@
 """Tests for prompts module."""
 
+from types import SimpleNamespace
+from typing import Any
+
+from openscientist.agent.claude_code_agent import ClaudeCodeAgent
+from openscientist.agent.codex_agent import CodexAgent
 from openscientist.prompts import (
     build_discovery_prompt,
     format_skills_list,
-    get_system_prompt,
+    generate_job_claude_md,
 )
 
 
-class TestGetSystemPrompt:
-    """Tests for system prompt generation."""
+class TestSystemPrompt:
+    """Tests for each backend's system prompt (AbstractAgent.system_prompt)."""
 
     def test_mentions_claude_skills_dir(self):
-        prompt = get_system_prompt()
+        prompt = ClaudeCodeAgent.system_prompt()
         assert ".claude/skills/" in prompt
 
     def test_mentions_execute_code(self):
-        prompt = get_system_prompt()
+        prompt = ClaudeCodeAgent.system_prompt()
         assert "execute_code" in prompt
         assert "search_pubmed" in prompt
 
     def test_mentions_principles(self):
-        prompt = get_system_prompt()
+        prompt = ClaudeCodeAgent.system_prompt()
         assert "effect sizes" in prompt
         assert "Negative results" in prompt
+
+    def test_backends_produce_distinct_prompts(self):
+        assert ClaudeCodeAgent.system_prompt() != CodexAgent.system_prompt()
+
+    def test_codex_backend_drops_claude_paths(self):
+        prompt = CodexAgent.system_prompt()
+        assert ".claude/" not in prompt
+        # the shared, backend-agnostic body is still present
+        assert "execute_code" in prompt
+        assert "effect sizes" in prompt
+
+
+class TestBackendJobDocs:
+    """The Claude (CLAUDE.md) and Codex (AGENTS.md) per-job docs."""
+
+    def test_claude_doc_keeps_claude_vocabulary(self):
+        doc = generate_job_claude_md(use_hypotheses=True, phenix_available=True)
+        assert ".claude/skills/" in doc
+        assert "Claude's built-in `Read` tool" in doc
+
+    def test_codex_doc_drops_claude_vocabulary(self):
+        doc = CodexAgent.job_doc(use_hypotheses=True, phenix_available=True)
+        assert ".claude/" not in doc
+        assert "Claude's" not in doc
+        # shared body intact (a hypothesis tool, a core tool)
+        assert "add_hypothesis" in doc
+        assert "save_iteration_summary" in doc
+
+    def test_docs_route_tabular_to_execute_code(self):
+        """Tabular analysis must go through execute_code with the
+        data/data_files contract, not a file reader, so the model stops
+        guessing host-style paths inside the executor."""
+        for doc in (
+            generate_job_claude_md(use_hypotheses=False, phenix_available=False),
+            CodexAgent.job_doc(use_hypotheses=False, phenix_available=False),
+        ):
+            # The execute_code data-access contract is spelled out.
+            assert 'pd.read_csv(data_files[i]["path"])' in doc
+            assert "data_files" in doc
+            # Tabular files are no longer routed to a file reader.
+            assert "CSV, TSV, TXT, JSON| Claude's built-in `Read` tool" not in doc
+            # Explicit warning against guessing executor paths.
+            assert "do not exist in this executor" in doc
+
+    def test_docs_mandate_visualization_with_show(self):
+        """Findings should be visualized, and the prompt must specify the
+        plt.show() save pattern the executor captures, not a manual savefig."""
+        for doc in (
+            generate_job_claude_md(use_hypotheses=False, phenix_available=False),
+            CodexAgent.job_doc(use_hypotheses=False, phenix_available=False),
+        ):
+            assert "Visualize every quantitative finding" in doc
+            assert "plt.show()" in doc
+            assert "do not call `plt.savefig()`" in doc
+
+    def test_codex_doc_has_no_phantom_skills_refs(self):
+        """Codex gets skills via its own ## Skills injection, so the codex prompt
+        must not name the nonexistent search_skills tool or a phantom skills dir.
+        The Claude path keeps search_skills (it has the .claude/skills files)."""
+        for txt in (
+            CodexAgent.job_doc(use_hypotheses=True, phenix_available=True),
+            CodexAgent.system_prompt(),
+        ):
+            assert "search_skills" not in txt
+            assert "skills/` directory provided to you" not in txt
+        assert "search_skills" in generate_job_claude_md(use_hypotheses=True, phenix_available=True)
+
+    def test_codex_doc_respects_use_hypotheses_flag(self):
+        with_h = CodexAgent.job_doc(use_hypotheses=True)
+        without_h = CodexAgent.job_doc(use_hypotheses=False)
+        assert "add_hypothesis" in with_h
+        assert "add_hypothesis" not in without_h
+
+
+class TestAirgapSearchNote:
+    """The search_pubmed doc gains AND-semantics guidance only when air-gapped,
+    and never leaks the raw placeholder."""
+
+    @staticmethod
+    def _set_airgap(monkeypatch, enabled):
+        monkeypatch.setattr(
+            "openscientist.settings.get_settings",
+            lambda: SimpleNamespace(airgap=SimpleNamespace(enabled=enabled)),
+        )
+
+    def test_online_docs_omit_note_and_placeholder(self, monkeypatch):
+        self._set_airgap(monkeypatch, False)
+        for doc in (
+            generate_job_claude_md(use_hypotheses=True, phenix_available=True),
+            CodexAgent.job_doc(use_hypotheses=True, phenix_available=True),
+        ):
+            assert "{{AIRGAP_SEARCH_NOTE}}" not in doc
+            assert "This run is air-gapped" not in doc
+            assert "Every term is required (AND)" not in doc
+
+    def test_airgap_docs_add_note_to_both_backends(self, monkeypatch):
+        self._set_airgap(monkeypatch, True)
+        for doc in (
+            generate_job_claude_md(use_hypotheses=True, phenix_available=True),
+            CodexAgent.job_doc(use_hypotheses=True, phenix_available=True),
+        ):
+            assert "{{AIRGAP_SEARCH_NOTE}}" not in doc
+            assert "This run is air-gapped" in doc
+            assert "Every term is required (AND)" in doc
+            assert (
+                doc.index("**search_pubmed**")
+                < doc.index("This run is air-gapped")
+                < doc.index("**update_knowledge_state**")
+            )
+
+
+class TestRenderChatContext:
+    """The job-chat context must honor backend fragments, sharing the discovery
+    substitution path so the chat agent is never told about tools/paths its
+    backend lacks."""
+
+    def test_claude_chat_context_is_identity(self):
+        from openscientist.prompts.claude import CLAUDE_FRAGMENTS
+        from openscientist.prompts.common import read_chat_template, render_chat_context
+
+        # Claude fragments are identity substitutions: the rendered context is
+        # the packaged template verbatim.
+        assert render_chat_context(CLAUDE_FRAGMENTS) == read_chat_template()
+
+    def test_codex_chat_context_drops_claude_vocabulary(self):
+        ctx = CodexAgent.chat_doc()
+        assert "Claude's" not in ctx
+        assert "`.claude/skills/`" not in ctx
+        # The guidance itself is preserved.
+        assert "execute_code" in ctx
 
 
 class TestBuildDiscoveryPrompt:
@@ -119,6 +254,6 @@ class TestFormatSkillsList:
         assert "result-interpretation" in result
 
     def test_missing_description(self):
-        skills = {"my-skill": {}}
+        skills: dict[str, dict[str, Any]] = {"my-skill": {}}
         result = format_skills_list(skills)
         assert "No description" in result

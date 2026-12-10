@@ -31,7 +31,7 @@ from openscientist.database.models import (
 
 
 @pytest.mark.asyncio
-async def test_user_creation(db_session: AsyncSession):
+async def test_user_creation(db_session: AsyncSession) -> None:
     """Test creating a user with UUIDv7 ID generation."""
     user = User(
         email="newuser@example.com",
@@ -51,11 +51,11 @@ async def test_user_creation(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_job_creation_with_owner(db_session: AsyncSession, test_user: User):
+async def test_job_creation_with_owner(db_session: AsyncSession, test_user: User) -> None:
     """Test creating a job with an owner."""
     job = Job(
         owner_id=test_user.id,
-        title="Research Job",
+        research_question="Research Job",
         description="Testing job creation",
         status="running",
     )
@@ -66,7 +66,7 @@ async def test_job_creation_with_owner(db_session: AsyncSession, test_user: User
     # Verify job attributes
     assert isinstance(job.id, UUID)
     assert job.owner_id == test_user.id
-    assert job.title == "Research Job"
+    assert job.research_question == "Research Job"
     assert job.status == "running"
     assert isinstance(job.created_at, datetime)
 
@@ -77,11 +77,11 @@ async def test_job_creation_with_owner(db_session: AsyncSession, test_user: User
 
 
 @pytest.mark.asyncio
-async def test_orphaned_job_creation(db_session: AsyncSession):
+async def test_orphaned_job_creation(db_session: AsyncSession) -> None:
     """Test creating a job without an owner (orphaned job)."""
     job = Job(
         owner_id=None,
-        title="Orphaned Job",
+        research_question="Orphaned Job",
         description="Job without owner",
         status="pending",
     )
@@ -90,11 +90,11 @@ async def test_orphaned_job_creation(db_session: AsyncSession):
     await db_session.refresh(job)
 
     assert job.owner_id is None
-    assert job.title == "Orphaned Job"
+    assert job.research_question == "Orphaned Job"
 
 
 @pytest.mark.asyncio
-async def test_api_key_creation(db_session: AsyncSession, test_user: User):
+async def test_api_key_creation(db_session: AsyncSession, test_user: User) -> None:
     """Test creating an API key for a user."""
     api_key = APIKey(
         user_id=test_user.id,
@@ -116,7 +116,7 @@ async def test_api_key_creation(db_session: AsyncSession, test_user: User):
 
 
 @pytest.mark.asyncio
-async def test_session_creation(db_session: AsyncSession, test_user: User):
+async def test_session_creation(db_session: AsyncSession, test_user: User) -> None:
     """Test creating a user session."""
     expires_at = datetime.now(UTC) + timedelta(days=7)
     session = DBSession(
@@ -132,7 +132,7 @@ async def test_session_creation(db_session: AsyncSession, test_user: User):
 
 
 @pytest.mark.asyncio
-async def test_oauth_account_creation(db_session: AsyncSession, test_user: User):
+async def test_oauth_account_creation(db_session: AsyncSession, test_user: User) -> None:
     """Test creating an OAuth account linked to a user."""
     oauth_account = OAuthAccount(
         user_id=test_user.id,
@@ -156,12 +156,14 @@ async def test_oauth_account_creation(db_session: AsyncSession, test_user: User)
 
 
 @pytest.mark.asyncio
-async def test_job_share_creation(db_session: AsyncSession, test_user: User, test_user2: User):
+async def test_job_share_creation(
+    db_session: AsyncSession, test_user: User, test_user2: User
+) -> None:
     """Test creating a job share between two users."""
     # Create a job owned by test_user
     job = Job(
         owner_id=test_user.id,
-        title="Shared Job",
+        research_question="Shared Job",
         description="Job to be shared",
         status="completed",
     )
@@ -185,7 +187,7 @@ async def test_job_share_creation(db_session: AsyncSession, test_user: User, tes
 
 
 @pytest.mark.asyncio
-async def test_hypothesis_finding_relationship(db_session: AsyncSession, test_job: Job):
+async def test_hypothesis_finding_relationship(db_session: AsyncSession, test_job: Job) -> None:
     """Test creating hypotheses and findings with relationships."""
     # Create hypothesis
     hypothesis = Hypothesis(
@@ -230,7 +232,7 @@ async def test_hypothesis_finding_relationship(db_session: AsyncSession, test_jo
 
 
 @pytest.mark.asyncio
-async def test_literature_creation(db_session: AsyncSession, test_job: Job):
+async def test_literature_creation(db_session: AsyncSession, test_job: Job) -> None:
     """Test creating literature records."""
     literature = Literature(
         job_id=test_job.id,
@@ -252,7 +254,7 @@ async def test_literature_creation(db_session: AsyncSession, test_job: Job):
 
 
 @pytest.mark.asyncio
-async def test_analysis_log_creation(db_session: AsyncSession, test_job: Job):
+async def test_analysis_log_creation(db_session: AsyncSession, test_job: Job) -> None:
     """Test creating analysis log entries."""
     log = AnalysisLog(
         job_id=test_job.id,
@@ -275,7 +277,7 @@ async def test_analysis_log_creation(db_session: AsyncSession, test_job: Job):
 
 
 @pytest.mark.asyncio
-async def test_plot_creation(db_session: AsyncSession, test_job: Job):
+async def test_plot_creation(db_session: AsyncSession, test_job: Job) -> None:
     """Test creating plot metadata."""
     plot = Plot(
         job_id=test_job.id,
@@ -295,7 +297,9 @@ async def test_plot_creation(db_session: AsyncSession, test_job: Job):
 
 
 @pytest.mark.asyncio
-async def test_chat_message_creation(db_session: AsyncSession, test_job: Job, test_user: User):
+async def test_chat_message_creation(
+    db_session: AsyncSession, test_job: Job, test_user: User
+) -> None:
     """Test creating chat messages."""
     _ = test_user
     message = JobChatMessage(
@@ -313,7 +317,7 @@ async def test_chat_message_creation(db_session: AsyncSession, test_job: Job, te
 
 
 @pytest.mark.asyncio
-async def test_cost_record_creation(db_session: AsyncSession, test_job: Job):
+async def test_cost_record_creation(db_session: AsyncSession, test_job: Job) -> None:
     """Test creating cost records."""
     cost = CostRecord(
         job_id=test_job.id,
@@ -333,15 +337,20 @@ async def test_cost_record_creation(db_session: AsyncSession, test_job: Job):
     assert cost.input_tokens == 1000
     assert cost.output_tokens == 500
     assert cost.cost_usd == 0.015
+    # Inserted with only the two original buckets, so the three added columns
+    # must read back as 0 rather than NULL. Nothing else pins that default.
+    assert cost.cache_read_tokens == 0
+    assert cost.cache_write_tokens == 0
+    assert cost.reasoning_tokens == 0
 
 
 @pytest.mark.asyncio
-async def test_cascade_delete_job(db_session: AsyncSession, test_user: User):
+async def test_cascade_delete_job(db_session: AsyncSession, test_user: User) -> None:
     """Test that deleting a job cascades to related records."""
     # Create job with related records
     job = Job(
         owner_id=test_user.id,
-        title="Job to Delete",
+        research_question="Job to Delete",
         description="Will be deleted",
         status="completed",
     )
@@ -377,7 +386,7 @@ async def test_cascade_delete_job(db_session: AsyncSession, test_user: User):
 
 
 @pytest.mark.asyncio
-async def test_uuidv7_time_ordering(db_session: AsyncSession):
+async def test_uuidv7_time_ordering(db_session: AsyncSession) -> None:
     """Test that UUIDv7 IDs are time-ordered."""
     # Create multiple users in sequence
     user1 = User(email="user1@test.com", name="User 1")

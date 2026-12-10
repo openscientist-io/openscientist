@@ -14,12 +14,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from openscientist.job_container import to_host_path
 from openscientist.settings import get_settings
 
 if TYPE_CHECKING:
     import docker as _docker_module
 
 logger = logging.getLogger(__name__)
+
+_EXECUTOR_TMPFS = {"/tmp": "rw,size=512m,nosuid,nodev,mode=1777"}
 
 
 def _container_error_result(
@@ -210,6 +213,41 @@ class ContainerManager:
         except docker.errors.NotFound:
             return
 
+    def _build_executor_run_kwargs(
+        self,
+        *,
+        container_name: str,
+        job_id: str,
+        volumes: dict[str, dict[str, str]],
+        input_b64: str,
+    ) -> dict[str, Any]:
+        return {
+            "image": self.image,
+            "name": container_name,
+            "stdin_open": True,
+            "remove": False,
+            "detach": False,
+            "network_mode": "none",
+            "mem_limit": self.memory_limit,
+            "nano_cpus": int(self.cpu_limit * 1e9),
+            "read_only": True,
+            "tmpfs": _EXECUTOR_TMPFS,
+            "security_opt": ["no-new-privileges:true"],
+            "user": "executor",
+            "labels": {
+                "openscientist.job_id": job_id,
+                "openscientist.type": "executor",
+            },
+            "volumes": volumes,
+            "stop_signal": "SIGKILL",
+            "entrypoint": [],
+            "command": [
+                "sh",
+                "-c",
+                f"echo {input_b64} | base64 -d | python -m openscientist_executor",
+            ],
+        }
+
     def execute_code(
         self,
         code: str,
@@ -245,9 +283,33 @@ class ContainerManager:
         output_dir = Path(output_dir).resolve() if output_dir else Path(tempfile.mkdtemp())
         output_dir.mkdir(parents=True, exist_ok=True)
 
+        # First, validate files exist using container-local paths.
         volumes, host_to_container = self._build_volumes(
             output_dir=output_dir, data_files=data_files
         )
+
+        # Now translate volume mount sources from container-internal paths to
+        # host paths.  The Docker socket is the host's, so volume sources must
+        # be host-absolute paths.
+        settings = get_settings()
+        cs = settings.container
+
+        volumes = {str(to_host_path(Path(k), cs)): v for k, v in volumes.items()}
+        host_to_container = {
+            str(to_host_path(Path(k), cs)): v for k, v in host_to_container.items()
+        }
+
+        # Translate data_path so _remap_paths can find it in host_to_container.
+        if data_path:
+            data_path = str(to_host_path(Path(data_path).resolve(), cs))
+        if data_files:
+            data_files = [
+                {**f, "path": str(to_host_path(Path(f["path"]).resolve(), cs))}
+                if f.get("path")
+                else f
+                for f in data_files
+            ]
+
         remapped_data_path, remapped_files = self._remap_paths(
             data_path=data_path,
             data_files=data_files,
@@ -275,43 +337,20 @@ class ContainerManager:
             self.cpu_limit,
         )
 
-        from openscientist.job_container import resolve_docker_network
-
-        network = resolve_docker_network(self.client, get_settings().container.agent_network)
-
+        # Upstream attaches the compose network here unless airgap is enabled.
+        # We deliberately do not: _build_executor_run_kwargs pins
+        # network_mode="none" unconditionally, so the executor never gets a
+        # network regardless of airgap. See 16d97c9 "security: harden executor
+        # container isolation". Do not reintroduce conditional networking here
+        # without revisiting that decision.
         try:
-            # Run container
             result = self.client.containers.run(
-                image=self.image,
-                name=container_name,
-                stdin_open=True,
-                remove=False,  # We remove manually after getting logs
-                detach=False,
-                network=network,
-                # Resource limits
-                mem_limit=self.memory_limit,
-                nano_cpus=int(self.cpu_limit * 1e9),
-                # Security settings
-                read_only=False,  # Need write access for plots
-                security_opt=["no-new-privileges:true"],
-                user="executor",
-                # Labels for cleanup
-                labels={
-                    "openscientist.job_id": job_id,
-                    "openscientist.type": "executor",
-                },
-                # Volume mounts
-                volumes=volumes,
-                # Timeout
-                stop_signal="SIGKILL",
-                # Clear the entrypoint so we can use shell piping
-                entrypoint=[],
-                # Input via base64-encoded stdin to avoid shell quoting issues
-                command=[
-                    "sh",
-                    "-c",
-                    f"echo {input_b64} | base64 -d | python -m openscientist_executor",
-                ],
+                **self._build_executor_run_kwargs(
+                    container_name=container_name,
+                    job_id=job_id,
+                    volumes=volumes,
+                    input_b64=input_b64,
+                ),
             )
 
             execution_result = self._parse_executor_result(result)

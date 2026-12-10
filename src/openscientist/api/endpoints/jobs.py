@@ -26,13 +26,15 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from openscientist.api.auth import get_current_user_from_api_key
+from openscientist.api.rate_limits import MUTATING_RATE_LIMIT, limiter
 from openscientist.api.utils import parse_uuid
 from openscientist.artifact_packager import create_artifacts_zip_file
-from openscientist.database.models import Job, JobShare, User
+from openscientist.database.models import Job, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
@@ -51,12 +53,11 @@ SESSION_DEP = Depends(get_session)
 class JobCreate(BaseModel):
     """Request body for creating a new job."""
 
-    title: str = Field(
-        ...,
-        min_length=1,
-        max_length=255,
-        description="Job title",
-        examples=["Analyze protein structure X"],
+    short_title: str | None = Field(
+        None,
+        max_length=100,
+        description="Optional short display label for the job (truncated to 100 chars).",
+        examples=["Kinase inhibitor analysis"],
     )
     description: str | None = Field(
         None,
@@ -102,7 +103,10 @@ class JobResponse(BaseModel):
     """Response for a job."""
 
     id: str = Field(..., description="Job ID")
-    title: str = Field(..., description="Job title")
+    research_question: str = Field(
+        ..., description="Research question that drives the agent prompt"
+    )
+    short_title: str | None = Field(None, description="Optional short display label")
     description: str | None = Field(None, description="Job description")
     status: str = Field(..., description="Job status")
     created_at: datetime = Field(..., description="Creation timestamp (UTC)")
@@ -133,7 +137,6 @@ class JobStatusResponse(BaseModel):
 class JobDetailResponse(JobResponse):
     """Detailed response for a single job."""
 
-    research_question: str | None = Field(None, description="Research question")
     investigation_mode: str | None = Field(None, description="Investigation mode")
     result_summary: str | None = Field(None, description="Final result summary")
     error_message: str | None = Field(None, description="Error message if failed")
@@ -141,7 +144,8 @@ class JobDetailResponse(JobResponse):
 
 class _JobResponseFields(TypedDict):
     id: str
-    title: str
+    research_question: str
+    short_title: str | None
     description: str | None
     status: str
     created_at: datetime
@@ -192,7 +196,8 @@ def _job_response_fields(job: Job) -> _JobResponseFields:
     """Return common response fields shared by job response models."""
     return {
         "id": str(job.id),
-        "title": job.title,
+        "research_question": job.research_question,
+        "short_title": job.short_title,
         "description": job.description,
         "status": job.status,
         "created_at": job.created_at,
@@ -213,7 +218,6 @@ def _job_to_detail_response(job: Job) -> JobDetailResponse:
     """Convert Job model to JobDetailResponse."""
     return JobDetailResponse(
         **_job_response_fields(job),
-        research_question=job.title,
         investigation_mode=job.investigation_mode,
         result_summary=job.result_summary,
         error_message=job.error_message,
@@ -350,6 +354,7 @@ async def _parse_job_create_request(
 
 
 @router.post("", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit(MUTATING_RATE_LIMIT)
 async def create_job(
     request: Request,
     user: User = CURRENT_USER_DEP,
@@ -390,7 +395,7 @@ async def create_job(
                 auto_start=True,
                 investigation_mode=job_data.investigation_mode,
                 owner_id=str(user.id),
-                title=job_data.title,
+                short_title=job_data.short_title,
                 description=job_data.description,
                 pdb_code=job_data.pdb_code,
                 space_group=job_data.space_group,
@@ -536,8 +541,10 @@ async def get_job_status(
 
 
 @router.post("/{job_id}/cancel", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit(MUTATING_RATE_LIMIT)
 async def cancel_job(
     job_id: str,
+    request: Request,
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> None:
@@ -546,6 +553,7 @@ async def cancel_job(
 
     The job will stop at the next iteration checkpoint.
     """
+    _ = request
     job = await get_job_by_id(job_id, user, session)
 
     if not job:
@@ -580,60 +588,6 @@ async def cancel_job(
         ) from e
 
 
-@router.post("/{job_id}/regenerate-report", status_code=status.HTTP_202_ACCEPTED)
-async def regenerate_report(
-    job_id: str,
-    user: User = CURRENT_USER_DEP,
-    session: AsyncSession = SESSION_DEP,
-) -> dict[str, str]:
-    """
-    Regenerate the final report for a completed or failed job.
-
-    Re-runs only the report generation phase using the existing
-    knowledge state. The job status will change to 'generating_report'
-    while in progress.
-    """
-    job = await get_job_by_id(job_id, user, session)
-
-    if not job:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Job not found or access denied",
-        )
-
-    # Regenerate requires owner or edit-level share
-    if job.owner_id != user.id:
-        share_stmt = select(JobShare.permission_level).where(
-            JobShare.job_id == job.id,
-            JobShare.shared_with_user_id == user.id,
-        )
-        share_result = await session.execute(share_stmt)
-        permission = share_result.scalar_one_or_none()
-        if permission != "edit":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You need edit permission to regenerate the report",
-            )
-
-    if job.status not in ["completed", "failed"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Can only regenerate report for completed or failed jobs (current: '{job.status}')",
-        )
-
-    job_manager = _get_job_manager()
-    try:
-        job_manager.regenerate_report(str(job.id))
-        logger.info("Started report regeneration for job %s (user %s)", job.id, user.email)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        ) from e
-
-    return {"detail": "Report regeneration started", "job_id": str(job.id)}
-
-
 @router.get("/{job_id}/report")
 async def download_report(
     job_id: str,
@@ -662,35 +616,57 @@ async def download_report(
     # Look for report file
     job_dir = _get_jobs_dir() / str(job.id)
 
-    # Regenerate PDF from markdown if markdown exists
-    for md_name, pdf_name in [
-        ("final_report.md", "final_report.pdf"),
-        ("report.md", "report.pdf"),
-    ]:
-        md_path = job_dir / md_name
-        pdf_path = job_dir / pdf_name
-        if md_path.exists():
+    # Serve existing PDF if available (don't regenerate — avoids overwriting WeasyPrint PDF)
+    pdf_path = job_dir / "final_report.pdf"
+    if pdf_path.exists():
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=f"{(job.short_title or job.research_question[:50]).replace(' ', '_')}_final_report.pdf",
+        )
+
+    # Fallback: generate PDF from markdown via fpdf2 if no PDF exists yet
+    md_path = job_dir / "final_report.md"
+    if md_path.exists() and not pdf_path.exists():
+        try:
+            from openscientist.pdf_generator import markdown_to_pdf
+            from openscientist.report.processor import strip_figure_tags
+
+            raw_md = md_path.read_text(encoding="utf-8")
+            stripped = strip_figure_tags(raw_md)
+            stripped_path = job_dir / "_final_report_stripped.md"
+            stripped_path.write_text(stripped, encoding="utf-8")
             try:
-                from openscientist.pdf_generator import markdown_to_pdf
+                markdown_to_pdf(stripped_path, pdf_path)
+            finally:
+                stripped_path.unlink(missing_ok=True)
 
-                markdown_to_pdf(md_path, pdf_path)
-            except Exception:
-                logger.warning("Failed to regenerate %s", pdf_name, exc_info=True)
+            if pdf_path.exists():
+                return FileResponse(
+                    path=pdf_path,
+                    media_type="application/pdf",
+                    filename=f"{(job.short_title or job.research_question[:50]).replace(' ', '_')}_final_report.pdf",
+                )
+        except Exception as exc:
+            logger.warning(
+                "Failed to generate PDF from markdown for job %s: %s", job_id, exc, exc_info=True
+            )
 
-    # Try PDF first, then Markdown
+    # Try HTML, then markdown as last resort
     report_files = [
-        (job_dir / "final_report.pdf", "application/pdf"),
+        (job_dir / "final_report.html", "text/html"),
         (job_dir / "final_report.md", "text/markdown"),
         (job_dir / "report.pdf", "application/pdf"),
         (job_dir / "report.md", "text/markdown"),
     ]
 
+    download_label = (job.short_title or job.research_question[:50]).replace(" ", "_")
     for report_file, media_type in report_files:
         if report_file.exists():
             return FileResponse(
                 path=report_file,
                 media_type=media_type,
-                filename=f"{job.title.replace(' ', '_')}_{report_file.name}",
+                filename=f"{download_label}_{report_file.name}",
             )
 
     raise HTTPException(
@@ -736,15 +712,21 @@ async def download_artifacts(
         archive_path = Path(tmp_file.name)
 
     try:
-        create_artifacts_zip_file(job_dir=job_dir, archive_path=archive_path, job_id=str(job.id))
+        await run_in_threadpool(
+            create_artifacts_zip_file,
+            job_dir=job_dir,
+            archive_path=archive_path,
+            job_id=str(job.id),
+        )
     except Exception:
         archive_path.unlink(missing_ok=True)
         raise
 
     background_tasks.add_task(archive_path.unlink, missing_ok=True)
 
+    download_label = (job.short_title or job.research_question[:50]).replace(" ", "_")
     return FileResponse(
         path=archive_path,
         media_type="application/zip",
-        filename=f"{job.title.replace(' ', '_')}_artifacts.zip",
+        filename=f"{download_label}_artifacts.zip",
     )

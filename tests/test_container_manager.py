@@ -8,6 +8,7 @@ import json
 import tempfile
 from datetime import UTC
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -375,6 +376,446 @@ class TestBuildVolumes:
             )
 
 
+class TestToHostPath:
+    """Unit tests for the shared to_host_path function."""
+
+    def test_path_under_container_app_dir_is_translated(self) -> None:
+        from openscientist.job_container import to_host_path
+
+        cs = MagicMock()
+        cs.host_project_dir = "/host/project"
+        cs.container_app_dir = "/app"
+
+        result = to_host_path(Path("/app/jobs/123/data"), cs)
+        assert result == Path("/host/project/jobs/123/data")
+
+    def test_path_not_under_container_app_dir_unchanged(self) -> None:
+        from openscientist.job_container import to_host_path
+
+        cs = MagicMock()
+        cs.host_project_dir = "/host/project"
+        cs.container_app_dir = "/app"
+
+        result = to_host_path(Path("/tmp/something"), cs)
+        assert result == Path("/tmp/something")
+
+    def test_no_host_project_dir_returns_unchanged(self) -> None:
+        from openscientist.job_container import to_host_path
+
+        cs = MagicMock()
+        cs.host_project_dir = None
+        cs.container_app_dir = "/app"
+
+        result = to_host_path(Path("/app/jobs/123/data"), cs)
+        assert result == Path("/app/jobs/123/data")
+
+
+class TestExecutorRunConfig:
+    """Unit tests for hardened executor container run configuration."""
+
+    def _make_manager(self):
+        from openscientist.container_manager import ContainerManager
+
+        return ContainerManager()
+
+    def _setup_execute_code(self):
+        mgr = self._make_manager()
+        mock_client = MagicMock()
+        mgr._client = mock_client
+
+        mock_client.containers.run.return_value = json.dumps(
+            {
+                "success": True,
+                "output": "",
+                "plots": [],
+                "error": None,
+                "execution_time": 0.1,
+            }
+        ).encode()
+        mock_client.containers.get.return_value = MagicMock()
+
+        mock_settings = MagicMock()
+        mock_settings.container.container_app_dir = "/app"
+        mock_settings.container.host_project_dir = None
+        mock_settings.container.executor_image = "test:latest"
+        mock_settings.container.executor_memory = "2g"
+        mock_settings.container.executor_cpu = 0.5
+        mock_settings.container.executor_timeout = 120
+        return mgr, mock_client, mock_settings
+
+    @staticmethod
+    def _get_run_kwargs(mock_client: MagicMock) -> dict[Any, Any]:
+        return cast(dict[Any, Any], mock_client.containers.run.call_args.kwargs)
+
+    @staticmethod
+    def _get_run_volumes(mock_client: MagicMock) -> dict[str, dict[str, str]]:
+        return cast(
+            dict[str, dict[str, str]], TestExecutorRunConfig._get_run_kwargs(mock_client)["volumes"]
+        )
+
+    def test_network_mode_always_none(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(code='print("hi")', job_id="test-network", output_dir=str(output_dir))
+
+        kwargs = self._get_run_kwargs(mock_client)
+        assert kwargs["network_mode"] == "none"
+        assert "network" not in kwargs
+
+    def test_read_only_root_enabled(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(code='print("hi")', job_id="test-readonly", output_dir=str(output_dir))
+
+        assert self._get_run_kwargs(mock_client)["read_only"] is True
+
+    def test_tmpfs_tmp_options(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(code='print("hi")', job_id="test-tmpfs", output_dir=str(output_dir))
+
+        tmp_options = self._get_run_kwargs(mock_client)["tmpfs"]["/tmp"]
+        assert "size=512m" in tmp_options
+        assert "nosuid" in tmp_options
+        assert "nodev" in tmp_options
+        assert "mode=1777" in tmp_options
+        assert "noexec" not in tmp_options
+
+    def test_output_mount_is_rw(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(
+                code='print("hi")', job_id="test-output-rw", output_dir=str(output_dir)
+            )
+
+        volumes = self._get_run_volumes(mock_client)
+        output_mount = next(m for m in volumes.values() if m["bind"] == "/output")
+        assert output_mount["mode"] == "rw"
+
+    def test_data_mounts_are_ro(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        data_file = data_dir / "file.csv"
+        data_file.write_text("a,b\n1,2\n")
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(
+                code='print("hi")',
+                job_id="test-data-ro",
+                output_dir=str(output_dir),
+                data_files=[{"path": str(data_file), "name": "file.csv"}],
+            )
+
+        volumes = self._get_run_volumes(mock_client)
+        data_mounts = [m for m in volumes.values() if m["bind"].startswith("/data")]
+        assert data_mounts
+        assert all(m["mode"] == "ro" for m in data_mounts)
+
+    def test_no_environment_passed(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(code='print("hi")', job_id="test-no-env", output_dir=str(output_dir))
+
+        assert "environment" not in self._get_run_kwargs(mock_client)
+
+    def test_resource_limits_preserved(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        from openscientist.container_manager import ContainerManager
+
+        mgr = ContainerManager(memory_limit="4g", cpu_limit=1.25)
+        mock_client = MagicMock()
+        mgr._client = mock_client
+        mock_client.containers.run.return_value = json.dumps(
+            {"success": True, "output": "", "plots": [], "error": None, "execution_time": 0.1}
+        ).encode()
+        mock_client.containers.get.return_value = MagicMock()
+
+        mock_settings = MagicMock()
+        mock_settings.container.container_app_dir = "/app"
+        mock_settings.container.host_project_dir = None
+
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(code='print("hi")', job_id="test-limits", output_dir=str(output_dir))
+
+        kwargs = self._get_run_kwargs(mock_client)
+        assert kwargs["mem_limit"] == "4g"
+        assert kwargs["nano_cpus"] == int(1.25 * 1e9)
+
+    def test_security_settings_preserved(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            mgr.execute_code(code='print("hi")', job_id="job-secure", output_dir=str(output_dir))
+
+        kwargs = self._get_run_kwargs(mock_client)
+        assert kwargs["user"] == "executor"
+        assert kwargs["security_opt"] == ["no-new-privileges:true"]
+        assert kwargs["stop_signal"] == "SIGKILL"
+        assert kwargs["labels"]["openscientist.job_id"] == "job-secure"
+        assert kwargs["labels"]["openscientist.type"] == "executor"
+
+
+class TestBuildVolumesHostTranslation:
+    """Tests for host path translation in _build_volumes via execute_code."""
+
+    def _make_manager(self):
+        from openscientist.container_manager import ContainerManager
+
+        return ContainerManager()
+
+    def _setup_execute_code(self):
+        mgr = self._make_manager()
+        mock_client = MagicMock()
+        mgr._client = mock_client
+
+        mock_client.containers.run.return_value = json.dumps(
+            {
+                "success": True,
+                "output": "",
+                "plots": [],
+                "error": None,
+                "execution_time": 0.1,
+            }
+        ).encode()
+        mock_client.containers.get.return_value = MagicMock()
+
+        mock_settings = MagicMock()
+        mock_settings.container.container_app_dir = "/app"
+        mock_settings.container.executor_image = "test:latest"
+        mock_settings.container.executor_memory = "2g"
+        mock_settings.container.executor_cpu = 0.5
+        mock_settings.container.executor_timeout = 120
+        mock_settings.container.agent_network = None
+        mock_settings.airgap.enabled = False
+        return mgr, mock_client, mock_settings
+
+    @staticmethod
+    def _get_run_volumes(mock_client: MagicMock) -> dict[str, dict[str, str]]:
+        call_kwargs = mock_client.containers.run.call_args
+        volumes = cast(dict[str, dict[str, str]] | None, call_kwargs.kwargs.get("volumes"))
+        if volumes is not None:
+            return volumes
+        return cast(dict[str, dict[str, str]], call_kwargs[1]["volumes"])
+
+    def test_build_volumes_translates_output_dir(self, tmp_path: Path) -> None:
+        """When host_project_dir is set, output_dir is translated."""
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        mock_settings.container.host_project_dir = "/host/project"
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            # Use an output_dir under /app to trigger translation
+            output_dir = tmp_path / "provenance"
+            output_dir.mkdir()
+
+            # Patch to_host_path to simulate translation
+            with patch("openscientist.container_manager.to_host_path") as mock_thp:
+                mock_thp.return_value = Path("/host/project/jobs/123/provenance")
+                mgr.execute_code(
+                    code='print("hi")',
+                    job_id="test-translate",
+                    output_dir=str(output_dir),
+                )
+                mock_thp.assert_called()
+
+            assert "/host/project/jobs/123/provenance" in self._get_run_volumes(mock_client)
+
+    def test_build_volumes_translates_data_file_paths(self, tmp_path: Path) -> None:
+        """When host_project_dir is set, data file paths are translated."""
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        mock_settings.container.host_project_dir = "/host/project"
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        data_file = data_dir / "file.csv"
+        data_file.write_text("a,b\n1,2\n")
+
+        host_data_dir = tmp_path / "host_data"
+        host_data_dir.mkdir()
+        (host_data_dir / "file.csv").write_text("a,b\n1,2\n")
+
+        def mock_to_host_path(path, cs):
+            try:
+                rel = path.relative_to(data_dir)
+                return host_data_dir / rel
+            except ValueError:
+                pass
+            return path
+
+        with (
+            patch("openscientist.container_manager.get_settings", return_value=mock_settings),
+            patch("openscientist.container_manager.to_host_path", side_effect=mock_to_host_path),
+        ):
+            output_dir = tmp_path / "out"
+            output_dir.mkdir()
+            mgr.execute_code(
+                code='print("hi")',
+                job_id="test-data-translate",
+                output_dir=str(output_dir),
+                data_files=[{"path": str(data_file), "name": "file.csv"}],
+            )
+
+        assert str(host_data_dir) in self._get_run_volumes(mock_client)
+
+    def test_build_volumes_no_translation_without_host_dir(self, tmp_path: Path) -> None:
+        """When host_project_dir is not set, paths pass through unchanged."""
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup_execute_code()
+        mock_settings.container.host_project_dir = None
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        data_file = data_dir / "file.csv"
+        data_file.write_text("a,b\n1,2\n")
+
+        with patch("openscientist.container_manager.get_settings", return_value=mock_settings):
+            output_dir = tmp_path / "out"
+            output_dir.mkdir()
+            mgr.execute_code(
+                code='print("hi")',
+                job_id="test-no-translate",
+                output_dir=str(output_dir),
+                data_files=[{"path": str(data_file), "name": "file.csv"}],
+            )
+
+        assert str(data_dir) in self._get_run_volumes(mock_client)
+
+
+class TestExecuteCodeAirgapNetwork:
+    """The executor has no network, with or without the air-gap flag."""
+
+    def _setup(self):
+        from openscientist.container_manager import ContainerManager
+
+        mgr = ContainerManager()
+        mock_client = MagicMock()
+        mgr._client = mock_client
+        mock_client.containers.run.return_value = json.dumps(
+            {
+                "success": True,
+                "output": "",
+                "plots": [],
+                "error": None,
+                "execution_time": 0.1,
+            }
+        ).encode()
+        mock_client.containers.get.return_value = MagicMock()
+
+        mock_settings = MagicMock()
+        mock_settings.container.container_app_dir = "/app"
+        mock_settings.container.host_project_dir = None
+        mock_settings.container.executor_image = "test:latest"
+        mock_settings.container.executor_memory = "2g"
+        mock_settings.container.executor_cpu = 0.5
+        mock_settings.container.executor_timeout = 120
+        mock_settings.container.agent_network = "openscientist_default"
+        return mgr, mock_client, mock_settings
+
+    @staticmethod
+    def _run_kwargs(mock_client: MagicMock) -> dict[str, object]:
+        return cast(dict[str, object], mock_client.containers.run.call_args.kwargs)
+
+    def test_airgap_enabled_uses_no_network(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup()
+        mock_settings.airgap.enabled = True
+
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        with (
+            patch("openscientist.container_manager.get_settings", return_value=mock_settings),
+            patch(
+                "openscientist.job_container.resolve_docker_network",
+                return_value="openscientist_default",
+            ) as mock_resolve,
+        ):
+            mgr.execute_code(
+                code='print("hi")',
+                job_id="airgap-on",
+                output_dir=str(output_dir),
+            )
+
+        kwargs = self._run_kwargs(mock_client)
+        # This fork pins the executor to no networking unconditionally
+        # (16d97c9 "security: harden executor container isolation"), so the
+        # airgap flag does not change the outcome here.
+        assert kwargs.get("network_mode") == "none"
+        assert "network" not in kwargs
+        mock_resolve.assert_not_called()
+
+    def test_airgap_disabled_uses_resolved_network(self, tmp_path: Path) -> None:
+        from unittest.mock import patch
+
+        mgr, mock_client, mock_settings = self._setup()
+        mock_settings.airgap.enabled = False
+
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        with (
+            patch("openscientist.container_manager.get_settings", return_value=mock_settings),
+            patch(
+                "openscientist.job_container.resolve_docker_network",
+                return_value="openscientist_default",
+            ) as mock_resolve,
+        ):
+            mgr.execute_code(
+                code='print("hi")',
+                job_id="airgap-off",
+                output_dir=str(output_dir),
+            )
+
+        kwargs = self._run_kwargs(mock_client)
+        # Still no networking: the executor runs untrusted code and is isolated
+        # regardless of the airgap flag. See the note above.
+        assert kwargs.get("network_mode") == "none"
+        assert "network" not in kwargs
+        # No compose network is resolved: there is nothing to attach to.
+        mock_resolve.assert_not_called()
+
+
 class TestGetContainerManager:
     """Tests for the global container manager singleton."""
 
@@ -467,21 +908,31 @@ class TestContainerManagerIntegration:
         assert result["success"] is True
         assert "(3, 1)" in result["output"]
 
-    def test_network_enabled(self):
-        """Test that network access is available (needed for requests, SPARQL, cargo, etc.)."""
+    def test_network_isolated(self):
+        """Executor image with network_mode=none must block outbound connections."""
         from openscientist.container_manager import ContainerManager
 
         manager = ContainerManager()
+        probe_script = """
+import socket
+try:
+    socket.create_connection(("1.1.1.1", 80), timeout=3)
+    print("NETWORK_OK")
+except OSError:
+    print("NETWORK_BLOCKED")
+"""
+        output = manager.client.containers.run(
+            image=manager.image,
+            network_mode="none",
+            user="executor",
+            entrypoint=[],
+            remove=True,
+            command=["python", "-c", probe_script.strip()],
+        )
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            result = manager.execute_code(
-                code='import requests; r = requests.get("https://httpbin.org/get", timeout=5); print(r.status_code)',
-                job_id="integration-test-4",
-                output_dir=tmpdir,
-            )
-
-        assert result["success"] is True
-        assert "200" in result["output"]
+        text = output.decode("utf-8") if isinstance(output, bytes) else output
+        assert "NETWORK_BLOCKED" in text
+        assert "NETWORK_OK" not in text
 
     def test_timeout_enforcement(self):
         """Test that timeout is enforced."""

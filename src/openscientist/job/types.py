@@ -27,12 +27,28 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class RunMode(StrEnum):
+    """How the agent container should run for a given job launch."""
+
+    DISCOVERY = "discovery"
+    """Full discovery loop (default)."""
+
+    REPORT_ONLY = "report_only"
+    """Re-run just the report-generation phase against persisted findings."""
+
+    CHAT = "chat"
+    """Single chat turn against an already-completed job."""
+
+
 @dataclass
 class JobStatusUpdateResult:
     """Result of updating job status, includes data needed for notifications."""
 
     ntfy_enabled: bool = False
     ntfy_topic: str | None = None
+    owner_id: str | None = None
+    job_title: str | None = None
+    current_iteration: int = 0
 
 
 @dataclass
@@ -55,6 +71,8 @@ class JobInfo:
     investigation_mode: str = "autonomous"
     owner_id: str | None = None
     short_title: str | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -76,7 +94,7 @@ class JobInfo:
     ) -> JobInfo:
         return cls(
             job_id=str(job.id),
-            research_question=job.title,
+            research_question=job.research_question,
             status=JobStatus(job.status),
             created_at=job.created_at.isoformat(),
             started_at=(
@@ -102,5 +120,7 @@ class JobInfo:
             use_hypotheses=bool(getattr(job, "use_hypotheses", False)),
             investigation_mode=getattr(job, "investigation_mode", "autonomous"),
             owner_id=str(job.owner_id) if job.owner_id else None,
-            short_title=job.short_title,
+            short_title=getattr(job, "short_title", None),
+            llm_provider=getattr(job, "llm_provider", None),
+            llm_model=(job.llm_config or {}).get("model") if hasattr(job, "llm_config") else None,
         )

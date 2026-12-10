@@ -21,6 +21,15 @@ from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.literature import Literature
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import AsyncSessionLocal
+from openscientist.knowledge_state_report import (
+    get_report_outline as _render_report_outline,
+)
+from openscientist.knowledge_state_report import (
+    get_report_summary as _render_report_summary,
+)
+from openscientist.knowledge_state_report import (
+    get_summary as _render_summary,
+)
 
 KS_FILENAME = "knowledge_state.json"
 
@@ -134,6 +143,7 @@ class KnowledgeState:
         supporting_hypotheses: list[str] | None = None,
         literature_support: list[str] | None = None,
         plots: list[str] | None = None,
+        citations: list[dict[str, str]] | None = None,
     ) -> str:
         """
         Add a confirmed finding.
@@ -144,11 +154,15 @@ class KnowledgeState:
             supporting_hypotheses: List of hypothesis IDs
             literature_support: List of literature IDs
             plots: List of plot file paths
+            citations: List of citation dicts with keys pmid, snippet, explanation.
+                Each citation is validated against stored abstracts.
 
         Returns:
             finding_id: Unique ID for this finding
         """
         finding_id = f"F{len(self.data['findings']) + 1:03d}"
+
+        validated_citations = [self.validate_citation(c) for c in (citations or [])]
 
         finding = {
             "id": finding_id,
@@ -159,10 +173,60 @@ class KnowledgeState:
             "literature_support": literature_support or [],
             "plots": plots or [],
             "biological_interpretation": "",
+            "citations": validated_citations,
         }
 
         self.data["findings"].append(finding)
         return finding_id
+
+    def validate_citation(self, citation: dict[str, str]) -> dict[str, str]:
+        """Validate a citation snippet against the stored abstract.
+
+        Looks up the PMID in the literature list and checks whether the
+        snippet appears in the abstract.  Sets ``validation_status`` to one of:
+
+        - ``verified`` — exact substring match
+        - ``verified_normalized`` — match after lowercasing + whitespace collapse
+        - ``mismatch`` — snippet not found in abstract
+        - ``unchecked`` — PMID not in literature list
+
+        Args:
+            citation: Dict with at least ``pmid`` and ``snippet``.
+
+        Returns:
+            A new citation dict with ``validation_status`` added.
+        """
+        import re
+
+        result = dict(citation)
+        pmid = result.get("pmid", "")
+        snippet = result.get("snippet", "")
+
+        # Find the paper by PMID
+        abstract = None
+        for lit in self.data["literature"]:
+            if str(lit.get("pmid")) == str(pmid):
+                abstract = lit.get("abstract", "")
+                break
+
+        if abstract is None:
+            result["validation_status"] = "unchecked"
+        elif not snippet:
+            result["validation_status"] = "mismatch"
+        elif snippet in abstract:
+            result["validation_status"] = "verified"
+        else:
+            # Normalize: lowercase + collapse whitespace + strip punctuation
+            def norm(s: str) -> str:  # noqa: E731
+                s = re.sub(r"\s+", " ", s.lower().strip())
+                return s.strip(".,;:!?\"'()[]{}")
+
+            if norm(snippet) in norm(abstract):
+                result["validation_status"] = "verified_normalized"
+            else:
+                result["validation_status"] = "mismatch"
+
+        return result
 
     def add_literature(
         self,
@@ -355,51 +419,7 @@ class KnowledgeState:
         Returns:
             Formatted summary of KS state
         """
-        summary_parts = [
-            f"# Knowledge Graph Summary (Iteration {self.data['iteration']})",
-            "",
-            "## Research Question",
-            self.data["config"]["research_question"],
-            "",
-            "## Data",
-            f"- Files: {self.data['data_summary'].get('files', [])}",
-            f"- Samples: {self.data['data_summary'].get('n_samples', 'Unknown')}",
-            f"- Features: {self.data['data_summary'].get('n_features', 'Unknown')}",
-            "",
-            "## Progress",
-            f"- Hypotheses tested: {len([h for h in self.data['hypotheses'] if h['status'] != 'pending'])}",
-            f"- Findings confirmed: {len(self.data['findings'])}",
-            f"- Literature reviewed: {len(self.data['literature'])}",
-            "",
-        ]
-
-        # Recent findings
-        if self.data["findings"]:
-            summary_parts.append("## Recent Findings")
-            summary_parts.extend(
-                f"- **{finding['title']}**: {finding['evidence']}"
-                for finding in self.data["findings"][-3:]
-            )
-            summary_parts.append("")
-
-        # Active hypotheses
-        pending = [h for h in self.data["hypotheses"] if h["status"] == "pending"]
-        if pending:
-            summary_parts.append("## Pending Hypotheses")
-            summary_parts.extend(f"- {hyp['id']}: {hyp['statement']}" for hyp in pending[-3:])
-            summary_parts.append("")
-
-        # Rejected hypotheses (learn from failures)
-        rejected = [h for h in self.data["hypotheses"] if h["status"] == "rejected"]
-        if rejected:
-            summary_parts.append("## Rejected Hypotheses (avoid repeating)")
-            summary_parts.extend(
-                f"- {hyp['id']}: {hyp['statement']} - {hyp.get('result', {}).get('conclusion', 'No conclusion')}"
-                for hyp in rejected[-3:]
-            )
-            summary_parts.append("")
-
-        return "\n".join(summary_parts)
+        return _render_summary(self.data)
 
     def get_report_summary(self) -> str:
         """
@@ -412,253 +432,31 @@ class KnowledgeState:
         Returns:
             Formatted comprehensive summary of KS state
         """
-        all_hypotheses = self.data["hypotheses"]
-        supported, rejected, pending = self._split_hypotheses_by_status(all_hypotheses)
+        return _render_report_summary(self.data)
 
-        parts = self._report_intro_section()
-        self._append_data_summary_section(parts)
-        self._append_progress_overview_section(parts, all_hypotheses, supported, rejected, pending)
-        self._append_investigation_timeline_section(parts)
-        self._append_findings_section(parts)
-        self._append_supported_hypotheses_section(parts, supported)
-        self._append_rejected_hypotheses_section(parts, rejected)
-        self._append_pending_hypotheses_section(parts, pending)
-        self._append_literature_section(parts)
-        self._append_consensus_answer_section(parts)
-        return "\n".join(parts)
+    def get_report_outline(self, *, abstract_budget_chars: int | None = None) -> str:
+        """Get an outline of accumulated knowledge for the report prompt.
 
-    @staticmethod
-    def _split_hypotheses_by_status(
-        all_hypotheses: list[dict[str, Any]],
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-        """Split hypotheses into supported, rejected, and pending groups."""
-        supported = [hyp for hyp in all_hypotheses if hyp["status"] == "supported"]
-        rejected = [hyp for hyp in all_hypotheses if hyp["status"] == "rejected"]
-        pending = [hyp for hyp in all_hypotheses if hyp["status"] == "pending"]
-        return supported, rejected, pending
+        Includes finding titles, hypothesis outcomes, iteration straplines,
+        and literature entries with abstracts for citation grounding.
 
-    def _report_intro_section(self) -> list[str]:
-        """Build the report summary header section."""
-        return [
-            f"# Comprehensive Knowledge Summary (After {self.data['iteration']} iterations)",
-            "",
-            "## Research Question",
-            self.data["config"]["research_question"],
-            "",
-        ]
-
-    def _append_data_summary_section(self, parts: list[str]) -> None:
-        """Append data summary section when available."""
-        data_summary = self.data.get("data_summary", {})
-        if not data_summary:
-            return
-        parts.append("## Data Summary")
-        parts.append(f"- Files: {data_summary.get('files', [])}")
-        parts.append(f"- Samples: {data_summary.get('n_samples', 'Unknown')}")
-        parts.append(f"- Features: {data_summary.get('n_features', 'Unknown')}")
-        parts.append("")
-
-    def _append_progress_overview_section(
-        self,
-        parts: list[str],
-        all_hypotheses: list[dict[str, Any]],
-        supported: list[dict[str, Any]],
-        rejected: list[dict[str, Any]],
-        pending: list[dict[str, Any]],
-    ) -> None:
-        """Append high-level counts covering hypotheses/findings/literature."""
-        parts.append("## Progress Overview")
-        parts.append(f"- Total hypotheses proposed: {len(all_hypotheses)}")
-        parts.append(f"- Supported: {len(supported)}")
-        parts.append(f"- Rejected: {len(rejected)}")
-        parts.append(f"- Pending: {len(pending)}")
-        parts.append(f"- Findings confirmed: {len(self.data['findings'])}")
-        parts.append(f"- Literature reviewed: {len(self.data['literature'])}")
-        parts.append("")
-
-    def _append_investigation_timeline_section(self, parts: list[str]) -> None:
-        """Append ordered iteration summaries."""
-        summaries = self.data.get("iteration_summaries", [])
-        if not summaries:
-            return
-        parts.append("## Investigation Timeline")
-        for entry in sorted(summaries, key=lambda item: item["iteration"]):
-            strapline = entry.get("strapline", "")
-            label = f" — {strapline}" if strapline else ""
-            parts.append(f"- **Iteration {entry['iteration']}{label}:** {entry['summary']}")
-        parts.append("")
-
-    def _append_findings_section(self, parts: list[str]) -> None:
-        """Append all findings with evidence and optional metadata."""
-        findings = self.data["findings"]
-        if not findings:
-            return
-        parts.append("## All Findings")
-        for finding in findings:
-            parts.append(f"### {finding['id']}: {finding['title']}")
-            parts.append(f"- **Evidence:** {finding['evidence']}")
-            if finding.get("biological_interpretation"):
-                parts.append(f"- **Interpretation:** {finding['biological_interpretation']}")
-            if finding.get("supporting_hypotheses"):
-                parts.append(
-                    f"- **Supporting hypotheses:** {', '.join(finding['supporting_hypotheses'])}"
-                )
-            if finding.get("literature_support"):
-                parts.append(
-                    f"- **Literature support:** {', '.join(finding['literature_support'])}"
-                )
-            if finding.get("plots"):
-                parts.append(f"- **Plots:** {', '.join(finding['plots'])}")
-            parts.append("")
-
-    @staticmethod
-    def _append_hypothesis_result_details(parts: list[str], result: dict[str, Any]) -> None:
-        """Append optional hypothesis result fields."""
-        if result.get("summary"):
-            parts.append(f"- **Result:** {result['summary']}")
-        if result.get("p_value"):
-            parts.append(f"- **P-value:** {result['p_value']}")
-        if result.get("effect_size"):
-            parts.append(f"- **Effect size:** {result['effect_size']}")
-        if result.get("conclusion"):
-            parts.append(f"- **Conclusion:** {result['conclusion']}")
-
-    def _append_supported_hypotheses_section(
-        self, parts: list[str], supported: list[dict[str, Any]]
-    ) -> None:
-        """Append all supported hypotheses and measured outcomes."""
-        if not supported:
-            return
-        parts.append("## Supported Hypotheses")
-        for hypothesis in supported:
-            parts.append(f"### {hypothesis['id']}: {hypothesis['statement']}")
-            self._append_hypothesis_result_details(parts, hypothesis.get("result") or {})
-            parts.append("")
-
-    def _append_rejected_hypotheses_section(
-        self, parts: list[str], rejected: list[dict[str, Any]]
-    ) -> None:
-        """Append rejected hypotheses with conclusions."""
-        if not rejected:
-            return
-        parts.append("## Rejected Hypotheses")
-        for hypothesis in rejected:
-            parts.append(f"### {hypothesis['id']}: {hypothesis['statement']}")
-            result = hypothesis.get("result") or {}
-            if result.get("conclusion"):
-                parts.append(f"- **Conclusion:** {result['conclusion']}")
-            elif result.get("summary"):
-                parts.append(f"- **Result:** {result['summary']}")
-            parts.append("")
-
-    @staticmethod
-    def _append_pending_hypotheses_section(parts: list[str], pending: list[dict[str, Any]]) -> None:
-        """Append still-pending hypotheses as remaining knowledge gaps."""
-        if not pending:
-            return
-        parts.append("## Knowledge Gaps (Pending Hypotheses)")
-        parts.extend(f"- {hypothesis['id']}: {hypothesis['statement']}" for hypothesis in pending)
-        parts.append("")
-
-    def _append_literature_section(self, parts: list[str]) -> None:
-        """Append reviewed literature titles and compact abstracts."""
-        literature_entries = self.data["literature"]
-        if not literature_entries:
-            return
-        parts.append("## Literature Reviewed")
-        for literature in literature_entries:
-            pmid_str = f" (PMID: {literature['pmid']})" if literature.get("pmid") else ""
-            parts.append(f"- **{literature['title']}**{pmid_str}")
-            abstract = literature.get("abstract", "")
-            if abstract:
-                truncated = abstract[:200] + "..." if len(abstract) > 200 else abstract
-                parts.append(f"  Abstract: {truncated}")
-            if literature.get("relevance_to"):
-                parts.append(f"  Relevant to: {', '.join(literature['relevance_to'])}")
-        parts.append("")
-
-    def _append_consensus_answer_section(self, parts: list[str]) -> None:
-        """Append consensus answer when one has been produced."""
-        consensus_answer = self.data.get("consensus_answer")
-        if not consensus_answer:
-            return
-        parts.append("## Previous Consensus Answer")
-        parts.append(consensus_answer)
-        parts.append("")
-
-    def get_report_outline(self) -> str:
-        """Get a concise outline of accumulated knowledge for the report prompt.
-
-        Unlike get_report_summary() which includes full detail (abstracts, evidence
-        strings, etc.), this returns a compact overview: finding titles, hypothesis
-        outcomes, iteration straplines, and literature titles only.
+        Args:
+            abstract_budget_chars: Total character budget for uncited-paper
+                abstracts. Abstracts are included in full until the budget is
+                reached, then omitted with a note. The caller derives this from
+                the model's context window so the prompt cannot overflow it.
+                Defaults to a conservative bound when unset.
         """
-        parts: list[str] = [
-            f"# Knowledge Outline ({self.data['iteration']} iterations completed)",
-            "",
-            "## Research Question",
-            self.data["config"]["research_question"],
-            "",
-        ]
-
-        # Progress counts
-        all_hyps = self.data["hypotheses"]
-        supported = [h for h in all_hyps if h["status"] == "supported"]
-        rejected = [h for h in all_hyps if h["status"] == "rejected"]
-        parts.append("## Progress")
-        parts.append(f"- {len(self.data['findings'])} findings confirmed")
-        parts.append(
-            f"- {len(all_hyps)} hypotheses ({len(supported)} supported, {len(rejected)} rejected)"
-        )
-        parts.append(f"- {len(self.data['literature'])} papers reviewed")
-        parts.append("")
-
-        # Investigation timeline — straplines only
-        summaries = self.data.get("iteration_summaries", [])
-        if summaries:
-            parts.append("## Investigation Timeline")
-            for entry in sorted(summaries, key=lambda e: e["iteration"]):
-                strapline = entry.get("strapline", entry.get("summary", "")[:120])
-                parts.append(f"- Iteration {entry['iteration']}: {strapline}")
-            parts.append("")
-
-        # Findings — titles only
-        if self.data["findings"]:
-            parts.append("## Findings")
-            parts.extend(
-                f"- {finding['id']}: {finding['title']}" for finding in self.data["findings"]
-            )
-            parts.append("")
-
-        # Hypotheses — one-line status
-        if all_hyps:
-            parts.append("## Hypotheses")
-            parts.extend(f"- {hyp['id']} [{hyp['status']}]: {hyp['statement']}" for hyp in all_hyps)
-            parts.append("")
-
-        # Literature — titles only (no abstracts)
-        if self.data["literature"]:
-            parts.append(f"## Literature ({len(self.data['literature'])} papers)")
-            for lit in self.data["literature"]:
-                pmid_str = f" (PMID: {lit['pmid']})" if lit.get("pmid") else ""
-                parts.append(f"- {lit['title']}{pmid_str}")
-            parts.append("")
-
-        # Consensus answer if exists
-        if self.data.get("consensus_answer"):
-            parts.append("## Current Consensus Answer")
-            parts.append(self.data["consensus_answer"])
-            parts.append("")
-
-        return "\n".join(parts)
+        return _render_report_outline(self.data, abstract_budget_chars=abstract_budget_chars)
 
     def set_version_info(self, version_info: dict[str, str]) -> None:
         """
         Set version/environment metadata in config.
 
         Args:
-            version_info: Dict with keys like 'claude_model', 'claude_code_version',
-                         'openscientist_commit', 'docker_image_id'
+            version_info: Dict with keys like 'claude_code_version',
+                         'claude_agent_sdk_version', 'openscientist_commit',
+                         'docker_container_id'
         """
         self.data["config"]["version_info"] = version_info
 
@@ -700,6 +498,9 @@ class KnowledgeState:
             return
         job.current_iteration = int(self.data.get("iteration", 1))
         job.data_summary = _sanitize_for_json(self.data.get("data_summary") or {})
+        # States loaded from the DB carry no version_info; don't null a recorded value.
+        if version_info := self.data["config"].get("version_info"):
+            job.version_info = _sanitize_for_json(version_info)
         job.agent_status = self.data.get("agent_status")
         updated_at_raw = self.data.get("agent_status_updated_at")
         if isinstance(updated_at_raw, str):
@@ -754,6 +555,7 @@ class KnowledgeState:
             "literature_support": finding_data.get("literature_support", []),
             "plots": finding_data.get("plots", []),
             "biological_interpretation": finding_data.get("biological_interpretation", ""),
+            "citations": finding_data.get("citations", []),
         }
 
     async def _upsert_findings(self, session: AsyncSession, job_uuid: UUID) -> None:
@@ -779,6 +581,7 @@ class KnowledgeState:
                 )
                 continue
             existing.finding_type = finding_data.get("finding_type", "observation")
+            existing.data = _sanitize_for_json(self._finding_payload(finding_data))
 
     @staticmethod
     def _literature_extra_metadata(literature_data: dict[str, Any]) -> dict[str, Any]:
@@ -983,7 +786,7 @@ class KnowledgeState:
         ks.data = {
             "config": {
                 "job_id": job_id,
-                "research_question": job.title,
+                "research_question": job.research_question,
                 "max_iterations": job.max_iterations,
                 "use_skills": True,
                 "started_at": job.created_at.isoformat(),
@@ -1051,6 +854,7 @@ class KnowledgeState:
                     "literature_support": finding_data.get("literature_support", []),
                     "plots": finding_data.get("plots", []),
                     "biological_interpretation": finding_data.get("biological_interpretation", ""),
+                    "citations": finding_data.get("citations", []),
                 }
             )
 

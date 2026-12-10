@@ -5,20 +5,84 @@ Tests chat message creation, conversation history, context loading,
 and executor error handling.
 """
 
+import json
+from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openscientist.agent.protocol import IterationResult
+from openscientist.agent.base import AbstractAgent, AgentConfig, IterationResult, TurnOutcome
 from openscientist.database.models import Job, JobChatMessage, User
 from openscientist.database.rls import set_current_user
-from openscientist.job_chat import get_chat_history, load_job_context, send_chat_message
+from openscientist.job_chat import (
+    _CHAT_REQUEST_FILE,
+    _CHAT_RESPONSE_FILE,
+    _build_chat_request,
+    get_chat_history,
+    load_job_context,
+    run_chat_turn_async,
+    send_chat_message,
+)
+from openscientist.providers.base import Provider
+from tests.helpers import StubClaudeProvider as _ChatProvider
 from tests.helpers import enable_rls
+
+
+def _build_agent_recorder(
+    captured: dict[str, AgentConfig], result: IterationResult
+) -> Callable[[AgentConfig, Provider], AbstractAgent[Provider]]:
+    """A `factory.build_agent` replacement for chat tests.
+
+    Builds the real agent (so the backend's chat prep -- chat_system_prompt /
+    write_chat_context -- runs for real) but mocks `run_iteration`, and records
+    the `AgentConfig` the executor was built with.
+    """
+    from openscientist.agent import factory
+
+    real_build_agent = factory.build_agent
+
+    def _build(config: AgentConfig, provider: Provider) -> AbstractAgent[Provider]:
+        captured["config"] = config
+        agent = real_build_agent(config, provider)
+        agent.run_iteration = AsyncMock(return_value=result)  # type: ignore[method-assign]
+        return agent
+
+    return _build
+
+
+@contextmanager
+def _chat_runner_writing(response):
+    """Run the chat turn against a fake container that writes the given response
+    file, with a stubbed provider for building the request."""
+
+    def _run(job_id, job_dir, *, timeout=300):
+        (Path(job_dir) / _CHAT_RESPONSE_FILE).write_text(json.dumps(response))
+
+    runner = MagicMock()
+    runner.run_chat_turn.side_effect = _run
+    with (
+        patch("openscientist.job_container.runner.JobContainerRunner", return_value=runner),
+        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+    ):
+        yield
+
+
+@contextmanager
+def _chat_runner_failing(exc):
+    """Chat turn against a fake container whose run_chat_turn raises."""
+    runner = MagicMock()
+    runner.run_chat_turn.side_effect = exc
+    with (
+        patch("openscientist.job_container.runner.JobContainerRunner", return_value=runner),
+        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+    ):
+        yield
 
 
 @pytest.mark.asyncio
@@ -26,7 +90,7 @@ async def test_create_chat_message(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
-):
+) -> None:
     """Test creating a chat message."""
     _ = test_user
     message = JobChatMessage(
@@ -50,7 +114,7 @@ async def test_chat_conversation_flow(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
-):
+) -> None:
     """Test a full conversation flow with user and assistant messages."""
     _ = test_user
     # User asks a question
@@ -90,7 +154,7 @@ async def test_get_chat_history(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
-):
+) -> None:
     """Test retrieving chat history."""
     _ = test_user
     # Create multiple messages
@@ -123,7 +187,7 @@ async def test_chat_history_limit(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
-):
+) -> None:
     """Test that chat history respects limit parameter."""
     _ = test_user
     # Create 20 messages
@@ -147,12 +211,12 @@ async def test_chat_messages_per_job(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
-):
+) -> None:
     """Test that chat messages are isolated per job."""
     # Create second job
     job2 = Job(
         owner_id=test_user.id,
-        title="Second Job",
+        research_question="Second Job",
         description="Another job",
         status="running",
     )
@@ -189,12 +253,12 @@ async def test_chat_messages_per_job(
 async def test_cascade_delete_chat_messages(
     db_session: AsyncSession,
     test_user: User,
-):
+) -> None:
     """Test that deleting a job deletes its chat messages."""
     # Create job with messages
     job = Job(
         owner_id=test_user.id,
-        title="Job with Chat",
+        research_question="Job with Chat",
         description="Will be deleted",
         status="completed",
     )
@@ -363,7 +427,7 @@ async def test_chat_message_role_validation(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
-):
+) -> None:
     """Test that chat messages have proper role values."""
     _ = test_user
     # Create user message
@@ -402,12 +466,12 @@ async def test_chat_access_with_rls(
     db_session: AsyncSession,
     test_user: User,
     test_user2: User,
-):
+) -> None:
     """Test that chat messages respect RLS policies."""
     # Create job for test_user
     job = Job(
         owner_id=test_user.id,
-        title="Private Job",
+        research_question="Private Job",
         description="Test RLS",
         status="running",
     )
@@ -446,33 +510,18 @@ async def test_send_chat_message_success(
     test_user: User,
     test_job: Job,
     temp_jobs_dir: Path,
-):
-    """Test that send_chat_message stores messages and returns response."""
+) -> None:
+    """send_chat_message runs the turn in a container and stores both messages."""
     _ = test_user
     job_dir = temp_jobs_dir / str(test_job.id)
     job_dir.mkdir()
 
-    mock_executor = AsyncMock()
-    mock_executor.run_iteration.return_value = IterationResult(
-        success=True,
-        output="The main findings indicate...",
-        tool_calls=0,
-        transcript=[],
-    )
-
-    with (
-        patch("openscientist.agent.sdk_executor.SDKAgentExecutor", return_value=mock_executor),
-        patch("openscientist.providers.get_provider") as mock_get_provider,
-    ):
-        mock_get_provider.return_value.setup_environment.return_value = None
-
+    with _chat_runner_writing({"output": "The main findings indicate..."}):
         response = await send_chat_message(
             db_session, test_job.id, "What are the main findings?", job_dir
         )
 
     assert response == "The main findings indicate..."
-
-    # Verify both messages were stored
     history = await get_chat_history(db_session, test_job.id)
     assert len(history) == 2
     assert history[0].role == "user"
@@ -482,124 +531,164 @@ async def test_send_chat_message_success(
 
 
 @pytest.mark.asyncio
-async def test_send_chat_message_raises_on_executor_failure(
+async def test_send_chat_message_cleans_up_ipc_files(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
     temp_jobs_dir: Path,
-):
-    """Test that executor failure raises RuntimeError instead of returning empty string."""
+) -> None:
+    """The request and response files are removed after the turn."""
     _ = test_user
     job_dir = temp_jobs_dir / str(test_job.id)
     job_dir.mkdir()
 
-    mock_executor = AsyncMock()
-    mock_executor.run_iteration.return_value = IterationResult(
-        success=False,
-        output="",
-        tool_calls=0,
-        transcript=[],
-        error="Process exited with code 1",
-    )
+    with _chat_runner_writing({"output": "ok"}):
+        await send_chat_message(db_session, test_job.id, "hi", job_dir)
 
-    with (
-        patch("openscientist.agent.sdk_executor.SDKAgentExecutor", return_value=mock_executor),
-        patch("openscientist.providers.get_provider") as mock_get_provider,
-    ):
-        mock_get_provider.return_value.setup_environment.return_value = None
+    assert not (job_dir / _CHAT_REQUEST_FILE).exists()
+    assert not (job_dir / _CHAT_RESPONSE_FILE).exists()
 
-        with pytest.raises(RuntimeError, match="Process exited with code 1"):
-            await send_chat_message(db_session, test_job.id, "What are the main findings?", job_dir)
 
-    # Verify no messages were stored (commit never reached)
+@pytest.mark.asyncio
+async def test_send_chat_message_raises_on_container_failure(
+    db_session: AsyncSession,
+    test_user: User,
+    test_job: Job,
+    temp_jobs_dir: Path,
+) -> None:
+    """A failed container raises and stores no messages."""
+    _ = test_user
+    job_dir = temp_jobs_dir / str(test_job.id)
+    job_dir.mkdir()
+
+    with _chat_runner_failing(RuntimeError("Chat container exited with code 1")):
+        with pytest.raises(RuntimeError, match="exited with code 1"):
+            await send_chat_message(db_session, test_job.id, "hi", job_dir)
+
     history = await get_chat_history(db_session, test_job.id)
     assert len(history) == 0
 
 
 @pytest.mark.asyncio
-async def test_send_chat_message_raises_generic_on_empty_error(
+async def test_send_chat_message_raises_on_error_response(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
     temp_jobs_dir: Path,
-):
-    """Test that executor failure with no error message still raises."""
+) -> None:
+    """An error reply in the response file raises and stores no messages."""
     _ = test_user
     job_dir = temp_jobs_dir / str(test_job.id)
     job_dir.mkdir()
 
-    mock_executor = AsyncMock()
-    mock_executor.run_iteration.return_value = IterationResult(
-        success=False,
-        output="",
-        tool_calls=0,
-        transcript=[],
-    )
-
-    with (
-        patch("openscientist.agent.sdk_executor.SDKAgentExecutor", return_value=mock_executor),
-        patch("openscientist.providers.get_provider") as mock_get_provider,
-    ):
-        mock_get_provider.return_value.setup_environment.return_value = None
-
+    with _chat_runner_writing({"error": "Chat executor returned no output"}):
         with pytest.raises(RuntimeError, match="Chat executor returned no output"):
-            await send_chat_message(db_session, test_job.id, "Hello", job_dir)
+            await send_chat_message(db_session, test_job.id, "hi", job_dir)
+
+    history = await get_chat_history(db_session, test_job.id)
+    assert len(history) == 0
 
 
 @pytest.mark.asyncio
-async def test_system_prompt_does_not_include_job_context(
+async def test_build_chat_request_keeps_system_prompt_small(
     db_session: AsyncSession,
     test_user: User,
     test_job: Job,
     temp_jobs_dir: Path,
-):
-    """Test that the system prompt is small and doesn't embed job context."""
+) -> None:
+    """Job context goes in the prompt, never the system prompt (which the claude
+    CLI passes as an arg subject to ARG_MAX)."""
     _ = test_user
-    job_dir = temp_jobs_dir / str(test_job.id)
-    job_dir.mkdir()
-
     from openscientist.knowledge_state import KnowledgeState
 
-    # Create a large knowledge state that would blow up ARG_MAX if embedded
     large_ks = KnowledgeState(str(test_job.id), "Q?", 10)
     large_ks.data["findings"] = [{"content": "x" * 50000}]
 
-    captured_system_prompt = None
-
-    class FakeExecutor:
-        def __init__(self, *, job_dir, data_file, system_prompt):
-            _ = (job_dir, data_file)
-            nonlocal captured_system_prompt
-            captured_system_prompt = system_prompt
-
-        async def run_iteration(self, prompt, *, reset_session=False):
-            _ = (prompt, reset_session)
-            return IterationResult(
-                success=True,
-                output="Response",
-                tool_calls=0,
-                transcript=[],
-            )
-
-        async def shutdown(self):
-            pass
-
     with (
-        patch("openscientist.agent.sdk_executor.SDKAgentExecutor", FakeExecutor),
-        patch("openscientist.providers.get_provider") as mock_get_provider,
+        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
         patch(
             "openscientist.job_chat.KnowledgeState.load_from_database_sync",
             return_value=large_ks,
         ),
     ):
-        mock_get_provider.return_value.setup_environment.return_value = None
+        request = await _build_chat_request(db_session, test_job.id, "Summarize findings")
 
-        await send_chat_message(db_session, test_job.id, "Summarize findings", job_dir)
+    system_prompt = request["system_prompt"]
+    prompt = request["prompt"]
+    assert system_prompt is not None
+    assert prompt is not None
+    assert len(system_prompt) < 2000
+    assert "x" * 1000 not in system_prompt
+    assert "x" * 1000 in prompt
 
-    # System prompt should be small — just instructions, not embedded context
-    assert captured_system_prompt is not None
-    assert len(captured_system_prompt) < 2000
-    # Should not reference deprecated knowledge_state.json file
-    assert "knowledge_state.json" not in captured_system_prompt
-    # Should NOT contain the large content
-    assert "x" * 1000 not in captured_system_prompt
+
+@pytest.mark.asyncio
+async def test_build_chat_request_codex_folds_guidance(
+    db_session: AsyncSession,
+    test_user: User,
+    test_job: Job,
+    temp_jobs_dir: Path,
+) -> None:
+    """Codex has no model override and folds the chat guidance into the system
+    prompt (delivered via AGENTS.md, not the Claude-only CLAUDE.md)."""
+    _ = test_user
+    from tests.helpers import StubCodexProvider
+
+    with patch("openscientist.providers.get_provider", return_value=StubCodexProvider()):
+        request = await _build_chat_request(db_session, test_job.id, "hi")
+
+    system_prompt = request["system_prompt"]
+    assert request["model_override"] is None
+    assert system_prompt is not None
+    assert "OpenScientist Job Chat Assistant" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_async_writes_reply(temp_jobs_dir: Path) -> None:
+    """The container-side turn reads the request, runs the agent with the
+    request's system prompt, and writes the reply."""
+    job_dir = temp_jobs_dir / "chat-turn"
+    job_dir.mkdir()
+    (job_dir / _CHAT_REQUEST_FILE).write_text(
+        json.dumps({"system_prompt": "You are helpful.", "model_override": None, "prompt": "hi"})
+    )
+
+    captured: dict[str, AgentConfig] = {}
+    result = IterationResult(
+        outcome=TurnOutcome.COMPLETED, output="reply", tool_calls=0, transcript=[]
+    )
+    with (
+        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.agent.factory.build_agent", _build_agent_recorder(captured, result)),
+    ):
+        status = await run_chat_turn_async(job_dir)
+
+    assert status["status"] == "completed"
+    response = json.loads((job_dir / _CHAT_RESPONSE_FILE).read_text())
+    assert response["output"] == "reply"
+    assert captured["config"].system_prompt == "You are helpful."
+    assert (job_dir / ".claude" / "CLAUDE.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_async_records_error(temp_jobs_dir: Path) -> None:
+    """A failed turn is captured as an error in the response file, not raised."""
+    job_dir = temp_jobs_dir / "chat-turn-err"
+    job_dir.mkdir()
+    (job_dir / _CHAT_REQUEST_FILE).write_text(
+        json.dumps({"system_prompt": "SP", "model_override": None, "prompt": "hi"})
+    )
+
+    captured: dict[str, AgentConfig] = {}
+    result = IterationResult(
+        outcome=TurnOutcome.FAILED, output="", tool_calls=0, transcript=[], error="boom"
+    )
+    with (
+        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.agent.factory.build_agent", _build_agent_recorder(captured, result)),
+    ):
+        status = await run_chat_turn_async(job_dir)
+
+    assert status["status"] == "failed"
+    response = json.loads((job_dir / _CHAT_RESPONSE_FILE).read_text())
+    assert response["error"] == "boom"
