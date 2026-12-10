@@ -211,6 +211,7 @@ def _owned_rows(
         {
             "job_id": str(job.id),
             "question": job.research_question,
+            "kind": job.kind,
             "status": job.status,
             "error": (job.error_message if show_costs else hide_cost_amounts(job.error_message))
             or "",
@@ -240,6 +241,7 @@ def _shared_rows(
             {
                 "job_id": str(job.id),
                 "question": job.research_question,
+                "kind": job.kind,
                 "owner": owner.name,
                 "permission": share.permission_level,
                 "status": job.status,

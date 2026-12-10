@@ -20,6 +20,7 @@ from openscientist.knowledge_state_db import (
     analysis_log_action_counts,
     job_page_snapshot,
 )
+from openscientist.osai.plan import RunBrief
 from openscientist.webapp_components.pages.job_detail.prompt import Attachment, attachment_url
 
 #: How many analysis log rows of each action type each iteration holds.
@@ -149,3 +150,7 @@ class _JobDetailContext:
     #: job only because it is public.
     attachments: list[Attachment]
     show_costs: bool = True
+    #: The role of a run launched from a research plan, for a viewer with direct access.
+    run_brief: RunBrief | None = None
+    #: The plan job the job was launched from, when the viewer may open it.
+    plan_job_id: str | None = None

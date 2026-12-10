@@ -11,6 +11,7 @@ from sqlalchemy import select
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
 from openscientist.database.session import get_admin_session
+from openscientist.job.types import JobKind
 from openscientist.share_service import find_share_target_by_email
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
@@ -505,6 +506,11 @@ def render_delete_dialog(
                     ui.label(
                         "This job is currently active and will be cancelled before deletion."
                     ).classes("text-caption text-orange-600 mb-1")
+
+                if job_info and job_info.kind is JobKind.PLAN:
+                    ui.label(
+                        "The jobs launched from this research plan are kept, and keep running."
+                    ).classes("text-caption text-gray-700 mb-1")
 
                 ui.label(
                     "This action cannot be undone. All job data and findings will be permanently deleted."

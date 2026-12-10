@@ -264,10 +264,14 @@ def render_dialog_actions(
     confirm_label: str = "Confirm",
     cancel_label: str = "Cancel",
     confirm_props: str = "color=primary",
+    secondary: tuple[str, Callable[[], None | Awaitable[None]]] | None = None,
 ) -> None:
-    """Render standard dialog action buttons (Cancel/Confirm)."""
+    """Render standard dialog action buttons (Cancel/Confirm), with an optional
+    ``secondary`` (label, handler) action between them."""
     with ui.row().classes("w-full justify-end gap-2 mt-4"):
         ui.button(cancel_label, on_click=on_cancel).props("flat")
+        if secondary is not None:
+            ui.button(secondary[0], on_click=secondary[1]).props("outline color=primary")
         ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
 
 
