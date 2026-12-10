@@ -75,6 +75,19 @@ class TestJobInfo:
         assert restored.status == original.status
         assert restored.error == original.error
 
+    def test_from_db_model_maps_llm_metadata(self):
+        job = _make_db_job(
+            "completed",
+            "2026-01-01T00:00:00",
+            llm_provider="anthropic",
+            llm_config={"model": "claude-sonnet-4-5-20250929"},
+        )
+
+        info = JobInfo.from_db_model(job)
+
+        assert info.llm_provider == "anthropic"
+        assert info.llm_model == "claude-sonnet-4-5-20250929"
+
 
 def _write_config(jobs_dir: Path, job_id: str, **overrides) -> dict:
     """Helper: create a minimal job directory scaffold."""
@@ -103,7 +116,7 @@ def _make_db_job(
     created_dt = datetime.fromisoformat(created_at).replace(tzinfo=UTC)
     defaults = {
         "id": job_uuid,
-        "title": "Test?",
+        "research_question": "Test?",
         "status": status,
         "created_at": created_dt,
         "updated_at": created_dt,
@@ -261,6 +274,73 @@ class TestJobManagerListAndGet:
             assert manager.get_job(str(uuid4())) is None
 
 
+class TestJobManagerRegenerateReport:
+    """Tests for the admin report-regeneration path."""
+
+    @pytest.fixture(autouse=True)
+    def _mock_ks_progress(self):
+        with patch(
+            "openscientist.job_manager._load_progress_from_knowledge_state",
+            return_value=(0, 0),
+        ):
+            yield
+
+    @pytest.fixture
+    def manager(self, tmp_path) -> JobManager:
+        return _new_manager(tmp_path)
+
+    def test_missing_job_raises(self, manager):
+        with patch(
+            "openscientist.job_manager._db_get_job", new_callable=AsyncMock, return_value=None
+        ):
+            with pytest.raises(ValueError, match="not found"):
+                manager.regenerate_report(str(uuid4()))
+
+    def test_non_completed_raises(self, manager):
+        db_job = _make_db_job("running", "2026-02-01T00:00:00")
+        with patch(
+            "openscientist.job_manager._db_get_job", new_callable=AsyncMock, return_value=db_job
+        ):
+            with pytest.raises(ValueError, match="not completed"):
+                manager.regenerate_report(str(db_job.id))
+
+    def test_already_running_raises(self, manager):
+        db_job = _make_db_job("completed", "2026-02-01T00:00:00")
+        manager._running_jobs[str(db_job.id)] = MagicMock()
+        with patch(
+            "openscientist.job_manager._db_get_job", new_callable=AsyncMock, return_value=db_job
+        ):
+            with pytest.raises(ValueError, match="already running"):
+                manager.regenerate_report(str(db_job.id))
+
+    def test_launches_in_report_only_mode(self, manager):
+        """A completed job spawns a worker thread that runs the container in
+        report-only mode and is tracked as running."""
+        db_job = _make_db_job("completed", "2026-02-01T00:00:00")
+        job_id = str(db_job.id)
+        fake_thread = MagicMock()
+
+        with (
+            patch(
+                "openscientist.job_manager._db_get_job",
+                new_callable=AsyncMock,
+                return_value=db_job,
+            ),
+            patch(
+                "openscientist.job_manager.threading.Thread", return_value=fake_thread
+            ) as mock_thread,
+        ):
+            manager.regenerate_report(job_id)
+
+        assert manager._running_jobs[job_id] is fake_thread
+        fake_thread.start.assert_called_once()
+        # The worker targets _run_job in report-only mode (no discovery loop).
+        kwargs = mock_thread.call_args.kwargs
+        assert kwargs["target"] == manager._run_job
+        assert kwargs["args"] == (job_id,)
+        assert kwargs["kwargs"] == {"run_mode": "report_only"}
+
+
 class TestJobManagerDelete:
     """Tests for job deletion."""
 
@@ -356,20 +436,12 @@ class TestJobManagerStatusUpdate:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         _write_config(tmp_path, job_id, status="pending")
-        db_job = _make_db_job("pending", "2026-02-01T00:00:00", job_id=job_id)
 
-        with (
-            patch(
-                "openscientist.job_manager._db_get_job",
-                new_callable=AsyncMock,
-                return_value=db_job,
-            ),
-            patch(
-                "openscientist.job_manager._db_update_job_status",
-                new_callable=AsyncMock,
-                return_value=JobStatusUpdateResult(),
-            ) as mock_update,
-        ):
+        with patch(
+            "openscientist.job_manager._db_update_job_status",
+            new_callable=AsyncMock,
+            return_value=JobStatusUpdateResult(),
+        ) as mock_update:
             manager._update_job_status(job_id, JobStatus.RUNNING)
 
         mock_update.assert_awaited_once()
@@ -380,20 +452,12 @@ class TestJobManagerStatusUpdate:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         _write_config(tmp_path, job_id, status="pending")
-        db_job = _make_db_job("pending", "2026-02-01T00:00:00", job_id=job_id)
 
-        with (
-            patch(
-                "openscientist.job_manager._db_get_job",
-                new_callable=AsyncMock,
-                return_value=db_job,
-            ),
-            patch(
-                "openscientist.job_manager._db_update_job_status",
-                new_callable=AsyncMock,
-                return_value=JobStatusUpdateResult(),
-            ) as mock_update,
-        ):
+        with patch(
+            "openscientist.job_manager._db_update_job_status",
+            new_callable=AsyncMock,
+            return_value=JobStatusUpdateResult(),
+        ) as mock_update:
             manager._update_job_status(job_id, JobStatus.COMPLETED)
 
         assert mock_update.await_args.args[1] == JobStatus.COMPLETED
@@ -402,20 +466,12 @@ class TestJobManagerStatusUpdate:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         _write_config(tmp_path, job_id, status="pending")
-        db_job = _make_db_job("pending", "2026-02-01T00:00:00", job_id=job_id)
 
-        with (
-            patch(
-                "openscientist.job_manager._db_get_job",
-                new_callable=AsyncMock,
-                return_value=db_job,
-            ),
-            patch(
-                "openscientist.job_manager._db_update_job_status",
-                new_callable=AsyncMock,
-                return_value=JobStatusUpdateResult(),
-            ) as mock_update,
-        ):
+        with patch(
+            "openscientist.job_manager._db_update_job_status",
+            new_callable=AsyncMock,
+            return_value=JobStatusUpdateResult(),
+        ) as mock_update:
             manager._update_job_status(job_id, JobStatus.FAILED)
 
         assert mock_update.await_args.args[1] == JobStatus.FAILED
@@ -574,14 +630,11 @@ class TestJobManagerCancellationConcurrency:
         job_id = str(uuid4())
         manager._running_jobs[job_id] = MagicMock()
 
-        cancelled_job = JobInfo(
-            job_id=job_id,
-            research_question="Q?",
-            status=JobStatus.CANCELLED,
-            created_at="2026-02-01T00:00:00+00:00",
-        )
-
-        with patch.object(manager, "get_job", return_value=cancelled_job):
+        with patch(
+            "openscientist.job_manager._db_get_job_statuses",
+            new_callable=AsyncMock,
+            return_value={job_id: JobStatus.CANCELLED.value},
+        ):
             assert manager._get_active_job_count() == 1
 
 
@@ -704,6 +757,42 @@ class TestJobManagerCreationSafety:
 
         assert mock_db_delete.await_count == 1
 
+    def test_create_job_records_llm_provider_and_model(self, tmp_path):
+        manager = _new_manager(tmp_path)
+        job_id = str(uuid4())
+        created_job = JobInfo(
+            job_id=job_id,
+            research_question="Model tracking test",
+            status=JobStatus.PENDING,
+            created_at="2026-01-01T00:00:00",
+        )
+        settings = SimpleNamespace(
+            provider=SimpleNamespace(
+                provider_id="Anthropic",
+                model=None,
+                anthropic_default_sonnet_model="claude-sonnet-4-5",
+            )
+        )
+
+        with (
+            patch.object(manager, "get_job", return_value=None),
+            patch.object(manager, "_check_budget_before_creation"),
+            patch.object(manager, "_create_job_files"),
+            patch.object(manager, "_load_job_info", return_value=created_job),
+            patch("openscientist.settings.get_settings", return_value=settings),
+            patch.object(manager, "_create_db_job_record") as mock_create_db_job_record,
+        ):
+            manager.create_job(
+                job_id=job_id,
+                research_question="Model tracking test",
+                data_files=[],
+                auto_start=False,
+            )
+
+        _, kwargs = mock_create_db_job_record.call_args
+        assert kwargs["llm_provider"] == "anthropic"
+        assert kwargs["llm_config"] == {"model": "claude-sonnet-4-5"}
+
 
 class TestJobManagerCLI:
     """Tests for job_manager CLI argument handling."""
@@ -733,3 +822,53 @@ class TestJobManagerCLI:
         )
         stdout = capsys.readouterr().out
         assert '"created_jobs": 1' in stdout
+
+
+class TestEffectiveModel:
+    """`_effective_model` records the model the active provider will actually
+    use, so the job can show a model badge."""
+
+    @staticmethod
+    def _settings(
+        model: str | None = None, anthropic_default: str | None = None
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            provider=SimpleNamespace(
+                model=model,
+                anthropic_default_sonnet_model=anthropic_default,
+            )
+        )
+
+    def test_explicit_model_wins(self) -> None:
+        from openscientist.job_manager import _effective_model
+
+        assert _effective_model(self._settings(model="gpt-5")) == "gpt-5"
+
+    def test_anthropic_default_used(self) -> None:
+        from openscientist.job_manager import _effective_model
+
+        assert _effective_model(self._settings(anthropic_default="claude-x")) == "claude-x"
+
+    def test_codex_provider_model_resolved_when_unset(self) -> None:
+        """Codex providers carry the model in provider config or a provider default,
+        so it is resolved from the provider rather than OPENSCIENTIST_MODEL."""
+        from openscientist.job_manager import _effective_model
+        from tests.helpers import StubCodexProvider
+
+        with patch("openscientist.job_manager.get_provider", return_value=StubCodexProvider()):
+            assert _effective_model(self._settings()) == "stub-codex-model"
+
+    def test_claude_provider_model_resolved_when_unset(self) -> None:
+        from openscientist.job_manager import _effective_model
+        from tests.helpers import StubClaudeProvider
+
+        with patch("openscientist.job_manager.get_provider", return_value=StubClaudeProvider()):
+            assert _effective_model(self._settings()) is not None
+
+    def test_returns_none_when_provider_unavailable(self) -> None:
+        from openscientist.job_manager import _effective_model
+
+        with patch(
+            "openscientist.job_manager.get_provider", side_effect=ValueError("misconfigured")
+        ):
+            assert _effective_model(self._settings()) is None
