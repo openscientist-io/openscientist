@@ -22,6 +22,7 @@ from openscientist import container_manager
 from openscientist.job_container.launcher_client import (
     LauncherBadRequestError,
     LauncherImageMissingError,
+    LauncherRuntimeError,
     LauncherUnavailableError,
 )
 from openscientist.settings import clear_settings_cache
@@ -200,6 +201,22 @@ class TestContainerManagerUnit:
 
         assert result["success"] is False
         assert "outside the job directory" in result["error"]
+
+    def test_execute_code_runtime_error(
+        self, manager: tuple[Any, MagicMock], jobs_root: Path
+    ) -> None:
+        """A container runtime failure surfaces the runtime's message."""
+        mgr, client = manager
+        client.run_exec.side_effect = LauncherRuntimeError(
+            "runtime_error", "the runtime refused the run"
+        )
+
+        out_dir = jobs_root / JOB_ID / "out"
+        out_dir.mkdir()
+        result = mgr.execute_code(code="print('test')", job_id=JOB_ID, output_dir=out_dir)
+
+        assert result["success"] is False
+        assert "the runtime refused the run" in result["error"]
 
     def test_cleanup_job_containers(self, manager: tuple[Any, MagicMock]) -> None:
         """Each launcher-created container of the job is removed once."""
