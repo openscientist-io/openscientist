@@ -30,6 +30,34 @@ if TYPE_CHECKING:
     from openscientist.job_manager import JobManager
 
 
+OPENSCIENTIST_GITHUB_URL = "https://github.com/openscientist-io/openscientist"
+OPENSCIENTIST_RELEASE_URL = "https://github.com/openscientist-io/openscientist/releases/latest"
+OPENSCIENTIST_PAPER_URL: str | None = (
+    "https://www.medrxiv.org/content/10.64898/2026.03.15.26348338v1"
+)
+
+
+def get_project_resource_links() -> list[tuple[str, str]]:
+    """Return the verified project links we expose in the UI."""
+    links: list[tuple[str, str]] = [("GitHub", OPENSCIENTIST_GITHUB_URL)]
+    if OPENSCIENTIST_PAPER_URL:
+        links.append(("Paper", OPENSCIENTIST_PAPER_URL))
+    links.append(("Latest Release", OPENSCIENTIST_RELEASE_URL))
+    return links
+
+
+def render_project_resource_links() -> None:
+    """Render a compact row of project resource links."""
+    with ui.column().classes("w-full items-center gap-2"):
+        ui.label("Resources").classes("text-xs font-semibold uppercase tracking-wide text-cyan-600")
+        with ui.row().classes("w-full justify-center gap-2 flex-wrap"):
+            for label, target in get_project_resource_links():
+                ui.link(label, target=target, new_tab=target.startswith("http")).classes(
+                    "no-underline rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 "
+                    "text-sm font-medium text-cyan-700 hover:bg-cyan-100"
+                )
+
+
 def format_relative_time(dt: datetime | None) -> str:
     """
     Format datetime as relative time (e.g., '2 hours ago').
@@ -179,8 +207,8 @@ def _get_pubmed_badge_html(pmid: str) -> str:
     pubmed_icon = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" '
         'width="14" height="14" class="pubmed-icon" '
-        'style="width:14px;height:14px;min-width:14px;min-height:14px;flex-shrink:0;'
-        'vertical-align:middle;margin-right:3px;">'
+        'style="display:inline !important;width:14px;height:14px;min-width:14px;'
+        'min-height:14px;flex-shrink:0;vertical-align:middle;margin-right:3px;">'
         '<rect x="1" y="1" width="14" height="14" rx="2" fill="#326599"/>'
         '<text x="8" y="12" text-anchor="middle" '
         'style="font-size:11px;font-weight:bold;font-family:Arial,sans-serif;fill:white;">'
@@ -189,7 +217,9 @@ def _get_pubmed_badge_html(pmid: str) -> str:
 
     return (
         f'<a href="{url}" rel="noopener noreferrer" '
-        f'title="{tooltip}" class="pubmed-badge">'
+        f'title="{tooltip}" class="pubmed-badge" '
+        f'style="display:inline-flex;align-items:center;text-decoration:none;'
+        f'white-space:nowrap;">'
         f"{pubmed_icon}{html.escape(pmid)}</a>"
     )
 
@@ -313,14 +343,17 @@ def _get_job_id_badge_html(job_id: str, truncate: bool = True) -> str:
     job_icon = (
         '<svg class="job-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
         'width="14" height="14" '
-        'style="width:14px;height:14px;min-width:14px;min-height:14px;flex-shrink:0;">'
+        'style="display:inline !important;width:14px;height:14px;min-width:14px;'
+        'min-height:14px;flex-shrink:0;">'
         '<path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 0h-4V4h4v2z"/>'
         "</svg>"
     )
 
     return (
         f'<span class="job-id-badge" data-job-id="{html.escape(job_id)}" '
-        f'title="{tooltip}">{job_icon}{html.escape(display_id)}</span>'
+        f'title="{tooltip}" '
+        f'style="display:inline-flex;align-items:center;white-space:nowrap;">'
+        f"{job_icon}{html.escape(display_id)}</span>"
     )
 
 
@@ -362,7 +395,7 @@ def render_job_id_slot(field_name: str = "job_id") -> str:
                 style="display:inline-flex;align-items:center;padding:2px 8px;background-color:#f3f4f6;border:1px solid #9ca3af;border-radius:4px;text-decoration:none;color:#374151;font-size:0.8em;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-weight:500;cursor:pointer;white-space:nowrap;"
                 @click="$parent.$emit('view-job', props.row.{field_name})"
             >
-                <svg width="14" height="14" style="width:14px;height:14px;min-width:14px;min-height:14px;margin-right:4px;fill:currentColor;flex-shrink:0;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                <svg width="14" height="14" style="display:inline !important;width:14px;height:14px;min-width:14px;min-height:14px;margin-right:4px;fill:currentColor;flex-shrink:0;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
                     <path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 0h-4V4h4v2z"/>
                 </svg>
                 {{{{ props.row.{field_name}.slice(-8) }}}}
@@ -415,9 +448,9 @@ def render_text_with_pmid_links(
     if not text:
         return
 
-    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers
-    # Case-insensitive, captures the prefix and the number list separately
-    pattern = re.compile(r"(PMID[:\s]+)(\d{1,8}(?:\s*,\s*\d{1,8})*)", re.IGNORECASE)
+    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers.
+    # Each number must be 5-8 digits to avoid matching years (e.g. 2025) as PMIDs.
+    pattern = re.compile(r"(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)", re.IGNORECASE)
 
     # Build HTML with text segments and badges
     result_parts = []
@@ -484,9 +517,10 @@ def transform_pmid_references(text: str) -> str:
     if not text:
         return text
 
-    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers
+    # Pattern matches "PMID" followed by optional colon/space, then comma-separated numbers.
+    # Each number must be 5-8 digits to avoid matching years (e.g. 2025) as PMIDs.
     # But NOT when inside a markdown link [text](url)
-    pattern = re.compile(r"(?<!\[)(PMID[:\s]+)(\d{1,8}(?:\s*,\s*\d{1,8})*)", re.IGNORECASE)
+    pattern = re.compile(r"(?<!\[)(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)", re.IGNORECASE)
 
     def replace_pmid(match: re.Match[str]) -> str:
         pmid_list = match.group(2)
@@ -959,24 +993,15 @@ def render_job_action_buttons(
                 ui.tooltip("Delete job")
 
 
-def _inject_navigation_head_assets() -> None:
-    """Inject PWA/icon assets used by navigation header."""
-    ui.add_head_html(
-        '<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">'
-    )
-    ui.add_head_html('<link rel="manifest" href="/assets/manifest.json">')
-    ui.add_head_html('<meta name="theme-color" content="#0891b2">')
-
-
 def _inject_navigation_responsive_css() -> None:
     """Inject responsive CSS toggling mobile drawer button vs desktop nav."""
     ui.add_css(
         """
-        @media (max-width: 639px) {
+        @media (max-width: 1023px) {
             .mobile-menu-btn { display: inline-flex !important; }
             .desktop-nav { display: none !important; }
         }
-        @media (min-width: 640px) {
+        @media (min-width: 1024px) {
             .mobile-menu-btn { display: none !important; }
             .desktop-nav { display: flex !important; }
         }
@@ -1114,7 +1139,6 @@ def render_navigator(
     New Job, Billing, Docs, and Admin pages. The OpenScientist logo/title acts
     as a home button linking to the jobs list.
     """
-    _inject_navigation_head_assets()
     _inject_navigation_responsive_css()
 
     show_admin = app.storage.user.get("is_admin", False)
@@ -1185,6 +1209,9 @@ def render_stat_badges(
         "Papers": "article",
         "Papers Reviewed": "article",
         "Skills": "school",
+        "Model": "psychology",
+        "Agent": "smart_toy",
+        "Provider": "cloud",
     }
     icons = {**default_icons, **(icon_map or {})}
 

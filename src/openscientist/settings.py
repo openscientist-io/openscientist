@@ -42,10 +42,10 @@ class ProviderSettings(BaseSettings):
     )
 
     # Provider selection
-    claude_provider: str = Field(
+    provider_id: str = Field(
         default="anthropic",
-        alias="CLAUDE_PROVIDER",
-        description="Provider: anthropic, cborg, vertex, bedrock, codex, foundry",
+        alias="OPENSCIENTIST_PROVIDER",
+        description="Provider id (anthropic, cborg, vertex, bedrock, foundry, openai, azure-openai).",
     )
 
     # GitHub token for skill syncing
@@ -59,8 +59,36 @@ class ProviderSettings(BaseSettings):
     claude_code_oauth_token: str | None = Field(default=None, alias="CLAUDE_CODE_OAUTH_TOKEN")
     anthropic_base_url: str | None = Field(default=None, alias="ANTHROPIC_BASE_URL")
 
+    # OpenAI (Codex agent backend)
+    openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
+
+    # Azure OpenAI Service (Codex agent backend, OpenAI models via Azure).
+    # Azure routes by deployment name in the URL, so the deployment is carried
+    # separately from the model. Distinct from the foundry provider, which
+    # serves Anthropic models via Azure AI Foundry.
+    azure_openai_api_key: str | None = Field(default=None, alias="AZURE_OPENAI_API_KEY")
+    azure_openai_resource: str | None = Field(default=None, alias="AZURE_OPENAI_RESOURCE")
+    azure_openai_deployment: str | None = Field(default=None, alias="AZURE_OPENAI_DEPLOYMENT")
+    azure_openai_api_version: str | None = Field(default=None, alias="AZURE_OPENAI_API_VERSION")
+    # How many times codex reconnects through Azure's intermittent streaming
+    # disconnects before failing the turn (openai/codex#9936). Raise it for
+    # lower-capacity Azure deployments that disconnect more often.
+    azure_openai_stream_max_retries: int = Field(
+        default=10, alias="AZURE_OPENAI_STREAM_MAX_RETRIES"
+    )
+
     # Model settings
-    anthropic_model: str | None = Field(default=None, alias="ANTHROPIC_MODEL")
+    model: str | None = Field(default=None, alias="OPENSCIENTIST_MODEL")
+    anthropic_chat_model: str | None = Field(
+        default=None,
+        alias="ANTHROPIC_CHAT_MODEL",
+        description=(
+            "Model used for in-page chat. Falls back to OPENSCIENTIST_MODEL if unset. "
+            "Useful when the discovery model rejects chat-style prompts under its "
+            "Usage Policy enforcement (e.g. Claude Opus 4.6 on Foundry). Operators "
+            "can set this to a smaller, less-restrictive deployment such as Haiku."
+        ),
+    )
     anthropic_small_fast_model: str | None = Field(default=None, alias="ANTHROPIC_SMALL_FAST_MODEL")
     anthropic_default_sonnet_model: str | None = Field(
         default=None, alias="ANTHROPIC_DEFAULT_SONNET_MODEL"
@@ -88,6 +116,10 @@ class ProviderSettings(BaseSettings):
     )
     # Host path for GCP credentials (for agent container mounts when running in Docker)
     gcp_credentials_host_path: str | None = Field(default=None, alias="GCP_CREDENTIALS_HOST_PATH")
+    # Host path to the codex CLI auth file. The runner copies it into the
+    # per-job CODEX_HOME so the Codex backend can authenticate via ChatGPT
+    # login when no API key is set.
+    codex_auth_host_path: str | None = Field(default=None, alias="CODEX_AUTH_HOST_PATH")
     gcp_billing_account_id: str | None = Field(default=None, alias="GCP_BILLING_ACCOUNT_ID")
     cloud_ml_region: str | None = Field(default=None, alias="CLOUD_ML_REGION")
     vertex_region_claude_4_5_sonnet: str | None = Field(
@@ -119,7 +151,7 @@ class ProviderSettings(BaseSettings):
         if not self.anthropic_api_key and not self.claude_code_oauth_token:
             warnings.append(
                 "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is required "
-                "when CLAUDE_PROVIDER=anthropic. "
+                "when OPENSCIENTIST_PROVIDER=anthropic. "
                 "Get your API key from https://console.anthropic.com "
                 "or run 'claude login' for OAuth."
             )
@@ -129,12 +161,12 @@ class ProviderSettings(BaseSettings):
         warnings: list[str] = []
         self._warn_if_missing(
             self.anthropic_auth_token,
-            "ANTHROPIC_AUTH_TOKEN is required when CLAUDE_PROVIDER=cborg",
+            "ANTHROPIC_AUTH_TOKEN is required when OPENSCIENTIST_PROVIDER=cborg",
             warnings,
         )
         self._warn_if_missing(
             self.anthropic_base_url,
-            "ANTHROPIC_BASE_URL is required when CLAUDE_PROVIDER=cborg "
+            "ANTHROPIC_BASE_URL is required when OPENSCIENTIST_PROVIDER=cborg "
             "(should be https://api.cborg.lbl.gov)",
             warnings,
         )
@@ -191,34 +223,103 @@ class ProviderSettings(BaseSettings):
     def _unknown_provider_warnings(provider: str) -> list[str]:
         return [
             f"Unknown provider '{provider}'. "
-            "Valid options: anthropic, cborg, vertex, bedrock, codex, foundry"
+            "Valid options: anthropic, cborg, vertex, bedrock, foundry, openai, azure-openai"
         ]
+
+    _LEGACY_ENV_VAR_RENAMES = (
+        ("CLAUDE_PROVIDER", "OPENSCIENTIST_PROVIDER"),
+        ("ANTHROPIC_MODEL", "OPENSCIENTIST_MODEL"),
+    )
+
+    @model_validator(mode="after")
+    def reject_legacy_env_vars(self) -> "ProviderSettings":
+        """Raise a clear error when a removed env-var name is still set.
+
+        We do not silently accept legacy aliases. Users upgrading must
+        rename their environment variables explicitly so that the
+        running configuration matches what the code reads.
+        """
+        for legacy, canonical in self._LEGACY_ENV_VAR_RENAMES:
+            if os.environ.get(legacy):
+                raise ValueError(
+                    f"{legacy} has been renamed to {canonical}. "
+                    f"Rename the variable in your environment (and .env file) and unset "
+                    f"{legacy}. The legacy name is no longer accepted."
+                )
+        return self
+
+    # Per-provider model-name format. Mismatches raise at settings load so
+    # users cannot pair a model with a provider that would reject it at runtime.
+    _MODEL_FORMAT_BY_PROVIDER: dict[str, tuple[re.Pattern[str], str]] = {
+        "anthropic": (
+            re.compile(r"^claude-"),
+            "an Anthropic model name (expected to start with 'claude-')",
+        ),
+        "cborg": (
+            re.compile(r"^claude-"),
+            "an Anthropic model name on CBORG (expected to start with 'claude-')",
+        ),
+        "vertex": (
+            re.compile(r"^claude-.+@\d{8}$"),
+            "a Vertex Anthropic model id ('claude-<name>@<YYYYMMDD>')",
+        ),
+        "bedrock": (
+            re.compile(r"^([a-z]+\.anthropic\.claude-.+-v\d+:\d+|arn:aws:bedrock:)"),
+            "a Bedrock model id ('<region>.anthropic.claude-<name>-v<n>:<n>' or an inference-profile ARN)",
+        ),
+    }
+
+    def _validate_model_format(self) -> str | None:
+        """Return an error message when the configured model does not match
+        the provider's expected naming convention. Returns None when no
+        model is set or when the provider has no enforced pattern.
+        """
+        if not self.model:
+            return None
+        spec = self._MODEL_FORMAT_BY_PROVIDER.get(self.provider_id.lower())
+        if spec is None:
+            return None
+        pattern, description = spec
+        if pattern.match(self.model):
+            return None
+        return (
+            f"OPENSCIENTIST_MODEL={self.model!r} does not look like {description}. "
+            f"Either change the model id or change OPENSCIENTIST_PROVIDER."
+        )
 
     @model_validator(mode="after")
     def validate_provider_requirements(self) -> "ProviderSettings":
-        """Warn about missing provider config.
+        """Validate provider config: warn on missing credentials, raise on
+        model-name mismatches.
 
-        This is intentionally warn-only so that settings can always be
+        Credential checks remain warn-only so that settings can always be
         constructed (e.g. during testing or when only a subset of env vars
-        is available).  The authoritative validation lives in each
-        provider's ``_validate_required_config``.
+        is available); the authoritative credential validation lives in each
+        provider's ``validate_required_config``. Model-name mismatches do
+        raise here because a wrong-family model id is a hard incompatibility
+        the user must fix before any agent call can succeed.
         """
         from collections.abc import Callable
 
-        provider = self.claude_provider.lower()
+        provider = self.provider_id.lower()
         warning_builders: dict[str, Callable[[], list[str]]] = {
             "anthropic": self._anthropic_warnings,
             "cborg": self._cborg_warnings,
             "vertex": self._vertex_warnings,
             "bedrock": self._bedrock_warnings,
-            "codex": lambda: [],
             "foundry": lambda: [],
+            "openai": lambda: [],
+            "azure-openai": lambda: [],
         }
         warnings = warning_builders.get(
             provider, lambda: self._unknown_provider_warnings(provider)
         )()
         for warning in warnings:
             logger.warning("Provider config: %s", warning)
+
+        model_error = self._validate_model_format()
+        if model_error:
+            raise ValueError(model_error)
 
         return self
 
@@ -228,7 +329,7 @@ class ProviderSettings(BaseSettings):
             env_vars[key] = value
 
     def _apply_model_env_vars(self, env_vars: dict[str, str]) -> None:
-        self._set_env_if_present(env_vars, "ANTHROPIC_MODEL", self.anthropic_model)
+        self._set_env_if_present(env_vars, "OPENSCIENTIST_MODEL", self.model)
         self._set_env_if_present(
             env_vars, "ANTHROPIC_SMALL_FAST_MODEL", self.anthropic_small_fast_model
         )
@@ -248,12 +349,31 @@ class ProviderSettings(BaseSettings):
         self._set_env_if_present(env_vars, "CLAUDE_CODE_OAUTH_TOKEN", self.claude_code_oauth_token)
         self._set_env_if_present(env_vars, "ANTHROPIC_BASE_URL", self.anthropic_base_url)
 
+    def _apply_openai_env_vars(self, env_vars: dict[str, str]) -> None:
+        self._set_env_if_present(env_vars, "OPENAI_API_KEY", self.openai_api_key)
+        # Signal to the agent container that codex auth was provisioned into the
+        # per-job CODEX_HOME (the runner copies the file in). The container does
+        # not read the host path itself, only its presence, so the provider's
+        # config validation passes.
+        self._set_env_if_present(env_vars, "CODEX_AUTH_HOST_PATH", self.codex_auth_host_path)
+
+    def _apply_azure_openai_env_vars(self, env_vars: dict[str, str]) -> None:
+        self._set_env_if_present(env_vars, "AZURE_OPENAI_API_KEY", self.azure_openai_api_key)
+        self._set_env_if_present(env_vars, "AZURE_OPENAI_RESOURCE", self.azure_openai_resource)
+        self._set_env_if_present(env_vars, "AZURE_OPENAI_DEPLOYMENT", self.azure_openai_deployment)
+        self._set_env_if_present(
+            env_vars, "AZURE_OPENAI_API_VERSION", self.azure_openai_api_version
+        )
+        self._set_env_if_present(
+            env_vars, "AZURE_OPENAI_STREAM_MAX_RETRIES", str(self.azure_openai_stream_max_retries)
+        )
+
     def _apply_vertex_env_vars(
         self,
         env_vars: dict[str, str],
         gcp_credentials_container_path: str | None,
     ) -> None:
-        if self.claude_provider.lower() == "vertex":
+        if self.provider_id.lower() == "vertex":
             env_vars["CLAUDE_CODE_USE_VERTEX"] = "1"
         self._set_env_if_present(
             env_vars, "ANTHROPIC_VERTEX_PROJECT_ID", self.anthropic_vertex_project_id
@@ -272,7 +392,7 @@ class ProviderSettings(BaseSettings):
             )
 
     def _apply_bedrock_env_vars(self, env_vars: dict[str, str]) -> None:
-        if self.claude_provider.lower() == "bedrock":
+        if self.provider_id.lower() == "bedrock":
             env_vars["CLAUDE_CODE_USE_BEDROCK"] = "1"
         self._set_env_if_present(env_vars, "AWS_REGION", self.aws_region)
         self._set_env_if_present(env_vars, "AWS_ACCESS_KEY_ID", self.aws_access_key_id)
@@ -283,7 +403,7 @@ class ProviderSettings(BaseSettings):
         )
 
     def _apply_foundry_env_vars(self, env_vars: dict[str, str]) -> None:
-        if self.claude_provider.lower() == "foundry":
+        if self.provider_id.lower() == "foundry":
             env_vars["CLAUDE_CODE_USE_FOUNDRY"] = "1"
 
         self._set_env_if_present(
@@ -311,9 +431,11 @@ class ProviderSettings(BaseSettings):
         Returns:
             Dict of env var names to values (only includes set values).
         """
-        env_vars: dict[str, str] = {"CLAUDE_PROVIDER": self.claude_provider}
+        env_vars: dict[str, str] = {"OPENSCIENTIST_PROVIDER": self.provider_id}
         self._apply_model_env_vars(env_vars)
         self._apply_auth_env_vars(env_vars)
+        self._apply_openai_env_vars(env_vars)
+        self._apply_azure_openai_env_vars(env_vars)
         self._apply_vertex_env_vars(env_vars, gcp_credentials_container_path)
         self._apply_bedrock_env_vars(env_vars)
         self._apply_foundry_env_vars(env_vars)
@@ -374,6 +496,11 @@ class AuthSettings(BaseSettings):
     # GitHub OAuth
     github_client_id: str | None = Field(default=None, alias="GITHUB_CLIENT_ID")
     github_client_secret: str | None = Field(default=None, alias="GITHUB_CLIENT_SECRET")
+
+    # ORCID OAuth
+    orcid_client_id: str | None = Field(default=None, alias="ORCID_CLIENT_ID")
+    orcid_client_secret: str | None = Field(default=None, alias="ORCID_CLIENT_SECRET")
+
     bootstrap_admin_emails: str | None = Field(default=None, alias="BOOTSTRAP_ADMIN_EMAILS")
 
     @staticmethod
@@ -417,6 +544,11 @@ class AuthSettings(BaseSettings):
         if self.github_client_secret and not self.github_client_id:
             errors.append("GITHUB_CLIENT_ID is required when GITHUB_CLIENT_SECRET is set")
 
+        if self.orcid_client_id and not self.orcid_client_secret:
+            errors.append("ORCID_CLIENT_SECRET is required when ORCID_CLIENT_ID is set")
+        if self.orcid_client_secret and not self.orcid_client_id:
+            errors.append("ORCID_CLIENT_ID is required when ORCID_CLIENT_SECRET is set")
+
         if errors:
             raise ValueError(
                 "OAuth configuration errors:\n" + "\n".join(f"  - {e}" for e in errors)
@@ -427,7 +559,7 @@ class AuthSettings(BaseSettings):
     @property
     def is_oauth_configured(self) -> bool:
         """Check if at least one OAuth provider is configured."""
-        return bool(self.google_client_id or self.github_client_id)
+        return bool(self.google_client_id or self.github_client_id or self.orcid_client_id)
 
     @property
     def bootstrap_admin_emails_set(self) -> set[str]:
@@ -506,6 +638,15 @@ class ContainerSettings(BaseSettings):
     executor_image: str = Field(
         default="openscientist-executor:latest", alias="OPENSCIENTIST_EXECUTOR_IMAGE"
     )
+    agent_image: str = Field(
+        default="openscientist-agent:latest",
+        alias="OPENSCIENTIST_AGENT_IMAGE",
+        description=(
+            "Docker image tag used to spawn per-job agent containers. Override to "
+            "point staging at separately-tagged images (e.g. openscientist-agent:staging) "
+            "without colliding with the prod :latest image."
+        ),
+    )
     executor_memory: str = Field(default="2g", alias="OPENSCIENTIST_EXECUTOR_MEMORY")
     executor_cpu: float = Field(default=0.5, alias="OPENSCIENTIST_EXECUTOR_CPU")
     executor_timeout: int = Field(default=120, alias="OPENSCIENTIST_EXECUTOR_TIMEOUT")
@@ -517,6 +658,12 @@ class ContainerSettings(BaseSettings):
         default=None,
         alias="OPENSCIENTIST_AGENT_NETWORK",
         description="Docker network for agent containers. Auto-detected from the web server container if not set.",
+    )
+    agent_platform: str | None = Field(
+        default=None,
+        alias="OPENSCIENTIST_AGENT_PLATFORM",
+        description="Docker platform for agent containers (e.g. linux/amd64). "
+        "Set to linux/amd64 on Apple Silicon to run x86_64 Phenix via Rosetta.",
     )
 
     # Host path mapping for sibling container volume mounts (executor containers)
@@ -541,6 +688,31 @@ class PhenixSettings(BaseSettings):
     )
 
     phenix_path: str | None = Field(default=None, alias="PHENIX_PATH")
+    phenix_host_path: str | None = Field(default=None, alias="PHENIX_HOST_PATH")
+
+    @staticmethod
+    def _validate_absolute_path(
+        value: str | None,
+        *,
+        env_name: str,
+        example: str,
+    ) -> str | None:
+        """Validate a configured filesystem path without requiring existence."""
+        if value is None or value == "":
+            return None
+
+        # Must be an absolute path
+        if not value.startswith("/"):
+            raise ValueError(
+                f"{env_name} must be an absolute path (starting with '/'), got: '{value}'\n"
+                f"  Example: {env_name}={example}"
+            )
+
+        # Must not contain path traversal
+        if ".." in value:
+            raise ValueError(f"{env_name} must not contain path traversal (..): '{value}'")
+
+        return value
 
     @field_validator("phenix_path")
     @classmethod
@@ -552,21 +724,21 @@ class PhenixSettings(BaseSettings):
         checked by `is_available` property to match the original behavior
         of phenix_setup.py where invalid paths return None rather than raise.
         """
-        if v is None or v == "":
-            return None
+        return cls._validate_absolute_path(
+            v,
+            env_name="PHENIX_PATH",
+            example="/opt/phenix-2.0-5936",
+        )
 
-        # Must be an absolute path
-        if not v.startswith("/"):
-            raise ValueError(
-                f"PHENIX_PATH must be an absolute path (starting with '/'), got: '{v}'\n"
-                f"  Example: PHENIX_PATH=/opt/phenix-1.21.2-5419"
-            )
-
-        # Must not contain path traversal
-        if ".." in v:
-            raise ValueError(f"PHENIX_PATH must not contain path traversal (..): '{v}'")
-
-        return v
+    @field_validator("phenix_host_path")
+    @classmethod
+    def validate_phenix_host_path(cls, v: str | None) -> str | None:
+        """Validate PHENIX_HOST_PATH format if set."""
+        return cls._validate_absolute_path(
+            v,
+            env_name="PHENIX_HOST_PATH",
+            example="/home/user/phenix-2.0-5936",
+        )
 
     @property
     def is_available(self) -> bool:
@@ -574,15 +746,15 @@ class PhenixSettings(BaseSettings):
         Check if Phenix is configured and available.
 
         This checks for actual existence on the filesystem, complementing
-        the format validation done by the validator.
+        the format validation done by the validator. Expects the Phenix
+        2.x install layout (`bin/phenix.about`).
         """
         if not self.phenix_path:
             return False
-        # Check directory exists and contains phenix_env.sh
         if not os.path.isdir(self.phenix_path):
             return False
-        env_script = os.path.join(self.phenix_path, "phenix_env.sh")
-        return os.path.exists(env_script)
+        about = os.path.join(self.phenix_path, "bin", "phenix.about")
+        return os.path.exists(about)
 
 
 class BerkeleyLabSettings(BaseSettings):
