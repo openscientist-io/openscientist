@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from openscientist.code_executor import (
+    SPARQL_USER_AGENT,
     ForbiddenImportError,
     execute_code,
     execute_rust_code,
@@ -58,6 +59,17 @@ class TestValidateImports:
     def test_os_forbidden_when_not_listed(self):
         with pytest.raises(ForbiddenImportError):
             validate_imports("import os", ["pandas"])
+
+    def test_simulation_packages_are_whitelisted(self):
+        """The simulators installed in the executor image must pass the
+        whitelist, otherwise they are advertised but unusable."""
+        from openscientist.code_executor import ALLOWED_IMPORTS
+
+        validate_imports(
+            "import roadrunner\nimport antimony\nimport libsbml\n"
+            "from basico import load_model\nimport libsedml\nimport libcombine",
+            ALLOWED_IMPORTS,
+        )
 
 
 # ─── execute_code ─────────────────────────────────────────────────────
@@ -225,6 +237,16 @@ class TestLoadData:
         assert df is not None
         assert list(df.columns) == ["x", "y"]
 
+    def test_h5ad_returns_none_instead_of_crashing(self, tmp_path: Path):
+        h5ad_path = tmp_path / "data.h5ad"
+        h5ad_path.write_bytes(b"\x89HDF\r\n\x1a\nnot really hdf5 but binary")
+        assert load_data(str(h5ad_path)) is None
+
+    def test_binary_unknown_extension_returns_none_not_raise(self, tmp_path: Path):
+        data_path = tmp_path / "data.bin"
+        data_path.write_bytes(bytes(range(256)))
+        assert load_data(str(data_path)) is None
+
 
 # ─── execute_rust_code ────────────────────────────────────────────────
 
@@ -302,6 +324,17 @@ class TestExecuteSparqlCode:
         assert result["success"] is False
         assert "ENDPOINT" in result["error"]
         assert result["plots"] == []
+
+    def test_sets_descriptive_user_agent(self, plots_dir):
+        """A descriptive User-Agent is required by Wikidata's policy (generic
+        library defaults get throttled/blocked). The wrapper must carry ours."""
+        sparql_json = {"head": {"vars": []}, "results": {"bindings": []}}
+        query = "# ENDPOINT: https://example.org/sparql\nSELECT ?s WHERE { }"
+        with patch("SPARQLWrapper.SPARQLWrapper") as mock_cls:
+            mock_cls.return_value.query.return_value.convert.return_value = sparql_json
+            execute_sparql_code(query, plots_dir)
+        assert mock_cls.call_args.kwargs.get("agent") == SPARQL_USER_AGENT
+        assert "OpenScientist" in SPARQL_USER_AGENT
 
     def test_endpoint_parsed_case_insensitive(self, plots_dir):
         """# endpoint: (lowercase) should also be accepted."""

@@ -21,39 +21,215 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import docker
+from docker import errors as docker_errors
+from openscientist.exec_broker_client import (
+    EXEC_BROKER_URL_ENV,
+    EXEC_TOKEN_ENV,
+    container_broker_base_url,
+)
+from openscientist.job_container.secrets import (
+    derive_job_secret,
+    make_exec_placeholder,
+    make_job_placeholder,
+)
+from openscientist.job_container.utils import resolve_docker_network, to_host_path
+from openscientist.llm_proxy import container_proxy_base_url
+from openscientist.providers import get_provider
+from openscientist.settings import Settings, get_settings
 from openscientist.version import SHORT_COMMIT_LENGTH
 
 logger = logging.getLogger(__name__)
 
-AGENT_IMAGE = "openscientist-agent:latest"
+AGENT_APP_DIR = "/agent"
+AGENT_GCP_CREDENTIALS_PATH = f"{AGENT_APP_DIR}/gcp-credentials.json"
 
 
 class JobContainerRunner:
     """Launches and stops per-job agent containers."""
 
     def __init__(self) -> None:
-        import docker
-
         self._docker: docker.DockerClient = docker.from_env()
+
+    @staticmethod
+    def _is_not_found_error(error: Exception) -> bool:
+        """Return True when Docker reports that a container no longer exists."""
+        return isinstance(error, docker_errors.NotFound)
 
     def _get_network(self, configured_network: str | None) -> str:
         """Resolve the Docker network for agent containers."""
-        from openscientist.job_container import resolve_docker_network
-
         return resolve_docker_network(self._docker, configured_network)
 
-    def launch(self, job_id: str, job_dir: Path) -> Any:
+    @staticmethod
+    def _build_container_environment(
+        settings: Settings,
+        *,
+        job_id: str,
+        job_mount: str,
+        provider_env: dict[str, str],
+        run_mode: str = "discovery",
+    ) -> dict[str, str]:
+        """Build the environment variables for the agent container."""
+        cs = settings.container
+        # Inject a per-job derived secret, never the master key (untrusted container).
+        env: dict[str, str] = {
+            "JOB_ID": job_id,
+            "JOB_DIR": job_mount,
+            "DATABASE_URL": settings.database.effective_database_url,
+            "OPENSCIENTIST_SECRET_KEY": derive_job_secret(settings.secret_key, job_id),
+            # Per-job execution credential the broker verifies, plus the broker URL.
+            EXEC_TOKEN_ENV: make_exec_placeholder(settings.secret_key, job_id),
+            EXEC_BROKER_URL_ENV: container_broker_base_url(),
+            **provider_env,
+        }
+        # Only set the run-mode override when it diverges from the default so
+        # ordinary discovery launches keep a clean env. The entrypoint reads
+        # OPENSCIENTIST_RUN_MODE. "report_only" re-runs just the report phase.
+        if run_mode != "discovery":
+            env["OPENSCIENTIST_RUN_MODE"] = run_mode
+        # Forward the per-turn Codex timeout so the agent (CodexAgent reads
+        # OPENSCIENTIST_CODEX_TURN_TIMEOUT at import) can be tuned for slow
+        # local backends. Without this the agent always uses the 900s default.
+        turn_timeout = os.environ.get("OPENSCIENTIST_CODEX_TURN_TIMEOUT")
+        if turn_timeout:
+            env["OPENSCIENTIST_CODEX_TURN_TIMEOUT"] = turn_timeout
+        if cs.host_project_dir:
+            env["OPENSCIENTIST_HOST_PROJECT_DIR"] = cs.host_project_dir
+            env["OPENSCIENTIST_CONTAINER_APP_DIR"] = AGENT_APP_DIR
+        # Air-gapped mode routes the tools subprocess to the local PubMed corpus.
+        if settings.airgap.enabled:
+            env["OPENSCIENTIST_AIRGAPPED"] = "1"
+        if settings.phenix.phenix_host_path:
+            env["PHENIX_PATH"] = "/opt/phenix"
+        return env
+
+    @staticmethod
+    def _build_container_volumes(
+        settings: Settings,
+        *,
+        job_dir_host: Path,
+        job_mount: str,
+    ) -> dict[str, dict[str, str]]:
+        """Build the bind mounts for the agent container."""
+        volumes: dict[str, dict[str, str]] = {
+            str(job_dir_host): {"bind": job_mount, "mode": "rw"},
+        }
+        # Mount only the operator-provided host creds. google_application_credentials
+        # is the container-internal path (Dockerfile ENV), not a valid host source.
+        gcp_host_path = settings.provider.gcp_credentials_host_path
+        if gcp_host_path:
+            volumes[str(gcp_host_path)] = {
+                "bind": AGENT_GCP_CREDENTIALS_PATH,
+                "mode": "ro",
+            }
+        phenix_host = settings.phenix.phenix_host_path
+        if phenix_host:
+            volumes[str(Path(phenix_host).expanduser().resolve())] = {
+                "bind": "/opt/phenix",
+                "mode": "ro",
+            }
+        return volumes
+
+    @staticmethod
+    def _agent_runtime_settings(
+        settings: Settings,
+    ) -> tuple[str | None, str, float, str | None]:
+        """Return network, memory, CPU, and platform settings for the agent."""
+        container_settings = settings.container
+        if hasattr(container_settings, "model_dump"):
+            config = container_settings.model_dump()
+        else:
+            config = vars(container_settings)
+        return (
+            cast(str | None, config["agent_network"]),
+            cast(str, config["agent_memory"]),
+            cast(float, config["agent_cpu"]),
+            cast(str | None, config["agent_platform"]),
+        )
+
+    @staticmethod
+    def _build_launch_configuration(
+        settings: Settings,
+        *,
+        job_id: str,
+        job_dir_host: Path,
+        run_mode: str = "discovery",
+    ) -> tuple[
+        dict[str, str],
+        dict[str, dict[str, str]],
+        str | None,
+        str,
+        float,
+        str | None,
+    ]:
+        """Build the environment, mounts, and runtime settings for launch()."""
+        agent_network, agent_memory, agent_cpu, agent_platform = (
+            JobContainerRunner._agent_runtime_settings(settings)
+        )
+        job_mount = f"{AGENT_APP_DIR}/jobs/{job_id}"
+        provider = get_provider()
+        # Mount and advertise the GCP creds only when the operator gives a host
+        # path, so the provider never emits a creds file that was not mounted.
+        gcp_credentials_container_path = (
+            AGENT_GCP_CREDENTIALS_PATH if settings.provider.gcp_credentials_host_path else None
+        )
+        provider_env = provider.proxied_container_env(
+            proxy_base_url=container_proxy_base_url(),
+            placeholder=make_job_placeholder(settings.secret_key, job_id),
+            gcp_credentials_container_path=gcp_credentials_container_path,
+        )
+        # Resolve a self-hosted model's window app-side and pass it in, since the
+        # proxied container cannot probe a root path like llama.cpp's /props.
+        provider_env.update(provider.prelaunch_model_context_env())
+        env = JobContainerRunner._build_container_environment(
+            settings,
+            job_id=job_id,
+            job_mount=job_mount,
+            provider_env=provider_env,
+            run_mode=run_mode,
+        )
+        volumes = JobContainerRunner._build_container_volumes(
+            settings, job_dir_host=job_dir_host, job_mount=job_mount
+        )
+        return env, volumes, agent_network, agent_memory, agent_cpu, agent_platform
+
+    @staticmethod
+    def _airgap_firewall_config(
+        settings: Settings,
+    ) -> tuple[list[str] | None, str | None, list[str] | None, dict[str, str]]:
+        """Firewall launch overrides (cap_add, user, entrypoint, extra_env) for
+        air-gapped mode, or neutral values when off."""
+        if not settings.airgap.enabled:
+            return None, None, None, {}
+        from openscientist.job_container.egress import (
+            derive_egress_allowlist,
+            format_egress_allowlist,
+        )
+
+        posture = get_provider().airgap_egress()
+        allow = format_egress_allowlist(derive_egress_allowlist(settings, posture))
+        return (
+            ["NET_ADMIN"],
+            "root",
+            ["/agent-firewall-entrypoint.sh"],
+            {"OPENSCIENTIST_FIREWALL_ALLOW": allow},
+        )
+
+    def launch(self, job_id: str, job_dir: Path, *, run_mode: str = "discovery") -> Any:
         """
         Launch an agent container for the given job.
 
         The container runs docker/agent-entrypoint.py which calls
-        run_discovery_async(job_dir).
+        run_discovery_async(job_dir), or regenerate_report_async(job_dir) when
+        run_mode is "report_only".
 
         Args:
             job_id: Job UUID string (used for container name + labels)
             job_dir: Absolute host path to the job directory
+            run_mode: "discovery" (full loop) or "report_only" (report phase
+                only, against the already-persisted findings)
 
         Returns:
             docker.models.containers.Container object
@@ -61,74 +237,107 @@ class JobContainerRunner:
         Raises:
             RuntimeError: If Docker is unavailable or launch fails
         """
-        from openscientist.settings import get_settings
+        container = self._start_agent_container(
+            job_id=job_id,
+            job_dir=job_dir,
+            run_mode=run_mode,
+            name=f"openscientist-agent-{job_id[:SHORT_COMMIT_LENGTH]}",
+            container_type="agent",
+        )
+        logger.info("Launched agent container %s for job %s", container.short_id, job_id)
+        return container
 
-        settings = get_settings()
+    def _start_agent_container(
+        self,
+        *,
+        job_id: str,
+        job_dir: Path,
+        run_mode: str,
+        name: str,
+        container_type: str,
+    ) -> Any:
+        """Build the hardened launch config and start a detached agent container.
+        Shared by discovery/report launches and one-off chat turns."""
+        settings: Settings = get_settings()
         cs = settings.container
 
-        # Translate job_dir from container-internal path to host path.
-        # Must resolve to absolute FIRST (so relative paths like "jobs/uuid" become
-        # "/app/jobs/uuid" inside the web container), then translate to the host
-        # path.  Docker requires absolute paths for bind mounts; relative paths
-        # are misinterpreted as named volumes.
-        job_dir_host = self._to_host_path(job_dir.resolve(), cs)
+        # Translate job_dir to a host-absolute path: resolve first so a relative
+        # path becomes container-absolute, then map to the host (Docker bind
+        # mounts require host-absolute paths).
+        job_dir_resolved = job_dir.resolve()
+        # Host-side pre-launch prep is the agent backend's concern.
+        from openscientist.agent.factory import agent_class_for_provider_id
 
-        provider_env = settings.provider.get_container_env_vars()
-        database_url = settings.database.effective_database_url
-        network = self._get_network(cs.agent_network)
+        agent_class_for_provider_id(settings.provider.provider_id).provision_host_prelaunch(
+            settings, job_dir_resolved
+        )
+        job_dir_host = to_host_path(job_dir_resolved, cs)
+        env, volumes, agent_network, agent_memory, agent_cpu, agent_platform = (
+            self._build_launch_configuration(
+                settings,
+                job_id=job_id,
+                job_dir_host=job_dir_host,
+                run_mode=run_mode,
+            )
+        )
+        network = self._get_network(agent_network)
+        cap_add, run_user, entrypoint, firewall_env = self._airgap_firewall_config(settings)
+        env.update(firewall_env)
 
-        # Mount at a path whose final component IS the job UUID so that
-        # orchestrator code can derive the job ID from job_dir.name.
-        job_mount = f"/agent/jobs/{job_id}"
-
-        env: dict[str, str] = {
-            "JOB_ID": job_id,
-            "JOB_DIR": job_mount,
-            "DATABASE_URL": database_url,
-            "OPENSCIENTIST_SECRET_KEY": settings.secret_key,
-            **provider_env,
-        }
-
-        # GCP credentials: mount the file if configured.
-        # Also mount the Docker socket so the agent can spawn executor containers.
-        volumes: dict[str, dict[str, str]] = {
-            str(job_dir_host): {"bind": job_mount, "mode": "rw"},
-            "/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"},
-        }
-        gcp_path = settings.provider.google_application_credentials
-        if gcp_path:
-            gcp_host_path = settings.provider.gcp_credentials_host_path or gcp_path
-            container_gcp_path = "/agent/gcp-credentials.json"
-            volumes[str(gcp_host_path)] = {"bind": container_gcp_path, "mode": "ro"}
-            env["GOOGLE_APPLICATION_CREDENTIALS"] = container_gcp_path
-
-        # Pass the docker socket GID so the agent container can use it.
-        # We read the GID from the socket itself rather than /etc/group since
-        # the docker group may not be present inside the web server container.
-        _sock = Path("/var/run/docker.sock")
-        docker_gid = str(os.stat(_sock).st_gid) if _sock.exists() else None
-
-        short_id = job_id[:SHORT_COMMIT_LENGTH]
-        container = self._docker.containers.run(
-            image=AGENT_IMAGE,
-            name=f"openscientist-agent-{short_id}",
+        return self._docker.containers.run(
+            image=cs.agent_image,
+            name=name,
             detach=True,
             remove=False,
             environment=env,
             volumes=volumes,
             network=network,
-            mem_limit=cs.agent_memory,
-            nano_cpus=int(cs.agent_cpu * 1e9),
+            mem_limit=agent_memory,
+            nano_cpus=int(agent_cpu * 1e9),
+            platform=agent_platform or None,
             security_opt=["no-new-privileges:true"],
-            group_add=[docker_gid] if docker_gid else [],
+            cap_add=cap_add,
+            user=run_user,
+            entrypoint=entrypoint,
+            # Map host.docker.internal to the host gateway so the container can
+            # reach a model server on the host (e.g. a local Ollama). Harmless
+            # otherwise. On Linux this is not provided by default.
+            extra_hosts={"host.docker.internal": "host-gateway"},
             labels={
                 "openscientist.job_id": job_id,
-                "openscientist.type": "agent",
+                "openscientist.type": container_type,
             },
         )
 
-        logger.info("Launched agent container %s for job %s", container.short_id, job_id)
-        return container
+    def run_chat_turn(self, job_id: str, job_dir: Path, *, timeout: int = 300) -> None:
+        """Run one chat turn in an ephemeral hardened container and wait for it.
+
+        Inherits the job launch posture. Prompt and reply cross through files in
+        job_dir, not the database. Raises on timeout or non-zero exit, and the
+        container is always removed."""
+        name = f"openscientist-chat-{job_id[:SHORT_COMMIT_LENGTH]}-{os.urandom(4).hex()}"
+        container = self._start_agent_container(
+            job_id=job_id,
+            job_dir=job_dir,
+            run_mode="chat",
+            name=name,
+            container_type="chat",
+        )
+        try:
+            try:
+                outcome = container.wait(timeout=timeout)
+            except Exception as error:
+                raise RuntimeError(f"Chat turn did not finish within {timeout}s") from error
+            exit_code = int(outcome.get("StatusCode", 1)) if isinstance(outcome, dict) else 1
+            if exit_code != 0:
+                logs = container.logs(stdout=True, stderr=True).decode("utf-8", errors="replace")
+                raise RuntimeError(f"Chat container exited with code {exit_code}: {logs[-2000:]}")
+        finally:
+            try:
+                container.remove(force=True)
+            except docker_errors.APIError as error:
+                if not self._is_not_found_error(error):
+                    logger.warning("Failed to remove chat container %s: %s", name, error)
 
     def stop(self, job_id: str, timeout: int = 10) -> None:
         """Stop the container for a job (graceful → SIGKILL)."""
@@ -137,8 +346,10 @@ class JobContainerRunner:
             try:
                 container.stop(timeout=timeout)
                 logger.info("Stopped container for job %s", job_id)
-            except Exception as e:
-                logger.warning("Failed to stop container for job %s: %s", job_id, e)
+            except docker_errors.APIError as error:
+                if self._is_not_found_error(error):
+                    return
+                logger.warning("Failed to stop container for job %s: %s", job_id, error)
 
     def cleanup(self, job_id: str, log_dir: Path | None = None) -> None:
         """Remove the container for a job, optionally saving its logs first."""
@@ -151,14 +362,19 @@ class JobContainerRunner:
                             "utf-8", errors="replace"
                         )
                         (log_dir / "agent-container.log").write_text(logs)
-                    except Exception as log_err:
-                        logger.warning(
-                            "Failed to save container logs for job %s: %s", job_id, log_err
-                        )
+                    except (docker_errors.APIError, OSError) as error:
+                        if not self._is_not_found_error(error):
+                            logger.warning(
+                                "Failed to save container logs for job %s: %s",
+                                job_id,
+                                error,
+                            )
                 container.remove(force=True)
                 logger.info("Removed container for job %s", job_id)
-            except Exception as e:
-                logger.warning("Failed to remove container for job %s: %s", job_id, e)
+            except docker_errors.APIError as error:
+                if self._is_not_found_error(error):
+                    return
+                logger.warning("Failed to remove container for job %s: %s", job_id, error)
 
     def get_exit_code(self, job_id: str) -> int | None:
         """
@@ -184,38 +400,25 @@ class JobContainerRunner:
                             job_id,
                             exit_code,
                         )
-        except Exception as e:
-            logger.warning("Failed to get exit code for job %s: %s", job_id, e)
+        except docker_errors.APIError as error:
+            if self._is_not_found_error(error):
+                return None
+            logger.warning("Failed to get exit code for job %s: %s", job_id, error)
         return None
 
     def _find_container(self, job_id: str) -> Any | None:
-        """Find the running container for a job by label."""
+        """Find the agent container for a job by labels."""
         try:
             containers = self._docker.containers.list(
                 all=True,
-                filters={"label": f"openscientist.job_id={job_id}"},
+                filters={
+                    "label": [
+                        f"openscientist.job_id={job_id}",
+                        "openscientist.type=agent",
+                    ]
+                },
             )
             return containers[0] if containers else None
-        except Exception as e:
-            logger.warning("Failed to find container for job %s: %s", job_id, e)
+        except docker_errors.DockerException as error:
+            logger.warning("Failed to find container for job %s: %s", job_id, error)
             return None
-
-    @staticmethod
-    def _to_host_path(job_dir: Path, cs: Any) -> Path:
-        """
-        Translate a container-internal path to the host filesystem path.
-
-        When the web server itself runs in Docker, paths like /app/jobs/... need
-        to be mapped to their host equivalents for sibling container volume mounts.
-        """
-        if not cs.host_project_dir:
-            return job_dir
-
-        container_app_dir = Path(cs.container_app_dir)
-        host_project_dir = Path(cs.host_project_dir)
-
-        try:
-            relative = job_dir.relative_to(container_app_dir)
-            return host_project_dir / relative
-        except ValueError:
-            return job_dir

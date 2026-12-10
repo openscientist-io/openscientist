@@ -8,19 +8,20 @@ import logging
 import os
 from typing import Any
 
-from openscientist.settings import get_settings
+from openscientist.settings import ProviderSettings, get_settings
 
 from ._anthropic_common import (
+    anthropic_container_env,
     send_anthropic_message,
     send_anthropic_message_with_tools,
 )
 from ._env_cleanup import VERTEX_PROVIDER_ENV_VARS, clear_env_vars, clear_provider_mode_flags
-from .base import BaseProvider, CostInfo
+from .base import ClaudeCompatible, CostInfo, LlmUpstream
 
 logger = logging.getLogger(__name__)
 
 
-class AnthropicProvider(BaseProvider):
+class AnthropicProvider(ClaudeCompatible):
     """
     Direct Anthropic API provider.
 
@@ -29,33 +30,97 @@ class AnthropicProvider(BaseProvider):
     """
 
     @property
-    def name(self) -> str:
-        return "Anthropic"
+    def id(self) -> str:
+        return "anthropic"
 
-    def _validate_required_config(self) -> list[str]:
-        """Check required Anthropic configuration."""
-        errors = []
-        settings = get_settings()
+    display_name = "Anthropic"
 
-        if (
-            not settings.provider.anthropic_api_key
-            and not settings.provider.claude_code_oauth_token
-        ):
-            errors.append(
+    @classmethod
+    def validate_model_format(cls, model: str | None) -> str | None:
+        return cls.model_format_error(
+            model, r"^claude-", "an Anthropic model name (expected to start with 'claude-')"
+        )
+
+    def validate_required_config(self) -> list[str]:
+        return self.required_config_errors(get_settings().provider)
+
+    @classmethod
+    def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
+        if not provider.anthropic_api_key and not provider.claude_code_oauth_token:
+            return [
                 "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN not set. "
                 "Get your API key from https://console.anthropic.com "
                 "or run 'claude login' for OAuth."
-            )
+            ]
+        return []
 
-        return errors
+    def claude_sdk_env(self) -> dict[str, str]:
+        """Auth env vars the claude-agent-sdk CLI must see."""
+        settings = get_settings()
+        if settings.provider.claude_code_oauth_token and not settings.provider.anthropic_api_key:
+            return {"CLAUDE_CODE_OAUTH_TOKEN": settings.provider.claude_code_oauth_token}
+        if settings.provider.anthropic_api_key:
+            return {"ANTHROPIC_API_KEY": settings.provider.anthropic_api_key}
+        return {}
+
+    @classmethod
+    def container_env(
+        cls, provider: ProviderSettings, *, gcp_credentials_container_path: str | None = None
+    ) -> dict[str, str]:
+        return anthropic_container_env(provider)
+
+    def llm_upstream(self) -> LlmUpstream | None:
+        p = get_settings().provider
+        if p.anthropic_api_key:
+            return LlmUpstream("https://api.anthropic.com", {"x-api-key": p.anthropic_api_key})
+        if p.claude_code_oauth_token:
+            return LlmUpstream(
+                "https://api.anthropic.com",
+                {"authorization": f"Bearer {p.claude_code_oauth_token}"},
+            )
+        return None
+
+    def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
+        p = get_settings().provider
+        if p.anthropic_api_key:
+            return {"ANTHROPIC_BASE_URL": proxy_base_url, "ANTHROPIC_API_KEY": placeholder}
+        if p.claude_code_oauth_token:
+            return {"ANTHROPIC_BASE_URL": proxy_base_url, "CLAUDE_CODE_OAUTH_TOKEN": placeholder}
+        return {}
+
+    def harness_env(self, *, proxy: str | None) -> dict[str, str]:
+        """Route omp at Anthropic.
+
+        ``ANTHROPIC_BASE_URL`` is spelled the same as Claude Code uses, so the
+        endpoint needs no translation, but the subscription token does: omp reads
+        ``ANTHROPIC_OAUTH_TOKEN`` where Claude Code reads
+        ``CLAUDE_CODE_OAUTH_TOKEN``. Both the real token and the proxy placeholder
+        are published under the Claude Code name, so without this omp sees no
+        credential at all on the OAuth path.
+        """
+        p = get_settings().provider
+        env = {}
+        if proxy:
+            env["ANTHROPIC_BASE_URL"] = proxy
+        # Under the proxy the runner has replaced the token with the job
+        # placeholder in the container env, so read it from there rather than
+        # from settings, which still holds the real one.
+        oauth = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") if proxy else p.claude_code_oauth_token
+        if oauth and not p.anthropic_api_key:
+            env["ANTHROPIC_OAUTH_TOKEN"] = oauth
+        return env
+
+    def claude_model_name(self) -> str:
+        """Model name for ClaudeAgentOptions.model."""
+        return get_settings().provider.model or "claude-sonnet-4-20250514"
 
     def _validate_optional_config(self) -> list[str]:
         """Check optional configuration."""
         warnings = []
         settings = get_settings()
 
-        if not settings.provider.anthropic_model:
-            warnings.append("ANTHROPIC_MODEL not set (will use Claude CLI default)")
+        if not settings.provider.model:
+            warnings.append("OPENSCIENTIST_MODEL not set (will use Claude CLI default)")
 
         return warnings
 
@@ -87,7 +152,7 @@ class AnthropicProvider(BaseProvider):
         so we return unknown for cost tracking.
         """
         return CostInfo(
-            provider_name=self.name,
+            provider_name=self.display_name,
             total_spend_usd=None,
             recent_spend_usd=None,
             recent_period_hours=lookback_hours,
@@ -122,7 +187,7 @@ class AnthropicProvider(BaseProvider):
             messages=messages,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-20250514",
             max_tokens=max_tokens,
         )
@@ -158,7 +223,7 @@ class AnthropicProvider(BaseProvider):
             tools=tools,
             system=system,
             model=model,
-            configured_model=settings.provider.anthropic_model,
+            configured_model=settings.provider.model,
             provider_default_model="claude-sonnet-4-20250514",
             max_tokens=max_tokens,
             tool_use_block_type=ToolUseBlock,
