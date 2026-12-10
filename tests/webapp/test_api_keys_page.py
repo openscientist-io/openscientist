@@ -16,6 +16,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, APIKey, Session, User
+from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE
 from openscientist.webapp_components.pages.api_keys import api_keys_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
@@ -85,6 +86,21 @@ async def test_a_user_without_keys_gets_no_search_box(
     client, sent = await served_page(key_holders["user_token"], api_keys_page, _key_ids)
     assert sent == set()
     assert not _search_box(client).visible
+
+
+@pytest.mark.asyncio
+async def test_a_search_matching_no_key_keeps_the_box_and_says_so(
+    database: Forwarder, key_holders: dict[str, str]
+) -> None:
+    async with user_simulation(root=api_keys_page) as browser:
+        browser.http_client.cookies.set("session_token", key_holders["user_token"])
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        assert browser.client is not None
+        search = _search_box(browser.client)
+        search.set_value("no-such-key")
+        await browser.should_see(NO_MATCH_MESSAGE, retries=50)
+        assert search.visible
 
 
 @pytest.mark.asyncio
