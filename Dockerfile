@@ -1,5 +1,7 @@
 # Dockerfile for OpenScientist
-# Builds on openscientist-base which includes Python, Node.js, uv, and Claude CLI
+# Builds on openscientist-base, which carries Python, uv, the locked
+# dependencies and the WeasyPrint libraries
+
 FROM openscientist-base:latest
 
 # Build args
@@ -23,6 +25,14 @@ WORKDIR /app
 # Copy project files — deps already installed in base
 COPY pyproject.toml README.md alembic.ini uv.lock ./
 COPY src/ src/
+
+# Reinstall the project so the web image has dependencies added since the base
+# image was built. That delta comes from the lock, not a fresh resolve.
+RUN uv export --locked --no-dev --no-emit-project --format requirements-txt \
+        -o /tmp/requirements.txt \
+    && uv pip install --system -r /tmp/requirements.txt \
+    && uv pip install --system --no-deps -e . \
+    && rm /tmp/requirements.txt
 
 # Create jobs directory
 RUN mkdir -p jobs

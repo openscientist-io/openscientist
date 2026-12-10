@@ -38,6 +38,8 @@ env/
 
 # Environment variables
 .env
+.env.db
+.env.owner
 .env.backup-*
 
 # Deployment-specific configs (keep private)
@@ -67,6 +69,7 @@ Thumbs.db
 
 # Test coverage
 .coverage
+coverage.xml
 htmlcov/
 .pytest_cache/
 
@@ -77,3 +80,4 @@ htmlcov/
 data/
 
 .playwright-mcp/*.log
+shandy-prod-jobs-backup-20260307.tar.gz

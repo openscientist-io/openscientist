@@ -27,12 +27,27 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+def completed_iterations(status: str, iteration: int) -> int:
+    """A job running or awaiting feedback is mid-iteration, so one fewer is complete, floored at 0."""
+    if status in (JobStatus.RUNNING, JobStatus.AWAITING_FEEDBACK):
+        return iteration - 1 if iteration > 1 else 0
+    return iteration
+
+
 @dataclass
 class JobStatusUpdateResult:
-    """Result of updating job status, includes data needed for notifications."""
+    """Result of updating job status, includes data needed for notifications.
+
+    ``applied`` is False when the job was not in a status the write may leave.
+    """
+
+    applied: bool = False
 
     ntfy_enabled: bool = False
     ntfy_topic: str | None = None
+    owner_id: str | None = None
+    job_title: str | None = None
+    current_iteration: int = 0
 
 
 @dataclass
@@ -51,21 +66,22 @@ class JobInfo:
     findings_count: int = 0
     error: str | None = None
     cancellation_reason: str | None = None
+    queue_reason: str | None = None
+    stop_note: str | None = None
     use_hypotheses: bool = False
     investigation_mode: str = "autonomous"
     owner_id: str | None = None
     short_title: str | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    is_public: bool = False
+    #: The environment the run recorded (``jobs.version_info``): build, harness, container.
+    version_info: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["status"] = self.status.value
         return d
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> JobInfo:
-        data = data.copy()
-        data["status"] = JobStatus(data["status"])
-        return cls(**data)
 
     @classmethod
     def from_db_model(
@@ -76,7 +92,7 @@ class JobInfo:
     ) -> JobInfo:
         return cls(
             job_id=str(job.id),
-            research_question=job.title,
+            research_question=job.research_question,
             status=JobStatus(job.status),
             created_at=job.created_at.isoformat(),
             started_at=(
@@ -102,5 +118,11 @@ class JobInfo:
             use_hypotheses=bool(getattr(job, "use_hypotheses", False)),
             investigation_mode=getattr(job, "investigation_mode", "autonomous"),
             owner_id=str(job.owner_id) if job.owner_id else None,
-            short_title=job.short_title,
+            short_title=getattr(job, "short_title", None),
+            llm_provider=getattr(job, "llm_provider", None),
+            llm_model=(job.llm_config or {}).get("model") if hasattr(job, "llm_config") else None,
+            version_info=getattr(job, "version_info", None),
+            queue_reason=getattr(job, "queue_reason", None),
+            stop_note=getattr(job, "stop_note", None),
+            is_public=bool(getattr(job, "is_public", False)),
         )

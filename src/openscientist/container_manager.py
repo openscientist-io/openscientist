@@ -14,6 +14,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from openscientist.admin_settings import current_admin_settings_sync
+from openscientist.exceptions import MissingImageError
+from openscientist.job_container import to_host_path
 from openscientist.settings import get_settings
 
 if TYPE_CHECKING:
@@ -58,6 +61,10 @@ class ContainerManager:
         """
         Initialize container manager.
 
+        The memory, CPU, and timeout limits are read from the admin settings
+        row at each execution when not given here, so an admin edit applies at
+        the next execution.
+
         Args:
             image: Docker image for executor containers
             memory_limit: Memory limit (e.g., "2g")
@@ -66,9 +73,9 @@ class ContainerManager:
         """
         settings = get_settings()
         self.image = image or settings.container.executor_image
-        self.memory_limit = memory_limit or settings.container.executor_memory
-        self.cpu_limit = cpu_limit if cpu_limit is not None else settings.container.executor_cpu
-        self.timeout = timeout if timeout is not None else settings.container.executor_timeout
+        self.memory_limit = memory_limit
+        self.cpu_limit = cpu_limit
+        self.timeout = timeout
         self._client: "_docker_module.DockerClient | None" = None
 
     @property
@@ -241,13 +248,44 @@ class ContainerManager:
         """
         import docker.errors
 
+        admin = current_admin_settings_sync()
         timeout = timeout if timeout is not None else self.timeout
+        if timeout is None:
+            timeout = admin.executor_timeout_seconds
+        memory_limit = (
+            self.memory_limit if self.memory_limit is not None else f"{admin.executor_memory_mib}m"
+        )
+        cpu_limit = self.cpu_limit if self.cpu_limit is not None else admin.executor_cpu
         output_dir = Path(output_dir).resolve() if output_dir else Path(tempfile.mkdtemp())
         output_dir.mkdir(parents=True, exist_ok=True)
 
+        # First, validate files exist using container-local paths.
         volumes, host_to_container = self._build_volumes(
             output_dir=output_dir, data_files=data_files
         )
+
+        # Now translate volume mount sources from container-internal paths to
+        # host paths.  The Docker socket is the host's, so volume sources must
+        # be host-absolute paths.
+        settings = get_settings()
+        cs = settings.container
+
+        volumes = {str(to_host_path(Path(k), cs)): v for k, v in volumes.items()}
+        host_to_container = {
+            str(to_host_path(Path(k), cs)): v for k, v in host_to_container.items()
+        }
+
+        # Translate data_path so _remap_paths can find it in host_to_container.
+        if data_path:
+            data_path = str(to_host_path(Path(data_path).resolve(), cs))
+        if data_files:
+            data_files = [
+                {**f, "path": str(to_host_path(Path(f["path"]).resolve(), cs))}
+                if f.get("path")
+                else f
+                for f in data_files
+            ]
+
         remapped_data_path, remapped_files = self._remap_paths(
             data_path=data_path,
             data_files=data_files,
@@ -271,13 +309,19 @@ class ContainerManager:
             "Spawning executor container: %s (image=%s, mem=%s, cpu=%.2f)",
             container_name,
             self.image,
-            self.memory_limit,
-            self.cpu_limit,
+            memory_limit,
+            cpu_limit,
         )
 
         from openscientist.job_container import resolve_docker_network
 
-        network = resolve_docker_network(self.client, get_settings().container.agent_network)
+        # Air-gapped executors run untrusted code and need no network, so use
+        # Docker's no-networking "none" network. Otherwise attach the resolved
+        # compose network, unchanged.
+        if admin.airgapped:
+            network = "none"
+        else:
+            network = resolve_docker_network(self.client, get_settings().container.agent_network)
 
         try:
             # Run container
@@ -289,8 +333,8 @@ class ContainerManager:
                 detach=False,
                 network=network,
                 # Resource limits
-                mem_limit=self.memory_limit,
-                nano_cpus=int(self.cpu_limit * 1e9),
+                mem_limit=memory_limit,
+                nano_cpus=int(cpu_limit * 1e9),
                 # Security settings
                 read_only=False,  # Need write access for plots
                 security_opt=["no-new-privileges:true"],
@@ -344,12 +388,7 @@ class ContainerManager:
 
         except docker.errors.ImageNotFound:
             logger.error("Executor image not found: %s", self.image)
-            return _container_error_result(
-                error=(
-                    f"Executor image not found: {self.image}. "
-                    "Run 'make build-executor' to build it."
-                ),
-            )
+            return _container_error_result(error=str(MissingImageError(self.image)))
 
         except docker.errors.APIError as e:
             logger.error("Docker API error: %s", e)
@@ -443,9 +482,12 @@ class ContainerManager:
 
         return removed
 
-    def check_image_available(self) -> bool:
+    def check_image_available(self, image: str | None = None) -> bool:
         """
-        Check if the executor image is available.
+        Check if an image is on the Docker host.
+
+        Args:
+            image: The image to look for, the executor image when omitted
 
         Returns:
             True if image exists, False otherwise
@@ -453,7 +495,7 @@ class ContainerManager:
         import docker.errors
 
         try:
-            self.client.images.get(self.image)
+            self.client.images.get(image or self.image)
             return True
         except docker.errors.ImageNotFound:
             return False

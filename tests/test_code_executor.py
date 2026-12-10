@@ -1,14 +1,17 @@
 """Tests for code_executor module."""
 
+import json
 import shutil
+import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
 
 from openscientist.code_executor import (
+    SPARQL_USER_AGENT,
     ForbiddenImportError,
     execute_code,
     execute_rust_code,
@@ -19,8 +22,6 @@ from openscientist.code_executor import (
 )
 
 cargo_available = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
-
-# ─── validate_imports ─────────────────────────────────────────────────
 
 
 class TestValidateImports:
@@ -58,9 +59,6 @@ class TestValidateImports:
     def test_os_forbidden_when_not_listed(self):
         with pytest.raises(ForbiddenImportError):
             validate_imports("import os", ["pandas"])
-
-
-# ─── execute_code ─────────────────────────────────────────────────────
 
 
 class TestExecuteCode:
@@ -189,9 +187,6 @@ plt.show()
         assert plt.savefig is original_savefig
 
 
-# ─── load_data ────────────────────────────────────────────────────────
-
-
 class TestLoadData:
     """Tests for executor data loading helper."""
 
@@ -225,8 +220,15 @@ class TestLoadData:
         assert df is not None
         assert list(df.columns) == ["x", "y"]
 
+    def test_h5ad_returns_none_instead_of_crashing(self, tmp_path: Path):
+        h5ad_path = tmp_path / "data.h5ad"
+        h5ad_path.write_bytes(b"\x89HDF\r\n\x1a\nnot really hdf5 but binary")
+        assert load_data(str(h5ad_path)) is None
 
-# ─── execute_rust_code ────────────────────────────────────────────────
+    def test_binary_unknown_extension_returns_none_not_raise(self, tmp_path: Path):
+        data_path = tmp_path / "data.bin"
+        data_path.write_bytes(bytes(range(256)))
+        assert load_data(str(data_path)) is None
 
 
 class TestExecuteRustCode:
@@ -284,9 +286,6 @@ class TestExecuteRustCode:
         assert result["plots"] == []
 
 
-# ─── execute_sparql_code ──────────────────────────────────────────────
-
-
 class TestExecuteSparqlCode:
     """Tests for SPARQL query execution against remote endpoints."""
 
@@ -302,6 +301,28 @@ class TestExecuteSparqlCode:
         assert result["success"] is False
         assert "ENDPOINT" in result["error"]
         assert result["plots"] == []
+
+    def test_sets_descriptive_user_agent(self, plots_dir):
+        """A descriptive User-Agent is required by Wikidata's policy (generic
+        library defaults get throttled/blocked), so the request sent to the endpoint
+        must carry our constant."""
+        sparql_json = {"head": {"vars": []}, "results": {"bindings": []}}
+        query = "# ENDPOINT: https://example.org/sparql\nSELECT ?s WHERE { }"
+        sent_requests: list[urllib.request.Request] = []
+
+        def fake_urlopen(request: urllib.request.Request, data=None, timeout=None):
+            sent_requests.append(request)
+            response = MagicMock()
+            response.read.return_value = json.dumps(sparql_json).encode()
+            response.info.return_value = {"Content-Type": "application/sparql-json"}
+            return response
+
+        with patch("SPARQLWrapper.Wrapper.urlopener", fake_urlopen):
+            result = execute_sparql_code(query, plots_dir)
+
+        assert result["success"] is True
+        assert "OpenScientist" in SPARQL_USER_AGENT
+        assert sent_requests[0].get_header("User-agent") == SPARQL_USER_AGENT
 
     def test_endpoint_parsed_case_insensitive(self, plots_dir):
         """# endpoint: (lowercase) should also be accepted."""
@@ -363,9 +384,6 @@ class TestExecuteSparqlCode:
             mock_instance.query.return_value.convert.return_value = sparql_json
             result = execute_sparql_code(query, plots_dir)
         assert result["execution_time"] >= 0.0
-
-
-# ─── format_execution_result ──────────────────────────────────────────
 
 
 class TestFormatExecutionResult:

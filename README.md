@@ -2,6 +2,8 @@
 
 An autonomous AI scientist that generates and tests hypotheses from scientific data.
 
+**Live instance: [openscientist.io](https://openscientist.io)**
+
 ## Overview
 
 OpenScientist is a domain-agnostic autonomous discovery agent that:
@@ -67,13 +69,9 @@ OpenScientist supports **Phenix integration** for protein structure analysis:
 git clone <repository-url>
 cd openscientist
 
-# Create .env file (copy from example and configure)
-cp .env.example .env
-# Edit .env with your provider credentials
-
-# Build and start
-make build
-make start
+# Create and configure the env files, then build and start
+# (the first run runs the setup wizard and asks a few questions)
+uv run openscientist
 ```
 
 ### Access the UI
@@ -93,7 +91,7 @@ Open your browser to `http://localhost:8080`
 ```
 openscientist/
 ├── src/openscientist/            # Core Python package
-│   ├── agent/             # AgentExecutor protocol and SDKAgentExecutor
+│   ├── agent/             # AgentExecutor protocol and ClaudeCodeAgent
 │   ├── job/               # Job lifecycle, scheduling, and types
 │   ├── orchestrator/      # Discovery orchestration (setup, iteration, report)
 │   ├── providers/         # Model provider integrations
@@ -109,11 +107,10 @@ openscientist/
 │   ├── knowledge_state.py # JSON-based state storage
 │   ├── code_executor.py   # Sandboxed Python execution
 │   └── literature.py      # PubMed search
-├── CLAUDE.md              # Development guide and system prompt
+├── AGENTS.md              # Development guide for coding agents
 ├── jobs/                  # Job results (created at runtime)
 ├── Dockerfile             # Docker image definition
-├── docker-compose.yml     # Container orchestration
-└── Makefile               # Build and deployment commands
+└── docker-compose.yml     # Container orchestration
 ```
 
 ## Configuration
@@ -126,7 +123,7 @@ OpenScientist supports multiple model providers. Choose one and configure it in 
 
 ```bash
 # Provider selection
-CLAUDE_PROVIDER=cborg
+OPENSCIENTIST_PROVIDER=cborg
 
 # CBORG credentials
 ANTHROPIC_AUTH_TOKEN=your-cborg-token
@@ -139,7 +136,7 @@ ANTHROPIC_BASE_URL=https://api.cborg.lbl.gov
 
 ```bash
 # Provider selection
-CLAUDE_PROVIDER=vertex
+OPENSCIENTIST_PROVIDER=vertex
 
 # Vertex AI configuration
 ANTHROPIC_VERTEX_PROJECT_ID=your-gcp-project
@@ -159,7 +156,7 @@ GCP_BILLING_ACCOUNT_ID=XXXXXX-YYYYYY-ZZZZZZ
 
 ```bash
 # Provider selection
-CLAUDE_PROVIDER=bedrock
+OPENSCIENTIST_PROVIDER=bedrock
 
 # AWS configuration
 AWS_REGION=us-east-1
@@ -183,7 +180,7 @@ AWS_SECRET_ACCESS_KEY=your-secret-access-key
 
 ```bash
 # Provider selection
-CLAUDE_PROVIDER=foundry
+OPENSCIENTIST_PROVIDER=foundry
 
 # Azure resource configuration
 ANTHROPIC_FOUNDRY_RESOURCE=your-resource-name
@@ -213,7 +210,7 @@ AZURE_SUBSCRIPTION_ID=your-subscription-id
 
 ### Budget Controls
 
-Set application-level budget limits (optional):
+Set budget limits (optional). They only seed the admin settings row on first start; from then on the Settings tab counts:
 
 ```bash
 # Maximum total spend across all jobs
@@ -223,11 +220,7 @@ MAX_PROJECT_SPEND_TOTAL_USD=1000
 MAX_PROJECT_SPEND_24H_USD=50
 ```
 
-Budget limits are checked before job creation. The web UI displays:
-
-- Total project spend
-- Recent spend (last 24h)
-- Budget remaining (if provider supports it)
+Limits read the cost ledger and the provider's billed total: a job is refused at creation, a queued job waits with the limit named and its owner notified, and chat turns and report regenerations are refused at the per-job cap. The billing page shows the same spend figures and verdict.
 
 ### Other Settings
 
@@ -242,18 +235,6 @@ In `src/openscientist/web_app.py`:
 
 - `max_concurrent`: Maximum concurrent jobs (default: 1)
 - `jobs_dir`: Directory for job data (default: `jobs/`)
-
-### Legacy Bootstrap (Filesystem -> DB)
-
-If you have pre-database jobs on disk, run:
-
-```bash
-docker compose exec openscientist python -m openscientist.job_manager bootstrap --jobs-dir /app/jobs --dry-run
-docker compose exec openscientist python -m openscientist.job_manager bootstrap --jobs-dir /app/jobs
-```
-
-Jobs with unresolved ownership are migrated as orphaned (`owner_id=NULL`) and
-can be assigned later from the admin UI.
 
 ## Development
 

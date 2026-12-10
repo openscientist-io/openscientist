@@ -1,10 +1,6 @@
-"""
-Job management endpoints.
+"""Job management endpoints."""
 
-Provides REST API endpoints for creating, listing, monitoring, and managing
-OpenScientist scientific analysis jobs.
-"""
-
+import asyncio
 import logging
 import tempfile
 from datetime import datetime
@@ -24,39 +20,48 @@ from fastapi import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from openscientist.admin_settings import current_admin_settings
 from openscientist.api.auth import get_current_user_from_api_key
 from openscientist.api.utils import parse_uuid
 from openscientist.artifact_packager import create_artifacts_zip_file
-from openscientist.database.models import Job, JobShare, User
+from openscientist.database.models import Job, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
+from openscientist.job.types import JobStatus
 from openscientist.job_manager import JobManager
+from openscientist.share_service import set_job_public, withheld_artifact_dirs
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
 
+# One Starlette spool size in flight at a time, so no part of an upload is
+# held in memory whole, matching the parser's 1 MiB spool threshold.
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+# The per-request file count cap. The total bytes per request is the
+# max_file_size_mb value from the admin settings row.
+MAX_UPLOAD_FILES_PER_REQUEST = 100
+
 CURRENT_USER_DEP = Depends(get_current_user_from_api_key)
 SESSION_DEP = Depends(get_session)
 
 
-# Pydantic models for request/response
 class JobCreate(BaseModel):
     """Request body for creating a new job."""
 
-    title: str = Field(
-        ...,
-        min_length=1,
-        max_length=255,
-        description="Job title",
-        examples=["Analyze protein structure X"],
+    short_title: str | None = Field(
+        None,
+        max_length=100,
+        description="Optional short display label for the job (truncated to 100 chars).",
+        examples=["Kinase inhibitor analysis"],
     )
     description: str | None = Field(
         None,
@@ -102,7 +107,10 @@ class JobResponse(BaseModel):
     """Response for a job."""
 
     id: str = Field(..., description="Job ID")
-    title: str = Field(..., description="Job title")
+    research_question: str = Field(
+        ..., description="Research question that drives the agent prompt"
+    )
+    short_title: str | None = Field(None, description="Optional short display label")
     description: str | None = Field(None, description="Job description")
     status: str = Field(..., description="Job status")
     created_at: datetime = Field(..., description="Creation timestamp (UTC)")
@@ -111,6 +119,13 @@ class JobResponse(BaseModel):
     current_iteration: int = Field(..., description="Current iteration number")
     pdb_code: str | None = Field(None, description="PDB code")
     space_group: str | None = Field(None, description="Space group")
+    queue_reason: str | None = Field(
+        None, description="Why a queued job waits on a budget limit, if it is held"
+    )
+    stop_note: str | None = Field(
+        None, description="Why a completed job stopped early at a budget limit, if it did"
+    )
+    is_public: bool = Field(False, description="Whether any signed-in user can read this job")
 
 
 class JobListResponse(BaseModel):
@@ -128,20 +143,33 @@ class JobStatusResponse(BaseModel):
     current_iteration: int = Field(..., description="Current iteration")
     max_iterations: int = Field(..., description="Maximum iterations")
     error_message: str | None = Field(None, description="Error message if failed")
+    queue_reason: str | None = Field(
+        None, description="Why a queued job waits on a budget limit, if it is held"
+    )
+    stop_note: str | None = Field(
+        None, description="Why a completed job stopped early at a budget limit, if it did"
+    )
 
 
 class JobDetailResponse(JobResponse):
     """Detailed response for a single job."""
 
-    research_question: str | None = Field(None, description="Research question")
     investigation_mode: str | None = Field(None, description="Investigation mode")
     result_summary: str | None = Field(None, description="Final result summary")
     error_message: str | None = Field(None, description="Error message if failed")
+    version_info: dict[str, str] | None = Field(
+        None,
+        description=(
+            "Environment the run recorded: OpenScientist commit and build time, agent "
+            "harness and its version, container id. Stamped once per run."
+        ),
+    )
 
 
 class _JobResponseFields(TypedDict):
     id: str
-    title: str
+    research_question: str
+    short_title: str | None
     description: str | None
     status: str
     created_at: datetime
@@ -150,6 +178,21 @@ class _JobResponseFields(TypedDict):
     current_iteration: int
     pdb_code: str | None
     space_group: str | None
+    queue_reason: str | None
+    stop_note: str | None
+    is_public: bool
+
+
+class JobVisibilityUpdate(BaseModel):
+    """Request to change who can read a job."""
+
+    is_public: bool = Field(
+        ...,
+        description=(
+            "True lets any signed-in user read the job, without its uploaded "
+            "input files; false restores owner/share-only access"
+        ),
+    )
 
 
 async def get_job_by_id(
@@ -157,15 +200,9 @@ async def get_job_by_id(
     user: User,
     session: AsyncSession,
 ) -> Job | None:
-    """
-    Get a job by ID, verifying the user has access.
-
-    Uses RLS to ensure users can only access their own jobs or shared jobs.
-    """
-    # Set RLS context
+    """Get a job by ID. RLS policies restrict the result to the user's own or shared jobs."""
     await set_current_user(session, user.id)
 
-    # Query job (RLS policies will filter access)
     job_uuid = parse_uuid(job_id, "job_id")
 
     stmt = select(Job).where(Job.id == job_uuid)
@@ -192,7 +229,8 @@ def _job_response_fields(job: Job) -> _JobResponseFields:
     """Return common response fields shared by job response models."""
     return {
         "id": str(job.id),
-        "title": job.title,
+        "research_question": job.research_question,
+        "short_title": job.short_title,
         "description": job.description,
         "status": job.status,
         "created_at": job.created_at,
@@ -201,6 +239,9 @@ def _job_response_fields(job: Job) -> _JobResponseFields:
         "current_iteration": job.current_iteration,
         "pdb_code": job.pdb_code,
         "space_group": job.space_group,
+        "queue_reason": job.queue_reason,
+        "stop_note": job.stop_note,
+        "is_public": job.is_public,
     }
 
 
@@ -213,10 +254,10 @@ def _job_to_detail_response(job: Job) -> JobDetailResponse:
     """Convert Job model to JobDetailResponse."""
     return JobDetailResponse(
         **_job_response_fields(job),
-        research_question=job.title,
         investigation_mode=job.investigation_mode,
         result_summary=job.result_summary,
         error_message=job.error_message,
+        version_info=job.version_info,
     )
 
 
@@ -291,18 +332,65 @@ def _build_unique_upload_path(temp_dir: Path, filename: str) -> Path:
     return candidate
 
 
+async def _stream_upload_to_file(
+    upload: StarletteUploadFile,
+    target_path: Path,
+    limit_bytes: int,
+    max_file_size_bytes: int,
+) -> int:
+    """Copy one upload to ``target_path`` in chunks and return the bytes written.
+
+    Past ``limit_bytes`` the partial file is deleted and FileTooBigError is raised.
+    """
+    written = 0
+    try:
+        with open(target_path, "wb") as out:
+            while chunk := await upload.read(UPLOAD_CHUNK_SIZE):
+                written += len(chunk)
+                if written > limit_bytes:
+                    if limit_bytes >= max_file_size_bytes:
+                        raise FileTooBigError(
+                            f"File is {written / 1024 / 1024:.1f}MB, "
+                            f"exceeds the limit of {max_file_size_bytes / 1024 / 1024:.0f}MB"
+                        )
+                    raise FileTooBigError(
+                        f"Uploaded files exceed the total limit of "
+                        f"{max_file_size_bytes / 1024 / 1024:.0f}MB"
+                    )
+                await run_in_threadpool(out.write, chunk)
+    except FileTooBigError:
+        target_path.unlink(missing_ok=True)
+        raise
+    return written
+
+
 async def _persist_uploaded_files(
     upload_files: list[StarletteUploadFile],
     temp_dir: Path,
+    max_file_size_bytes: int,
 ) -> list[Path]:
-    """Write uploaded files to temporary disk paths and return those paths."""
+    """Write uploads to temporary disk paths, one chunk in flight at a time.
+
+    Raises FileTooBigError when a part or the request total exceeds the limit.
+    """
     persisted_files: list[Path] = []
+    total_bytes = 0
     for upload in upload_files:
+        filename = upload.filename or ""
         try:
-            target_path = _build_unique_upload_path(temp_dir, upload.filename or "")
-            content = await upload.read()
-            validate_uploaded_file(target_path, content)
-            target_path.write_bytes(content)
+            target_path = _build_unique_upload_path(temp_dir, filename)
+            remaining = max_file_size_bytes - total_bytes
+            if remaining <= 0:
+                raise FileTooBigError(
+                    f"Uploaded files exceed the total limit of "
+                    f"{max_file_size_bytes / 1024 / 1024:.0f}MB"
+                )
+            written = await _stream_upload_to_file(
+                upload, target_path, remaining, max_file_size_bytes
+            )
+            total_bytes += written
+            # The size limit comes from the database, which must stay off the loop.
+            await asyncio.to_thread(validate_uploaded_file, target_path)
             persisted_files.append(target_path)
         finally:
             await upload.close()
@@ -316,7 +404,9 @@ async def _parse_job_create_request(
     """Parse job creation payload from JSON or multipart form-data."""
     content_type = request.headers.get("content-type", "").lower()
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        form = await request.form()
+        # One extra part past the cap, so a request with MAX+1 files reaches the
+        # endpoint's 413 instead of the parser's own 400.
+        form = await request.form(max_files=MAX_UPLOAD_FILES_PER_REQUEST + 1)
         payload = _extract_job_payload_from_form(form)
         return _validate_job_payload(payload), _extract_upload_files(form)
 
@@ -355,17 +445,9 @@ async def create_job(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> JobResponse:
-    """
-    Create a new scientific analysis job.
-
-    The job will be queued and started automatically. Use the GET /jobs/{id}/status
-    endpoint to monitor progress.
-
-    Accepts either:
-    - JSON payload (`application/json`) without file uploads
-    - Multipart form-data with optional repeated `data_files` file fields
-    """
-    if not user.is_approved:
+    """Create a new scientific analysis job from a JSON or multipart ``data_files`` payload."""
+    # Same approval rule the jobs INSERT policy enforces.
+    if not await session.scalar(text("SELECT user_can_start_jobs(:id)"), {"id": user.id}):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(
@@ -375,13 +457,25 @@ async def create_job(
 
     job_data, upload_files = await _parse_job_create_request(request)
 
-    # Create job via JobManager (database + filesystem structure).
+    if len(upload_files) > MAX_UPLOAD_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Too many files. Maximum number of files is {MAX_UPLOAD_FILES_PER_REQUEST}.",
+        )
+
     job_uuid = uuid4()
     job_manager = _get_job_manager()
     try:
         with tempfile.TemporaryDirectory(prefix="openscientist_api_upload_") as upload_tmp:
-            data_files = await _persist_uploaded_files(upload_files, Path(upload_tmp))
-            job_manager.create_job(
+            max_file_size_bytes = (
+                (await current_admin_settings()).max_file_size_mb * 1024 * 1024
+                if upload_files
+                else 0
+            )
+            data_files = await _persist_uploaded_files(
+                upload_files, Path(upload_tmp), max_file_size_bytes
+            )
+            await job_manager.create_job(
                 job_id=str(job_uuid),
                 research_question=job_data.research_question,
                 data_files=data_files,
@@ -390,7 +484,7 @@ async def create_job(
                 auto_start=True,
                 investigation_mode=job_data.investigation_mode,
                 owner_id=str(user.id),
-                title=job_data.title,
+                short_title=job_data.short_title,
                 description=job_data.description,
                 pdb_code=job_data.pdb_code,
                 space_group=job_data.space_group,
@@ -399,7 +493,7 @@ async def create_job(
     except FileTooBigError as e:
         logger.info("Rejected oversized file upload for user %s: %s", user.email, e)
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=str(e),
         ) from e
     except ValueError as e:
@@ -415,7 +509,7 @@ async def create_job(
             detail="Failed to create job",
         ) from e
 
-    # Load job via API session so response reflects RLS-visible persisted state.
+    # Re-read via this session so the response reflects RLS-visible persisted state.
     created_job = await get_job_by_id(str(job_uuid), user, session)
     if created_job is None:
         raise HTTPException(
@@ -448,34 +542,23 @@ async def list_jobs(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> JobListResponse:
-    """
-    List jobs owned by the authenticated user.
-
-    Returns only jobs where the user is the owner.
-    Shared jobs are available via the /shares endpoints.
-    Uses Row-Level Security as an additional access control layer.
-    """
-    # Set RLS context
+    """List jobs owned by the authenticated user. Shared jobs appear under the /shares endpoints."""
     await set_current_user(session, user.id)
 
-    # Build query — explicit owner filter so shared jobs don't leak in
+    # Explicit owner filter so shared jobs don't leak in.
     stmt = select(Job).where(Job.owner_id == user.id).order_by(Job.created_at.desc())
 
-    # Apply status filter
     if status_filter:
         stmt = stmt.where(Job.status == status_filter)
 
-    # Get total count (for pagination)
     count_stmt = select(func.count(Job.id)).where(Job.owner_id == user.id)
     if status_filter:
         count_stmt = count_stmt.where(Job.status == status_filter)
     count_result = await session.execute(count_stmt)
     total = count_result.scalar_one()
 
-    # Apply pagination
     stmt = stmt.limit(limit).offset(offset)
 
-    # Execute query
     result = await session.execute(stmt)
     jobs = result.scalars().all()
 
@@ -491,11 +574,7 @@ async def get_job(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> JobDetailResponse:
-    """
-    Get detailed information about a specific job.
-
-    Returns job metadata, status, and results if available.
-    """
+    """Get detailed information about a specific job."""
     job = await get_job_by_id(job_id, user, session)
 
     if not job:
@@ -513,11 +592,7 @@ async def get_job_status(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> JobStatusResponse:
-    """
-    Get the current status of a job.
-
-    Lightweight endpoint for polling job progress.
-    """
+    """Get the current status of a job."""
     job = await get_job_by_id(job_id, user, session)
 
     if not job:
@@ -532,6 +607,8 @@ async def get_job_status(
         current_iteration=job.current_iteration,
         max_iterations=job.max_iterations,
         error_message=job.error_message,
+        queue_reason=job.queue_reason,
+        stop_note=job.stop_note,
     )
 
 
@@ -541,11 +618,7 @@ async def cancel_job(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> None:
-    """
-    Cancel a pending, running, or queued job.
-
-    The job will stop at the next iteration checkpoint.
-    """
+    """Cancel an active job. It stops at the next iteration checkpoint."""
     job = await get_job_by_id(job_id, user, session)
 
     if not job:
@@ -554,84 +627,49 @@ async def cancel_job(
             detail="Job not found or access denied",
         )
 
-    # Cancel is owner-only
     if job.owner_id != user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the job owner can cancel a job",
         )
 
-    if job.status not in ["pending", "running", "queued"]:
+    if JobStatus(job.status) not in JobManager.ACTIVE_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot cancel job with status '{job.status}'",
         )
 
-    # Cancel via JobManager
     job_manager = _get_job_manager()
     try:
-        job_manager.cancel_job(str(job.id))
-        logger.info("Cancelled job %s for user %s", job.id, user.email)
-    except Exception as e:
-        logger.exception("Failed to cancel job %s", job.id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to cancel job",
-        ) from e
+        await job_manager.cancel_job(str(job.id))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    logger.info("Cancelled job %s for user %s", job.id, user.email)
 
 
-@router.post("/{job_id}/regenerate-report", status_code=status.HTTP_202_ACCEPTED)
-async def regenerate_report(
+@router.put("/{job_id}/visibility", response_model=JobDetailResponse)
+async def update_job_visibility(
     job_id: str,
+    update: JobVisibilityUpdate,
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
-) -> dict[str, str]:
+) -> JobDetailResponse:
+    """Make a job readable by any signed-in user, or private again (owner only).
+
+    A public job is reachable by ID or link but stays off other users' job
+    pages. A reader who is neither the owner nor a share recipient does not
+    receive the job's uploaded input files.
     """
-    Regenerate the final report for a completed or failed job.
-
-    Re-runs only the report generation phase using the existing
-    knowledge state. The job status will change to 'generating_report'
-    while in progress.
-    """
-    job = await get_job_by_id(job_id, user, session)
-
-    if not job:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Job not found or access denied",
-        )
-
-    # Regenerate requires owner or edit-level share
-    if job.owner_id != user.id:
-        share_stmt = select(JobShare.permission_level).where(
-            JobShare.job_id == job.id,
-            JobShare.shared_with_user_id == user.id,
-        )
-        share_result = await session.execute(share_stmt)
-        permission = share_result.scalar_one_or_none()
-        if permission != "edit":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You need edit permission to regenerate the report",
-            )
-
-    if job.status not in ["completed", "failed"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Can only regenerate report for completed or failed jobs (current: '{job.status}')",
-        )
-
-    job_manager = _get_job_manager()
-    try:
-        job_manager.regenerate_report(str(job.id))
-        logger.info("Started report regeneration for job %s (user %s)", job.id, user.email)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        ) from e
-
-    return {"detail": "Report regeneration started", "job_id": str(job.id)}
+    await set_current_user(session, user.id)
+    job = await set_job_public(
+        session,
+        user.id,
+        job_id=job_id,
+        is_public=update.is_public,
+        not_owned_detail="Only the job owner can change its visibility",
+    )
+    logger.info("Set job %s is_public=%s for user %s", job.id, job.is_public, user.email)
+    return _job_to_detail_response(job)
 
 
 @router.get("/{job_id}/report")
@@ -640,11 +678,7 @@ async def download_report(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> FileResponse:
-    """
-    Download the final analysis report (PDF or Markdown).
-
-    Only available for completed jobs.
-    """
+    """Download the final analysis report."""
     job = await get_job_by_id(job_id, user, session)
 
     if not job:
@@ -659,38 +693,58 @@ async def download_report(
             detail="Report only available for completed jobs",
         )
 
-    # Look for report file
     job_dir = _get_jobs_dir() / str(job.id)
 
-    # Regenerate PDF from markdown if markdown exists
-    for md_name, pdf_name in [
-        ("final_report.md", "final_report.pdf"),
-        ("report.md", "report.pdf"),
-    ]:
-        md_path = job_dir / md_name
-        pdf_path = job_dir / pdf_name
-        if md_path.exists():
+    # Serve the existing PDF if available so the WeasyPrint PDF is not overwritten.
+    pdf_path = job_dir / "final_report.pdf"
+    if pdf_path.exists():
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=f"{(job.short_title or job.research_question[:50]).replace(' ', '_')}_final_report.pdf",
+        )
+
+    md_path = job_dir / "final_report.md"
+    if md_path.exists() and not pdf_path.exists():
+        try:
+            from openscientist.pdf_generator import markdown_to_pdf
+            from openscientist.report.processor import strip_figure_tags
+
+            raw_md = md_path.read_text(encoding="utf-8")
+            stripped = strip_figure_tags(raw_md)
+            stripped_path = job_dir / "_final_report_stripped.md"
+            stripped_path.write_text(stripped, encoding="utf-8")
             try:
-                from openscientist.pdf_generator import markdown_to_pdf
+                # Rendering a long report takes seconds of CPU.
+                await asyncio.to_thread(markdown_to_pdf, stripped_path, pdf_path)
+            finally:
+                stripped_path.unlink(missing_ok=True)
 
-                markdown_to_pdf(md_path, pdf_path)
-            except Exception:
-                logger.warning("Failed to regenerate %s", pdf_name, exc_info=True)
+            if pdf_path.exists():
+                return FileResponse(
+                    path=pdf_path,
+                    media_type="application/pdf",
+                    filename=f"{(job.short_title or job.research_question[:50]).replace(' ', '_')}_final_report.pdf",
+                )
+        except Exception as exc:
+            logger.warning(
+                "Failed to generate PDF from markdown for job %s: %s", job_id, exc, exc_info=True
+            )
 
-    # Try PDF first, then Markdown
     report_files = [
-        (job_dir / "final_report.pdf", "application/pdf"),
+        (job_dir / "final_report.html", "text/html"),
         (job_dir / "final_report.md", "text/markdown"),
         (job_dir / "report.pdf", "application/pdf"),
         (job_dir / "report.md", "text/markdown"),
     ]
 
+    download_label = (job.short_title or job.research_question[:50]).replace(" ", "_")
     for report_file, media_type in report_files:
         if report_file.exists():
             return FileResponse(
                 path=report_file,
                 media_type=media_type,
-                filename=f"{job.title.replace(' ', '_')}_{report_file.name}",
+                filename=f"{download_label}_{report_file.name}",
             )
 
     raise HTTPException(
@@ -706,11 +760,7 @@ async def download_artifacts(
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> FileResponse:
-    """
-    Download all job artifacts as a ZIP archive.
-
-    Includes plots, data files, and reports.
-    """
+    """Download all job artifacts as a ZIP archive."""
     job = await get_job_by_id(job_id, user, session)
 
     if not job:
@@ -727,6 +777,9 @@ async def download_artifacts(
             detail="Job directory not found",
         )
 
+    # A job readable only because it is public comes without the owner's uploads.
+    excluded_dirs = await withheld_artifact_dirs(session, job, user.id)
+
     # Build ZIP archive on disk to avoid holding large archives in memory.
     with tempfile.NamedTemporaryFile(
         suffix="_artifacts.zip",
@@ -736,15 +789,23 @@ async def download_artifacts(
         archive_path = Path(tmp_file.name)
 
     try:
-        create_artifacts_zip_file(job_dir=job_dir, archive_path=archive_path, job_id=str(job.id))
+        await run_in_threadpool(
+            create_artifacts_zip_file,
+            job_dir=job_dir,
+            archive_path=archive_path,
+            job_id=str(job.id),
+            version_info=job.version_info,
+            excluded_top_level_dirs=excluded_dirs,
+        )
     except Exception:
         archive_path.unlink(missing_ok=True)
         raise
 
     background_tasks.add_task(archive_path.unlink, missing_ok=True)
 
+    download_label = (job.short_title or job.research_question[:50]).replace(" ", "_")
     return FileResponse(
         path=archive_path,
         media_type="application/zip",
-        filename=f"{job.title.replace(' ', '_')}_artifacts.zip",
+        filename=f"{download_label}_artifacts.zip",
     )

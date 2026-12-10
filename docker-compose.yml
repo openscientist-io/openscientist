@@ -1,30 +1,81 @@
 # Docker Compose for OpenScientist
 #
 # Usage:
-#   Development: Set OPENSCIENTIST_DEV_MODE=true in .env for auto-reload & mock auth
+#   Development: Set OPENSCIENTIST_DEV_MODE=true in .env for auto-reload & mock auth,
+#                which needs a local APP_URL and a loopback OPENSCIENTIST_BIND_ADDRESS
 #
 #   Production:  docker compose up  (OPENSCIENTIST_DEV_MODE unset or false)
 
 services:
   postgres:
-    image: postgres:18
+    image: postgres:18@sha256:3a4264520e121176619f54ff867d12774bc81e95e7b84db58d63bccdb6144b81
     restart: ${OPENSCIENTIST_RESTART_POLICY:-unless-stopped}
+    # The superuser password comes from .env.db, which the web never loads.
+    env_file:
+      - path: .env.db
+        required: true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-openscientist}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openscientist_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-openscientist}
+    # Published on loopback only, so other machines cannot reach the database.
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
-      # Init script creates openscientist_admin role for RLS bypass
-      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    # Over TCP, because the image's init server listens only on the socket and
+    # then restarts, which would let db-bootstrap connect into the gap. The
+    # start period covers a slow first boot, which only the TCP check waits for.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-openscientist} -d ${POSTGRES_DB:-openscientist}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-openscientist} -d ${POSTGRES_DB:-openscientist}"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 120s
+
+  # As the superuser, creates or updates the database logins and hands the schema
+  # to openscientist_owner. Runs on every `up`, before the migrations.
+  db-bootstrap:
+    image: postgres:18@sha256:3a4264520e121176619f54ff867d12774bc81e95e7b84db58d63bccdb6144b81
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: .env.db
+        required: true
+      - path: .env.owner
+        required: true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-openscientist}
+      POSTGRES_DB: ${POSTGRES_DB:-openscientist}
+      POSTGRES_WEB_PASSWORD: ${POSTGRES_WEB_PASSWORD:?set POSTGRES_WEB_PASSWORD in .env}
+      POSTGRES_ADMIN_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env}
+    volumes:
+      - ./docker/postgres/bootstrap.sql:/bootstrap.sql:ro
+    entrypoint:
+      - sh
+      - -c
+      - PGPASSWORD="$$POSTGRES_PASSWORD" exec psql -X -q -h postgres -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -f /bootstrap.sql
+
+  # Alembic as openscientist_owner. Loads only the owner password, never the
+  # superuser's. The PubMed loader runs here too:
+  #   docker compose run --rm migrate python -m openscientist.pubmed_mirror
+  migrate:
+    platform: ${OPENSCIENTIST_PLATFORM:-}
+    build: .
+    restart: "no"
+    depends_on:
+      db-bootstrap:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env.owner
+        required: true
+    environment:
+      OWNER_DATABASE_URL: postgresql+asyncpg://openscientist_owner@postgres:5432/${POSTGRES_DB:-openscientist}
+      POSTGRES_ADMIN_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env}
+    volumes:
+      - ./src:/app/src
+    command: ["alembic", "upgrade", "head"]
 
   openscientist:
     stdin_open: true # docker run -i
@@ -32,36 +83,58 @@ services:
     platform: ${OPENSCIENTIST_PLATFORM:-}
     build: .
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Loopback by default, because docker's own DNAT rule sits in front of host firewalls.
     ports:
-      - "${PORT:-8080}:8080"
+      - "${OPENSCIENTIST_BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
     # In dev mode, restart=no; in production, restart=unless-stopped
     restart: ${OPENSCIENTIST_RESTART_POLICY:-unless-stopped}
-    # All credentials and settings come from .env (ANTHROPIC_API_KEY, CLAUDE_PROVIDER, etc.)
+    # Map host.docker.internal to the host gateway so the web's LLM proxy and
+    # context-window probe can reach a host-local model endpoint (e.g. Ollama at
+    # http://host.docker.internal:11434/v1). Mirrors what job_container/runner.py
+    # adds for agent containers. Harmless for providers that do not use it.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # All credentials and settings come from .env (ANTHROPIC_API_KEY, OPENSCIENTIST_PROVIDER, etc.)
     env_file:
       - path: .env
         required: false
     environment:
       # Database URLs use the 'postgres' service hostname — must override any .env value
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-openscientist}:${POSTGRES_PASSWORD:-openscientist_dev_password}@postgres:5432/${POSTGRES_DB:-openscientist}
-      ADMIN_DATABASE_URL: postgresql+asyncpg://openscientist_admin:${POSTGRES_PASSWORD:-openscientist_dev_password}@postgres:5432/${POSTGRES_DB:-openscientist}
-      PORT: ${PORT:-8080}
+      DATABASE_URL: postgresql+asyncpg://openscientist_web:${POSTGRES_WEB_PASSWORD:?set POSTGRES_WEB_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-openscientist}
+      ADMIN_DATABASE_URL: postgresql+asyncpg://openscientist_admin:${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-openscientist}
 
-      # Phenix: host path (from .env) is mounted at /opt/phenix inside the container
-      PHENIX_PATH: ${PHENIX_PATH:+/opt/phenix}
+      # Passed through so dev mode can refuse a non-loopback publish.
+      OPENSCIENTIST_BIND_ADDRESS: ${OPENSCIENTIST_BIND_ADDRESS:-127.0.0.1}
+
+      # Phenix: PHENIX_HOST_PATH points to a Linux x86_64 Phenix directory on the
+      # host.  It is mounted read-only at /opt/phenix; PHENIX_PATH is the
+      # container-internal path used by phenix_setup.py and agent tools.
+      PHENIX_PATH: ${PHENIX_HOST_PATH:+/opt/phenix}
+      PHENIX_HOST_PATH: ${PHENIX_HOST_PATH:-}
 
       # GCP credentials: the host file path is passed separately so agent containers
       # can mount it on the host side (GOOGLE_APPLICATION_CREDENTIALS is set in Dockerfile)
       GCP_CREDENTIALS_HOST_PATH: ${GCP_CREDENTIALS_FILE:-}
 
+      # Codex (OpenAI) auth: CODEX_AUTH_FILE is the codex CLI auth.json on the host
+      # (ChatGPT login). It is mounted read-only into this web container, which copies
+      # it into each per-job CODEX_HOME for the agent. Unused when OPENAI_API_KEY is set.
+      CODEX_AUTH_HOST_PATH: ${CODEX_AUTH_FILE:+/app/codex-auth.json}
+
+      # omp harness auth: host omp vault dir (OMP_AUTH_DIR), mounted read-only
+      # and copied into each job. Unused unless HARNESS=omp.
+      OMP_AUTH_HOST_PATH: ${OMP_AUTH_DIR:+/app/omp-auth}
+
       # Container isolation defaults
-      OPENSCIENTIST_USE_CONTAINER_ISOLATION: ${OPENSCIENTIST_USE_CONTAINER_ISOLATION:-true}
       OPENSCIENTIST_EXECUTOR_IMAGE: ${OPENSCIENTIST_EXECUTOR_IMAGE:-openscientist-executor:latest}
+      OPENSCIENTIST_AGENT_IMAGE: ${OPENSCIENTIST_AGENT_IMAGE:-openscientist-agent:latest}
       OPENSCIENTIST_EXECUTOR_MEMORY: ${OPENSCIENTIST_EXECUTOR_MEMORY:-2g}
       OPENSCIENTIST_EXECUTOR_CPU: ${OPENSCIENTIST_EXECUTOR_CPU:-0.5}
       OPENSCIENTIST_AGENT_MEMORY: ${OPENSCIENTIST_AGENT_MEMORY:-8g}
       OPENSCIENTIST_AGENT_CPU: ${OPENSCIENTIST_AGENT_CPU:-2.0}
+      OPENSCIENTIST_AGENT_PLATFORM: ${OPENSCIENTIST_AGENT_PLATFORM:-}
       OPENSCIENTIST_HOST_PROJECT_DIR: ${OPENSCIENTIST_HOST_PROJECT_DIR:-}
 
       # Derived settings not expressible in .env
@@ -75,8 +148,14 @@ services:
       # Mount GCP credentials if using Vertex AI (set GCP_CREDENTIALS_FILE in .env)
       - ${GCP_CREDENTIALS_FILE:-/dev/null}:/app/gcp-credentials.json:ro
 
-      # Mount Phenix installation if available (set PHENIX_PATH in .env)
-      - ${PHENIX_PATH:-/dev/null}:/opt/phenix:ro
+      # Mount codex CLI auth if using OpenAI/codex ChatGPT login (set CODEX_AUTH_FILE in .env)
+      - ${CODEX_AUTH_FILE:-/dev/null}:/app/codex-auth.json:ro
+
+      # Mount the omp credential vault dir if using the omp harness (set OMP_AUTH_DIR in .env)
+      - ${OMP_AUTH_DIR:-/dev/null}:/app/omp-auth:ro
+
+      # Mount Linux Phenix installation if available (set PHENIX_HOST_PATH in .env)
+      - ${PHENIX_HOST_PATH:-/dev/null}:/opt/phenix:ro
 
       # Mount built-in skills directory
       - ./skills:/app/skills:ro

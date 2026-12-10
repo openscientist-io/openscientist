@@ -1,75 +1,65 @@
-"""
-Provider abstraction for model access (Anthropic, CBORG, Vertex AI, Bedrock, Codex, Azure Foundry).
+"""Provider abstraction for model access."""
 
-Providers handle:
-- Environment configuration for Claude CLI
-- Cost tracking and budget enforcement
-- Provider-specific authentication and setup
-"""
+import importlib
+from typing import cast
 
-from openscientist.providers.base import BaseProvider, CostInfo
+from openscientist.providers.base import CostInfo, Provider
 from openscientist.settings import get_settings
 
+# The single provider registry. Dotted paths keep provider SDK dependencies
+# optional, and the agent factory derives from it so no second registry
+# needs syncing.
+_PROVIDER_CLASS_PATHS: dict[str, tuple[str, str]] = {
+    "anthropic": ("openscientist.providers.anthropic", "AnthropicProvider"),
+    "cborg": ("openscientist.providers.cborg", "CborgProvider"),
+    "vertex": ("openscientist.providers.vertex", "VertexProvider"),
+    "bedrock": ("openscientist.providers.bedrock", "BedrockProvider"),
+    "foundry": ("openscientist.providers.foundry", "FoundryProvider"),
+    "openai": ("openscientist.providers.openai", "OpenAIDirectProvider"),
+    "azure-openai": ("openscientist.providers.azure_openai", "AzureOpenAIProvider"),
+    "ollama": ("openscientist.providers.ollama", "OllamaProvider"),
+    "vllm": ("openscientist.providers.vllm", "VllmProvider"),
+    "llamacpp": ("openscientist.providers.llamacpp", "LlamaCppProvider"),
+}
 
-def get_provider() -> BaseProvider:
+
+def provider_ids() -> tuple[str, ...]:
+    """The registered provider ids (the single source of truth)."""
+    return tuple(_PROVIDER_CLASS_PATHS)
+
+
+def provider_class(provider_name: str) -> type[Provider]:
+    """Resolve a provider id to its class without instantiating it.
+
+    Instantiation validates auth (``Provider.__init__``), which a caller that
+    only needs to inspect the class may not have configured.
     """
-    Get the configured provider based on environment.
+    try:
+        module_path, class_name = _PROVIDER_CLASS_PATHS[provider_name.lower()]
+    except KeyError:
+        raise ValueError(
+            f"Unknown provider {provider_name!r}. Valid options: {', '.join(provider_ids())}"
+        ) from None
+    module = importlib.import_module(module_path)
+    return cast("type[Provider]", getattr(module, class_name))
 
-    Returns:
-        Provider instance (AnthropicProvider, CborgProvider, VertexProvider,
-        BedrockProvider, CodexProvider, or FoundryProvider)
 
-    Raises:
-        ValueError: If provider is unknown or misconfigured
+def get_provider() -> Provider:
+    """Get the configured provider from ``OPENSCIENTIST_PROVIDER``.
 
-    Environment:
-        CLAUDE_PROVIDER: Provider name ("anthropic", "cborg", "vertex", "bedrock", "codex", "foundry")
-                        Defaults to "anthropic" if not set
+    Anthropic/CBORG/Vertex/Bedrock/Foundry are ClaudeCompatible,
+    OpenAI/Azure-OpenAI are CodexCompatible, and Ollama, vLLM and llama.cpp are
+    self-hosted OpenAiWireCompatible (omp only, not Codex backends). An unset
+    provider raises at startup.
     """
-    settings = get_settings()
-    provider_name = settings.provider.claude_provider.lower()
-
-    if provider_name == "anthropic":
-        from openscientist.providers.anthropic import AnthropicProvider
-
-        return AnthropicProvider()
-    if provider_name == "cborg":
-        from openscientist.providers.cborg import CborgProvider
-
-        return CborgProvider()
-    if provider_name == "vertex":
-        from openscientist.providers.vertex import VertexProvider
-
-        return VertexProvider()
-    if provider_name == "bedrock":
-        from openscientist.providers.bedrock import BedrockProvider
-
-        return BedrockProvider()
-    if provider_name == "codex":
-        from openscientist.providers.codex import CodexProvider
-
-        return CodexProvider()
-    if provider_name == "foundry":
-        from openscientist.providers.foundry import FoundryProvider
-
-        return FoundryProvider()
-    raise ValueError(
-        f"Unknown provider '{provider_name}'. Valid options: anthropic, cborg, vertex, bedrock, codex, foundry"
-    )
+    return provider_class(get_settings().provider.provider_id)()
 
 
 def check_provider_config() -> tuple[bool, str, list[str]]:
-    """
-    Check if the provider is properly configured without raising exceptions.
+    """Check if the provider is properly configured without raising.
 
-    Returns:
-        Tuple of (is_configured, provider_name, error_messages)
-        - is_configured: True if provider can be instantiated
-        - provider_name: Name of the configured provider
-        - error_messages: List of configuration error messages (empty if configured)
-
-    Environment:
-        SIMULATE_PROVIDER_ERROR: Set to "true" for E2E testing of error UI
+    ``SIMULATE_PROVIDER_ERROR=true`` simulates a misconfiguration for E2E tests
+    of the error UI.
     """
     settings = get_settings()
 
@@ -84,24 +74,28 @@ def check_provider_config() -> tuple[bool, str, list[str]]:
             ],
         )
 
-    provider_name = settings.provider.claude_provider.lower()
+    provider_name = settings.provider.provider_id.lower()
 
-    valid_providers = ("anthropic", "cborg", "vertex", "bedrock", "codex", "foundry")
-    if provider_name not in valid_providers:
+    if provider_name not in _PROVIDER_CLASS_PATHS:
         return (
             False,
             provider_name,
-            [f"Unknown provider '{provider_name}'. Valid options: {', '.join(valid_providers)}"],
+            [f"Unknown provider '{provider_name}'. Valid options: {', '.join(provider_ids())}"],
         )
 
     try:
         get_provider()
         return (True, provider_name, [])
     except ValueError as e:
-        # Extract error messages from the exception
         error_str = str(e)
         errors = [line.strip() for line in error_str.split("\n") if line.strip()]
         return (False, provider_name, errors)
 
 
-__all__ = ["BaseProvider", "CostInfo", "check_provider_config", "get_provider"]
+__all__ = [
+    "CostInfo",
+    "check_provider_config",
+    "get_provider",
+    "provider_class",
+    "provider_ids",
+]

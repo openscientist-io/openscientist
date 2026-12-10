@@ -4,30 +4,34 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import app, ui
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 
 from openscientist.admin.orphan_jobs import assign_orphaned_job, list_orphaned_jobs
 from openscientist.auth.middleware import get_current_user_id, require_admin, require_auth
-from openscientist.database.models import Job, User
+from openscientist.database.models import Job, ReviewToken, Session, User
 from openscientist.database.session import get_admin_session
-from openscientist.webapp_components.pages.billing import render_billing_panel
-from openscientist.webapp_components.ui_components import (
+from openscientist.job.types import JobStatus
+from openscientist.webapp_components.components.badges import render_job_id_badge
+from openscientist.webapp_components.components.banners import render_alert_banner
+from openscientist.webapp_components.components.common import (
+    STATUS_COLORS,
     format_uptime,
     make_action_button_slot,
-    render_alert_banner,
     render_container_status_badge,
     render_dialog_actions,
     render_empty_state,
-    render_job_id_badge,
-    render_job_id_slot,
-    render_navigator,
     render_stat_badges,
     render_user_search,
 )
+from openscientist.webapp_components.components.job_table import render_job_id_slot
+from openscientist.webapp_components.components.navigation import render_navigator
+from openscientist.webapp_components.pages.billing import render_billing_panel
+from openscientist.webapp_components.pages.settings_panel import render_settings_panel
 from openscientist.webapp_components.utils import guard_client, setup_timer_cleanup
 
 if TYPE_CHECKING:
@@ -82,11 +86,33 @@ async def set_user_approval_status(user_id: UUID, is_approved: bool) -> tuple[bo
             return False, f"User is already {state}"
 
         user.is_approved = is_approved
+        user.approved_at = datetime.now(UTC) if is_approved else None
         await session.commit()
 
     if is_approved:
         return True, "User approved successfully"
     return True, "User approval removed successfully"
+
+
+async def set_user_priority_status(user_id: UUID, is_priority: bool) -> tuple[bool, str]:
+    """Mark a user's queued jobs as starting ahead of other users' jobs, or not.
+
+    Returns:
+        Tuple of (success, message)
+    """
+    async with get_admin_session() as session:
+        user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        if not user:
+            return False, "User not found"
+        if bool(user.is_priority) == is_priority:
+            state = "already" if is_priority else "not"
+            return False, f"User is {state} a priority user"
+        user.is_priority = is_priority
+        await session.commit()
+
+    if is_priority:
+        return True, "User is now a priority user"
+    return True, "User is no longer a priority user"
 
 
 @ui.page("/admin")
@@ -103,25 +129,35 @@ async def admin_page() -> None:
         with ui.tabs().classes("w-full") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
             users_tab = ui.tab("Users", icon="people")
+            review_tokens_tab = ui.tab("Review Tokens", icon="rate_review")
             containers_tab = ui.tab("Containers", icon="dns")
             billing_tab = ui.tab("Billing", icon="payments")
+            settings_tab = ui.tab("Settings", icon="tune")
 
         with ui.tab_panels(tabs, value=users_tab).classes("w-full"):
-            # Orphaned Jobs Panel
+            # Orphaned Jobs Panel (deferred — not the default tab)
             with ui.tab_panel(orphaned_tab):
-                await render_orphaned_jobs_panel()
+                ui.timer(0.1, render_orphaned_jobs_panel, once=True)
 
-            # Users Panel
+            # Users Panel (default tab — load eagerly)
             with ui.tab_panel(users_tab):
                 await render_users_panel()
 
-            # Containers Panel
-            with ui.tab_panel(containers_tab):
-                await render_containers_panel()
+            # Review Tokens Panel (deferred)
+            with ui.tab_panel(review_tokens_tab):
+                ui.timer(0.1, render_review_tokens_panel, once=True)
 
-            # Billing Panel
+            # Containers Panel (deferred)
+            with ui.tab_panel(containers_tab):
+                ui.timer(0.1, render_containers_panel, once=True)
+
+            # Billing Panel (deferred)
             with ui.tab_panel(billing_tab):
-                await render_billing_panel()
+                ui.timer(0.1, render_billing_panel, once=True)
+
+            # Settings Panel (deferred)
+            with ui.tab_panel(settings_tab):
+                ui.timer(0.1, render_settings_panel, once=True)
 
 
 async def render_orphaned_jobs_panel() -> None:
@@ -192,7 +228,9 @@ async def load_orphaned_jobs(container: ui.column, search_query: str = "") -> No
             {
                 "id": "..." + str(job.id)[-8:],
                 "full_id": str(job.id),
-                "title": job.title[:50] + ("..." if len(job.title) > 50 else ""),
+                "title": (
+                    job.research_question[:50] + ("..." if len(job.research_question) > 50 else "")
+                ),
                 "status": job.status,
                 "created_at": job.created_at.strftime("%Y-%m-%d %H:%M")
                 if job.created_at
@@ -300,6 +338,58 @@ async def show_assign_dialog(job_id: str) -> None:
     dialog.open()
 
 
+async def delete_user(user_id: UUID) -> tuple[bool, str]:
+    """
+    Delete a user from the system.
+
+    Args:
+        user_id: User to delete
+
+    Returns:
+        Tuple of (success, message)
+    """
+    current_user_id: str | None = None
+    try:
+        current_user_id = get_current_user_id()
+    except (RuntimeError, AssertionError, AttributeError):
+        logger.debug("Current user ID unavailable during delete", exc_info=True)
+
+    if current_user_id == str(user_id):
+        return False, "You cannot delete your own account"
+
+    async with get_admin_session() as session:
+        stmt = select(User).where(User.id == user_id)
+        result = await session.execute(stmt)
+        user = result.scalar_one_or_none()
+
+        if not user:
+            return False, "User not found"
+
+        await session.execute(
+            update(ReviewToken).where(ReviewToken.redeemed_by_id == user_id).values(is_active=False)
+        )
+        await session.delete(user)
+        await session.commit()
+
+    return True, "User deleted successfully"
+
+
+async def revoke_review_token(token_id: UUID) -> tuple[bool, str]:
+    """Revoke a review token and end the sessions of the reviewer it redeemed."""
+    async with get_admin_session() as session:
+        result = await session.execute(select(ReviewToken).where(ReviewToken.id == token_id))
+        review_token = result.scalar_one_or_none()
+        if not review_token:
+            return False, "Token not found"
+        review_token.is_active = False
+        if review_token.redeemed_by_id is not None:
+            await session.execute(
+                delete(Session).where(Session.user_id == review_token.redeemed_by_id)
+            )
+        await session.commit()
+    return True, "Token revoked"
+
+
 def _get_admin_current_user_id() -> str | None:
     try:
         return get_current_user_id()
@@ -311,11 +401,31 @@ def _get_admin_current_user_id() -> str | None:
         return None
 
 
-def _admin_users_columns() -> list[dict[str, str]]:
+def _admin_users_columns() -> list[dict[str, Any]]:
     return [
-        {"name": "name", "label": "Name", "field": "name", "align": "left"},
+        {"name": "name", "label": "Name", "field": "name", "align": "left", "sortable": True},
         {"name": "email", "label": "Email", "field": "email", "align": "left"},
-        {"name": "created_at", "label": "Joined", "field": "created_at", "align": "left"},
+        {
+            "name": "created_at",
+            "label": "Joined",
+            "field": "created_at",
+            "align": "left",
+            "sortable": True,
+        },
+        {
+            "name": "last_active",
+            "label": "Last Active",
+            "field": "last_active",
+            "align": "left",
+            "sortable": True,
+        },
+        {
+            "name": "approved_at",
+            "label": "Approved",
+            "field": "approved_at",
+            "align": "left",
+            "sortable": True,
+        },
         {"name": "job_count", "label": "Jobs", "field": "job_count", "align": "center"},
         {
             "name": "approval_status",
@@ -323,28 +433,60 @@ def _admin_users_columns() -> list[dict[str, str]]:
             "field": "approval_status",
             "align": "center",
         },
+        {
+            "name": "priority_status",
+            "label": "Priority",
+            "field": "priority_status",
+            "align": "center",
+        },
         {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
     ]
 
 
 async def _build_admin_user_rows(session: Any, users: list[User]) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for user in users:
-        stmt = select(Job).where(Job.owner_id == user.id)
-        result = await session.execute(stmt)
-        job_count = len(result.scalars().all())
-        rows.append(
-            {
-                "id": str(user.id),
-                "name": user.name or "N/A",
-                "email": user.email,
-                "created_at": user.created_at.strftime("%Y-%m-%d") if user.created_at else "N/A",
-                "job_count": job_count,
-                "approval_status": "Approved" if user.is_approved else "Pending",
-                "is_approved": bool(user.is_approved),
-            }
-        )
-    return rows
+    # Single aggregated query instead of N+1 per-user queries
+    user_ids = [u.id for u in users]
+    stmt = (
+        select(Job.owner_id, func.count(Job.id))
+        .where(Job.owner_id.in_(user_ids))
+        .group_by(Job.owner_id)
+    )
+    result = await session.execute(stmt)
+    job_counts: dict[Any, int] = dict(result.all())
+
+    # "Last active" is approximated as the most recent session row per user
+    # (login time) — sessions are never purged, so this stays accurate even
+    # for long-inactive users.
+    last_active_stmt = (
+        select(Session.user_id, func.max(Session.created_at))
+        .where(Session.user_id.in_(user_ids))
+        .group_by(Session.user_id)
+    )
+    last_active_result = await session.execute(last_active_stmt)
+    last_active: dict[Any, Any] = dict(last_active_result.all())
+
+    return [
+        {
+            "id": str(user.id),
+            "name": user.name or "N/A",
+            "email": user.email,
+            "created_at": _format_sortable_timestamp(user.created_at),
+            "last_active": _format_sortable_timestamp(last_active.get(user.id)),
+            "approved_at": _format_sortable_timestamp(user.approved_at),
+            "job_count": job_counts.get(user.id, 0),
+            "approval_status": "Approved" if user.is_approved else "Pending",
+            "is_approved": bool(user.is_approved),
+            "priority_status": "Priority" if user.is_priority else "Normal",
+            "is_priority": bool(user.is_priority),
+        }
+        for user in users
+    ]
+
+
+def _format_sortable_timestamp(value: datetime | None) -> str:
+    """Minute precision avoids same-day ties; plain text sorts correctly
+    unlike a relative-time string ("2 hours ago") — see api_keys.py."""
+    return value.strftime("%Y-%m-%d %H:%M") if value else "—"
 
 
 async def _handle_approval_update(
@@ -382,6 +524,27 @@ async def _handle_approval_update(
         ui.notify(error_message, color="negative")
 
 
+async def _handle_priority_update(
+    e: Any, is_priority: bool, reload_users: Callable[[], Awaitable[None]]
+) -> None:
+    user_id = e.args.get("id")
+    if not user_id:
+        ui.notify("Invalid user selection", color="negative")
+        return
+    try:
+        success, message = await set_user_priority_status(UUID(user_id), is_priority=is_priority)
+    except ValueError:
+        ui.notify("Invalid user selection", color="negative")
+        return
+    except Exception as ex:
+        logger.error("Error setting priority of user %s: %s", user_id, ex, exc_info=True)
+        ui.notify("Failed to change the user's priority. Check server logs.", color="negative")
+        return
+    ui.notify(message, color="positive" if success else "info")
+    if success:
+        await reload_users()
+
+
 def _render_admin_users_table(
     users_container: ui.column,
     rows: list[dict[str, object]],
@@ -403,25 +566,76 @@ def _render_admin_users_table(
             """,
         )
         users_table.add_slot(
+            "body-cell-priority_status",
+            """
+            <q-td :props="props">
+                <q-badge
+                    :color="props.row.is_priority ? 'purple' : 'grey'"
+                    :label="props.row.priority_status"
+                />
+            </q-td>
+            """,
+        )
+        users_table.add_slot(
             "body-cell-actions",
             """
             <q-td :props="props">
-                <q-btn
-                    v-if="!props.row.is_approved"
-                    size="sm"
-                    color="positive"
-                    icon="check"
-                    label="Approve"
-                    @click="$parent.$emit('approve-user', props.row)"
-                />
-                <q-btn
-                    v-else
-                    size="sm"
-                    color="warning"
-                    icon="remove_circle"
-                    label="Unapprove"
-                    @click="$parent.$emit('unapprove-user', props.row)"
-                />
+                <div class="row items-center gap-1 justify-center flex-wrap">
+                    <q-btn
+                        v-if="!props.row.is_approved"
+                        flat
+                        dense
+                        size="sm"
+                        color="positive"
+                        icon="check"
+                        @click="$parent.$emit('approve-user', props.row)"
+                    >
+                        <q-tooltip>Approve user</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                        v-else
+                        flat
+                        dense
+                        size="sm"
+                        color="warning"
+                        icon="remove_circle"
+                        @click="$parent.$emit('unapprove-user', props.row)"
+                    >
+                        <q-tooltip>Remove approval</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                        v-if="!props.row.is_priority"
+                        flat
+                        dense
+                        size="sm"
+                        color="purple"
+                        icon="bolt"
+                        @click="$parent.$emit('prioritise-user', props.row)"
+                    >
+                        <q-tooltip>Make priority user</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                        v-else
+                        flat
+                        dense
+                        size="sm"
+                        color="grey"
+                        icon="bolt"
+                        @click="$parent.$emit('deprioritise-user', props.row)"
+                    >
+                        <q-tooltip>Remove priority</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                        flat
+                        dense
+                        size="sm"
+                        color="negative"
+                        icon="delete"
+                        @click="$parent.$emit('delete-user', props.row)"
+                    >
+                        <q-tooltip>Delete user</q-tooltip>
+                    </q-btn>
+                </div>
             </q-td>
             """,
         )
@@ -432,8 +646,65 @@ def _render_admin_users_table(
         async def unapprove_user(e: Any) -> None:
             await _handle_approval_update(e, is_approved=False, reload_users=reload_users)
 
+        async def prioritise_user(e: Any) -> None:
+            await _handle_priority_update(e, is_priority=True, reload_users=reload_users)
+
+        async def deprioritise_user(e: Any) -> None:
+            await _handle_priority_update(e, is_priority=False, reload_users=reload_users)
+
+        async def handle_delete_user(e: Any) -> None:
+            user_id = e.args.get("id")
+            user_name = e.args.get("name", "this user")
+            if not user_id:
+                ui.notify("Invalid user selection", color="negative")
+                return
+            _open_delete_user_dialog(
+                user_id=user_id,
+                user_name=user_name,
+                on_deleted=reload_users,
+            )
+
         users_table.on("approve-user", approve_user)
         users_table.on("unapprove-user", unapprove_user)
+        users_table.on("prioritise-user", prioritise_user)
+        users_table.on("deprioritise-user", deprioritise_user)
+        users_table.on("delete-user", handle_delete_user)
+
+
+def _open_delete_user_dialog(
+    *,
+    user_id: str,
+    user_name: str,
+    on_deleted: Callable[[], Awaitable[None]],
+) -> None:
+    """Open confirmation dialog for user deletion."""
+
+    async def do_delete() -> None:
+        try:
+            success, message = await delete_user(UUID(user_id))
+            ui.notify(message, color="positive" if success else "negative")
+            dialog.close()
+            if success:
+                await on_deleted()
+        except ValueError:
+            ui.notify("Invalid user selection", color="negative")
+        except Exception as ex:
+            logger.error("Error deleting user %s: %s", user_id, ex, exc_info=True)
+            ui.notify("Failed to delete user. Check server logs.", color="negative")
+
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        ui.label("Delete User").classes("text-lg font-bold mb-2")
+        ui.label(f'Are you sure you want to delete "{user_name}"?').classes("mb-2")
+        ui.label("This will remove the user account. Their jobs will become orphaned.").classes(
+            "text-sm text-gray-600 mb-4"
+        )
+        render_dialog_actions(
+            on_confirm=do_delete,
+            on_cancel=dialog.close,
+            confirm_label="Delete",
+            confirm_props="color=negative",
+        )
+    dialog.open()
 
 
 async def render_users_panel() -> None:
@@ -504,15 +775,11 @@ async def render_containers_panel() -> None:
 
 
 def _job_status_color(status: str) -> str:
-    """Map a job status string to a Quasar badge color."""
-    return {
-        "running": "yellow",
-        "queued": "blue",
-        "pending": "grey",
-        "completed": "green",
-        "failed": "red",
-        "cancelled": "grey",
-    }.get(status, "grey")
+    """The badge colour every other page uses for ``status``."""
+    try:
+        return STATUS_COLORS[JobStatus(status)]
+    except ValueError:
+        return "gray"
 
 
 def _render_dashboard_unavailable_state(data: DashboardData) -> bool:
@@ -627,3 +894,250 @@ def _render_container_row(ci: ContainerInfo, icon: str = "dns") -> None:
                     )
 
             ui.label(f"CPU {ci.cpu_percent:.1f}%").classes("text-xs text-gray-500")
+
+
+# =============================================================================
+# Review Tokens Panel
+# =============================================================================
+
+_REVIEW_TOKEN_STATUS_SLOT = r"""
+<q-td :props="props">
+    <q-badge
+        :color="{active: 'positive', redeemed: 'blue', expired: 'grey', revoked: 'negative'}[props.row.status] || 'grey'"
+        :label="props.row.status"
+    />
+</q-td>
+"""
+
+_REVIEW_TOKEN_ACTIONS_SLOT = r"""
+<q-td :props="props">
+    <q-btn
+        v-if="props.row.can_revoke"
+        flat
+        dense
+        size="sm"
+        color="negative"
+        icon="block"
+        @click="$parent.$emit('revoke', props.row)"
+    >
+        <q-tooltip>Revoke token</q-tooltip>
+    </q-btn>
+    <span v-else class="text-grey">-</span>
+</q-td>
+"""
+
+
+def _review_token_columns() -> list[dict[str, Any]]:
+    return [
+        {"name": "label", "label": "Label", "field": "label", "align": "left"},
+        {"name": "status", "label": "Status", "field": "status", "align": "center"},
+        {"name": "created_at", "label": "Created", "field": "created_at", "align": "left"},
+        {"name": "expires_at", "label": "Expires", "field": "expires_at", "align": "left"},
+        {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
+    ]
+
+
+def _review_token_rows(tokens: list[ReviewToken]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for token in tokens:
+        rows.append(
+            {
+                "id": str(token.id),
+                "label": token.label,
+                "status": token.status,
+                "created_at": token.created_at.strftime("%Y-%m-%d %H:%M")
+                if token.created_at
+                else "N/A",
+                "expires_at": token.expires_at.strftime("%Y-%m-%d %H:%M")
+                if token.expires_at
+                else "Never",
+                "can_revoke": token.is_active,
+            }
+        )
+    return rows
+
+
+async def render_review_tokens_panel() -> None:
+    """Render the review tokens management panel."""
+    from openscientist.auth.fastapi_routes import _hash_token, generate_review_token
+    from openscientist.settings import get_settings
+
+    with ui.column().classes("w-full gap-4"):
+        ui.markdown("## Review Tokens")
+        ui.markdown(
+            "Generate magic links for anonymous reviewers. "
+            "Each token creates an anonymous account on first use."
+        )
+
+        # Create section
+        with ui.card().classes("w-full"):
+            ui.label("Create Review Token").classes("text-lg font-bold mb-2")
+            with ui.row().classes("w-full gap-4 items-center"):
+                label_input = ui.input(
+                    label="Reviewer Label",
+                    placeholder="e.g., Reviewer 1, Nature Review Panel",
+                    validation={
+                        "Required": lambda v: bool(v and v.strip()),
+                        "Max 200 chars": lambda v: len(v) <= 200 if v else True,
+                    },
+                ).classes("flex-grow")
+                label_input.props("outlined dense")
+
+                expiry_input = ui.number(
+                    label="Expiry (days)",
+                    value=30,
+                    min=1,
+                    max=365,
+                ).classes("w-32")
+                expiry_input.props("outlined dense")
+
+                async def create_token() -> None:
+                    label = (label_input.value or "").strip()
+                    if not label:
+                        ui.notify("Reviewer label is required", type="negative")
+                        return
+
+                    current_user_id = get_current_user_id()
+                    if not current_user_id:
+                        ui.notify("You must be signed in", type="negative")
+                        return
+
+                    expiry_days = int(expiry_input.value or 30)
+                    expires_at = datetime.now(UTC) + timedelta(days=expiry_days)
+                    plaintext = generate_review_token()
+                    token_hash = _hash_token(plaintext)
+
+                    try:
+                        async with get_admin_session() as session:
+                            review_token = ReviewToken(
+                                token_hash=token_hash,
+                                label=label,
+                                created_by_id=UUID(current_user_id),
+                                expires_at=expires_at,
+                            )
+                            session.add(review_token)
+                            await session.commit()
+                    except Exception as exc:
+                        logger.error("Failed to create review token: %s", exc, exc_info=True)
+                        ui.notify("Failed to create token. Please try again.", type="negative")
+                        return
+
+                    settings = get_settings()
+                    magic_link = f"{settings.auth.app_url}/review/{plaintext}"
+                    await _show_token_created_dialog(magic_link)
+                    label_input.value = ""
+                    await load_tokens()
+
+                ui.button("Create", icon="add", on_click=create_token).props("color=primary")
+
+        # Tokens table
+        tokens_container = ui.column().classes("w-full mt-4")
+
+        async def load_tokens() -> None:
+            tokens_container.clear()
+            try:
+                async with get_admin_session() as session:
+                    stmt = select(ReviewToken).order_by(ReviewToken.created_at.desc())
+                    result = await session.execute(stmt)
+                    tokens = list(result.scalars().all())
+
+                if not tokens:
+                    with tokens_container:
+                        render_empty_state("No review tokens yet. Create one to get started.")
+                    return
+
+                rows = _review_token_rows(tokens)
+                with tokens_container:
+                    table = ui.table(
+                        columns=_review_token_columns(),
+                        rows=rows,
+                        row_key="id",
+                        pagination=20,
+                    ).classes("w-full")
+                    table.add_slot("body-cell-status", _REVIEW_TOKEN_STATUS_SLOT)
+                    table.add_slot("body-cell-actions", _REVIEW_TOKEN_ACTIONS_SLOT)
+
+                    async def handle_revoke(e: Any) -> None:
+                        token_id = e.args.get("id")
+                        if not token_id:
+                            return
+                        _open_revoke_token_dialog(
+                            token_id=token_id,
+                            token_label=e.args.get("label", ""),
+                            on_revoked=load_tokens,
+                        )
+
+                    table.on("revoke", handle_revoke)
+
+            except Exception as exc:
+                logger.error("Error loading review tokens: %s", exc, exc_info=True)
+                with tokens_container:
+                    render_alert_banner(
+                        title="Error",
+                        message="Failed to load review tokens. Check server logs.",
+                        severity="error",
+                    )
+
+        await load_tokens()
+
+
+async def _show_token_created_dialog(magic_link: str) -> None:
+    """Show one-time dialog with the magic link (shown only once)."""
+    with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg"):
+        ui.label("Review Token Created").classes("text-lg font-bold mb-2")
+        with ui.row().classes("w-full bg-amber-100 border-l-4 border-amber-500 p-3 mb-4"):
+            ui.icon("warning", color="amber-700").classes("mr-2")
+            ui.label("Copy this link now. You won't be able to see it again!").classes(
+                "text-amber-800"
+            )
+        with ui.row().classes("w-full gap-2 items-center"):
+            link_display = ui.input(value=magic_link).classes("flex-grow")
+            link_display.props("readonly outlined dense")
+
+            async def copy_link() -> None:
+                await ui.run_javascript(f"navigator.clipboard.writeText({magic_link!r})")
+                ui.notify("Link copied to clipboard", type="positive")
+
+            ui.button(icon="content_copy", on_click=copy_link).props("flat color=primary").tooltip(
+                "Copy to clipboard"
+            )
+        ui.markdown("Send this link to the reviewer. It opens a sign-in page for them.").classes(
+            "mt-4 text-sm text-gray-600"
+        )
+        with ui.row().classes("w-full justify-end mt-4"):
+            ui.button("Done", on_click=dialog.close).props("color=primary")
+    dialog.open()
+
+
+def _open_revoke_token_dialog(
+    *,
+    token_id: str,
+    token_label: str,
+    on_revoked: Callable[[], Awaitable[None]],
+) -> None:
+    """Open confirmation dialog for token revocation."""
+
+    async def do_revoke() -> None:
+        try:
+            success, message = await revoke_review_token(UUID(token_id))
+            ui.notify(message, type="positive" if success else "negative")
+            dialog.close()
+            if success:
+                await on_revoked()
+        except Exception as exc:
+            logger.error("Failed to revoke review token: %s", exc, exc_info=True)
+            ui.notify("Failed to revoke token. Please try again.", type="negative")
+
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        ui.label("Revoke Review Token").classes("text-lg font-bold mb-2")
+        ui.label(f'Are you sure you want to revoke the token "{token_label}"?').classes("mb-2")
+        ui.label("The link stops working and the reviewer's open sessions end.").classes(
+            "text-sm text-gray-600 mb-4"
+        )
+        render_dialog_actions(
+            on_confirm=do_revoke,
+            on_cancel=dialog.close,
+            confirm_label="Revoke",
+            confirm_props="color=negative",
+        )
+    dialog.open()

@@ -11,19 +11,17 @@ This guide explains how to deploy OpenScientist using Docker.
 
 ### 1. Set up environment variables
 
-Create a `.env` file in the project root:
+The setup wizard creates the `.env` files, generating the database passwords and the master secret.
 
 ```bash
-cp .env.example .env
-# Edit .env with your provider credentials
+uv run openscientist setup
 ```
 
-### 2. Build and run with Docker Compose
+### 2. Build and run
 
 ```bash
-# Build and start
-make build
-make start
+# Build the images and start the stack
+uv run openscientist
 ```
 
 ### 3. Access the web interface
@@ -49,7 +47,8 @@ The Docker setup mounts the following directories:
 
 ### Ports
 
-- `8080`: Web interface (NiceGUI)
+- `8080`: Web interface (NiceGUI), published on `127.0.0.1` by default
+  (`OPENSCIENTIST_BIND_ADDRESS` sets the host address)
 
 ## Managing Jobs
 
@@ -193,6 +192,13 @@ docker-compose exec openscientist python -c "from openscientist.cost_tracker imp
        proxy_pass http://localhost:8080;
    }
    ```
+   The web port is published on `127.0.0.1` by default (`OPENSCIENTIST_BIND_ADDRESS`), so
+   other machines cannot reach it directly and the proxy above works against
+   `localhost`. Set `OPENSCIENTIST_BIND_ADDRESS` to a public address only if you
+   deliberately expose the port and protect it yourself. Development mode
+   (`OPENSCIENTIST_DEV_MODE=true`) is refused at startup unless `APP_URL` is a local
+   http address (localhost, 127.0.0.1 or ::1) and `OPENSCIENTIST_BIND_ADDRESS` is
+   loopback.
 
 3. **Use HTTPS**: Set up SSL/TLS certificates
    ```bash
@@ -210,12 +216,7 @@ docker-compose exec openscientist python -c "from openscientist.cost_tracker imp
 
 ### Scaling
 
-For multiple concurrent jobs, increase `max_concurrent` in `JobManager`:
-
-```python
-# In web_app.py init_app()
-job_manager = JobManager(jobs_dir=jobs_dir, max_concurrent=3)
-```
+For multiple concurrent jobs, raise `OPENSCIENTIST_MAX_CONCURRENT_JOBS` in `.env` (default 1).
 
 ### Monitoring and Alerting
 
