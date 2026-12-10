@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from nicegui import ElementFilter, ui
 from nicegui.client import Client
+from nicegui.testing import user_simulation
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -93,6 +94,21 @@ async def test_no_enabled_skills_means_no_search_box(
     client, sent = await served_page(skills_reader["token"], skills_page, _sent)
     assert sent["skill_ids"] == set()
     assert not _search_box(client).visible
+
+
+@pytest.mark.asyncio
+async def test_a_search_matching_no_skill_keeps_the_box_and_offers_to_clear_it(
+    database: Forwarder, skills_reader: dict[str, str]
+) -> None:
+    async with user_simulation(root=skills_page) as browser:
+        browser.http_client.cookies.set("session_token", skills_reader["token"])
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        assert browser.client is not None
+        search = _search_box(browser.client)
+        search.set_value("zzqxnomatch")
+        await browser.should_see("No skills match your search", retries=50)
+        assert search.visible
 
 
 @pytest.mark.asyncio
