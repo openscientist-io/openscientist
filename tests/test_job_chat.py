@@ -152,7 +152,7 @@ async def test_chat_messages_per_job(
     # Create second job
     job2 = Job(
         owner_id=test_user.id,
-        title="Second Job",
+        research_question="Second Job",
         description="Another job",
         status="running",
     )
@@ -194,7 +194,7 @@ async def test_cascade_delete_chat_messages(
     # Create job with messages
     job = Job(
         owner_id=test_user.id,
-        title="Job with Chat",
+        research_question="Job with Chat",
         description="Will be deleted",
         status="completed",
     )
@@ -407,7 +407,7 @@ async def test_chat_access_with_rls(
     # Create job for test_user
     job = Job(
         owner_id=test_user.id,
-        title="Private Job",
+        research_question="Private Job",
         description="Test RLS",
         status="running",
     )
@@ -471,6 +471,9 @@ async def test_send_chat_message_success(
         )
 
     assert response == "The main findings indicate..."
+    chat_claude_md = job_dir / ".claude" / "CLAUDE.md"
+    assert chat_claude_md.exists()
+    assert "OpenScientist Job Chat Assistant" in chat_claude_md.read_text(encoding="utf-8")
 
     # Verify both messages were stored
     history = await get_chat_history(db_session, test_job.id)
@@ -567,8 +570,8 @@ async def test_system_prompt_does_not_include_job_context(
     captured_system_prompt = None
 
     class FakeExecutor:
-        def __init__(self, *, job_dir, data_file, system_prompt):
-            _ = (job_dir, data_file)
+        def __init__(self, *, job_dir, data_file, system_prompt, model_override=None):
+            _ = (job_dir, data_file, model_override)
             nonlocal captured_system_prompt
             captured_system_prompt = system_prompt
 

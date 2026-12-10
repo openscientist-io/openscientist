@@ -7,6 +7,7 @@ unit testing.
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -72,7 +73,7 @@ class TestUpdateJobStatus:
         job.status = "pending"
         job.owner_id = None
         job.short_title = None
-        job.title = "Test job"
+        job.research_question = "Test job"
 
         job_result = MagicMock()
         job_result.scalar_one_or_none.return_value = job
@@ -102,7 +103,7 @@ class TestUpdateJobStatus:
         job.status = "running"
         job.owner_id = owner_id
         job.short_title = "Short title"
-        job.title = "Long title"
+        job.research_question = "Long title"
         job.current_iteration = 4
 
         job_result = MagicMock()
@@ -147,7 +148,7 @@ class TestUpdateJobStatus:
         job.status = "awaiting_feedback"
         job.owner_id = uuid4()
         job.short_title = "Short"
-        job.title = "Title"
+        job.research_question = "Title"
 
         job_result = MagicMock()
         job_result.scalar_one_or_none.return_value = job
@@ -752,8 +753,72 @@ class TestBuildReportPrompt:
         assert "knowledge_state.json" not in prompt
 
         # Standard report instructions should still be present
-        assert "Executive Summary" in prompt
+        assert "Summary" in prompt
         assert "set_consensus_answer" in prompt
+
+    def test_report_prompt_includes_abstracts(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "What causes X?", 10)
+        ks.add_literature(
+            "12345678", "A Relevant Paper", "This study demonstrates that X causes Y."
+        )
+        prompt = build_report_prompt("What causes X?", ks)
+
+        # Abstract should flow through to the report prompt for citation grounding
+        assert "This study demonstrates that X causes Y." in prompt
+        assert "PMID: 12345678" in prompt
+
+    def test_report_prompt_has_citation_integrity_instruction(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "What causes X?", 10)
+        prompt = build_report_prompt("What causes X?", ks)
+        assert "do not infer paper content from titles alone" in prompt
+
+    def test_report_prompt_has_citation_snippet_instruction(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "What causes X?", 10)
+        prompt = build_report_prompt("What causes X?", ks)
+        assert "use the provided citation snippets" in prompt
+
+    def test_report_prompt_includes_finding_citations(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "What causes X?", 10)
+        ks.add_literature("99999999", "A Study", "significant correlation was found")
+        ks.add_finding(
+            "X correlates with Y",
+            "r=0.85, p<0.001",
+            citations=[
+                {
+                    "pmid": "99999999",
+                    "snippet": "significant correlation was found",
+                    "explanation": "Direct evidence",
+                }
+            ],
+        )
+        prompt = build_report_prompt("What causes X?", ks)
+        assert "PMID:99999999" in prompt
+        assert "significant correlation was found" in prompt
+
+    def test_report_prompt_includes_job_description(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "What causes X?", 10)
+        prompt = build_report_prompt(
+            "What causes X?",
+            ks,
+            description="Emphasize validated clinical endpoints.",
+        )
+        assert "Additional job context" in prompt
+        assert "Emphasize validated clinical endpoints." in prompt
 
 
 # ─── _save_transcript ─────────────────────────────────────────────────
@@ -812,43 +877,45 @@ class TestAppendLog:
 class TestWriteChatClaudeMd:
     """Tests for _write_chat_claude_md()."""
 
+    def test_packaged_template_matches_repo_copy(self):
+        from openscientist.orchestrator.discovery import _read_chat_claude_md_template
+
+        repo_copy = (Path(__file__).resolve().parents[1] / "CHAT_CLAUDE.md").read_text(
+            encoding="utf-8"
+        )
+        assert _read_chat_claude_md_template() == repo_copy
+
     def test_writes_chat_claude_md(self, tmp_path):
         from openscientist.orchestrator.discovery import _write_chat_claude_md
 
         claude_dir = tmp_path / ".claude"
         claude_dir.mkdir()
 
-        # Source is relative to discovery.py: ../../../../CHAT_CLAUDE.md
-        # We mock it by patching Path to control the source
-        chat_src = tmp_path / "CHAT_CLAUDE.md"
-        chat_src.write_text("# Chat Claude\nInstructions here", encoding="utf-8")
-
-        with patch("openscientist.orchestrator.discovery.Path") as mock_path_cls:
-            # Make Path(__file__) chain return our test source
-            mock_file_path = MagicMock()
-            mock_file_path.parent.parent.parent.parent.__truediv__ = lambda _self, _name: chat_src
-            mock_path_cls.return_value = mock_file_path
-
-            # But also make the real Path work for dest
-            from pathlib import Path as RealPath
-
-            _write_chat_claude_md(RealPath(claude_dir))
+        with patch(
+            "openscientist.orchestrator.discovery._read_chat_claude_md_template",
+            return_value="# Chat Claude\nInstructions here",
+        ):
+            _write_chat_claude_md(claude_dir)
 
         dest = claude_dir / "CLAUDE.md"
         assert dest.exists()
         content = dest.read_text(encoding="utf-8")
         assert "Chat Claude" in content
 
-    def test_missing_source_no_crash(self, tmp_path):
+    def test_missing_source_no_crash(self, tmp_path, caplog):
         from openscientist.orchestrator.discovery import _write_chat_claude_md
 
         claude_dir = tmp_path / ".claude"
         claude_dir.mkdir()
 
-        # Source file doesn't exist — should log warning but not crash
-        _write_chat_claude_md(claude_dir)
-        # No CLAUDE.md written, but no exception
-        # (the real file may or may not exist depending on working directory)
+        with patch(
+            "openscientist.orchestrator.discovery._read_chat_claude_md_template",
+            side_effect=FileNotFoundError("missing packaged template"),
+        ):
+            _write_chat_claude_md(claude_dir)
+
+        assert not (claude_dir / "CLAUDE.md").exists()
+        assert "Failed to write chat CLAUDE.md" in caplog.text
 
 
 # ─── build_initial_prompt ──────────────────────────────────────────────
@@ -867,7 +934,7 @@ class TestBuildInitialPrompt:
         prompt = build_initial_prompt("Why X?", 10, ["data.csv"], ks)
         assert "Why X?" in prompt
         assert "data.csv" in prompt
-        assert "10 iterations" in prompt
+        assert "iteration 1 of 10" in prompt
 
     def test_no_data_files(self):
         from openscientist.knowledge_state import KnowledgeState
@@ -878,6 +945,21 @@ class TestBuildInitialPrompt:
         prompt = build_initial_prompt("Lit only?", 5, [], ks)
         assert "No data files" in prompt
         assert "literature search" in prompt
+
+    def test_includes_job_description(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_initial_prompt
+
+        ks = KnowledgeState("j1", "Why X?", 10)
+        prompt = build_initial_prompt(
+            "Why X?",
+            10,
+            [],
+            ks,
+            description="Prioritize longitudinal cohort evidence.",
+        )
+        assert "Additional job context" in prompt
+        assert "Prioritize longitudinal cohort evidence." in prompt
 
 
 # ─── build_iteration_prompt ────────────────────────────────────────────
@@ -902,4 +984,18 @@ class TestBuildIterationPrompt:
         ks = KnowledgeState("j1", "Q?", 10)
         prompt = build_iteration_prompt(2, 10, ks, pending_feedback=None)
         assert "Scientist Feedback" not in prompt
-        assert "Iteration 2/10" in prompt
+        assert "Iteration 2 of 10" in prompt
+
+    def test_includes_job_description(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_iteration_prompt
+
+        ks = KnowledgeState("j1", "Q?", 10)
+        prompt = build_iteration_prompt(
+            2,
+            10,
+            ks,
+            description="Stay focused on the uploaded assay design.",
+        )
+        assert "Additional job context" in prompt
+        assert "Stay focused on the uploaded assay design." in prompt

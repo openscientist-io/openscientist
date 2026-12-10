@@ -178,11 +178,6 @@ class TestProviderSettings:
         assert settings.claude_provider == "unknown-provider"
         assert "Unknown provider" in caplog.text
 
-    def test_codex_minimal_config(self):
-        """Codex provider has minimal requirements."""
-        settings = ProviderSettings(CLAUDE_PROVIDER="codex")
-        assert settings.claude_provider == "codex"
-
     def test_foundry_accepted_as_valid_provider(self, caplog):
         """Foundry is a recognized provider with no warnings."""
         with caplog.at_level(logging.WARNING, logger="openscientist.settings"):
@@ -335,6 +330,24 @@ class TestAuthSettings:
             )
         assert "GOOGLE_CLIENT_SECRET" in str(exc_info.value)
 
+    def test_orcid_oauth_requires_both_id_and_secret(self):
+        """ORCID OAuth requires both client ID and secret."""
+        with pytest.raises(ValidationError) as exc_info:
+            AuthSettings(
+                ORCID_CLIENT_ID="APP-TEST1234567890",
+                ORCID_CLIENT_SECRET=None,
+            )
+        assert "ORCID_CLIENT_SECRET" in str(exc_info.value)
+
+    def test_orcid_oauth_requires_id_if_secret_set(self):
+        """ORCID OAuth requires ID if secret is set."""
+        with pytest.raises(ValidationError) as exc_info:
+            AuthSettings(
+                ORCID_CLIENT_ID=None,
+                ORCID_CLIENT_SECRET="test-secret",
+            )
+        assert "ORCID_CLIENT_ID" in str(exc_info.value)
+
     def test_bootstrap_admin_emails_parses_and_normalizes(self):
         """BOOTSTRAP_ADMIN_EMAILS parses comma-separated emails into normalized set."""
         settings = AuthSettings(
@@ -363,6 +376,15 @@ class TestAuthSettings:
             GITHUB_CLIENT_SECRET="test-secret",
         )
         assert settings.github_client_id == "test-id"
+        assert settings.is_oauth_configured is True
+
+    def test_valid_orcid_oauth(self):
+        """Valid ORCID OAuth configuration passes."""
+        settings = AuthSettings(
+            ORCID_CLIENT_ID="APP-TEST1234567890",
+            ORCID_CLIENT_SECRET="test-secret",
+        )
+        assert settings.orcid_client_id == "APP-TEST1234567890"
         assert settings.is_oauth_configured is True
 
     def test_is_oauth_configured_false_when_none_set(self):
@@ -420,6 +442,18 @@ class TestPhenixSettings:
             PhenixSettings(PHENIX_PATH="/opt/../etc/phenix")
         assert "path traversal" in str(exc_info.value)
 
+    def test_phenix_host_path_absolute_required(self):
+        """PHENIX_HOST_PATH must be an absolute path."""
+        with pytest.raises(ValidationError) as exc_info:
+            PhenixSettings(PHENIX_HOST_PATH="relative/path")
+        assert "absolute path" in str(exc_info.value)
+
+    def test_phenix_host_path_no_traversal(self):
+        """PHENIX_HOST_PATH must not contain path traversal."""
+        with pytest.raises(ValidationError) as exc_info:
+            PhenixSettings(PHENIX_HOST_PATH="/opt/../etc/phenix")
+        assert "path traversal" in str(exc_info.value)
+
     def test_phenix_nonexistent_path_accepted(self):
         """PHENIX_PATH with valid format but nonexistent path is accepted (existence checked by is_available)."""
         # Nonexistent path is accepted at validation time
@@ -443,22 +477,22 @@ class TestPhenixSettings:
         assert settings.phenix_path is None
         assert settings.is_available is False
 
-    def test_phenix_is_available_checks_env_script(self):
-        """is_available checks for phenix_env.sh."""
+    def test_phenix_host_path_none_is_valid(self):
+        """None PHENIX_HOST_PATH is valid (Phenix is optional)."""
+        settings = PhenixSettings(PHENIX_HOST_PATH=None)
+        assert settings.phenix_host_path is None
+
+    def test_phenix_is_available_checks_phenix_about(self):
+        """is_available is True when bin/phenix.about exists (2.x layout)."""
         with patch("os.path.exists") as mock_exists, patch("os.path.isdir", return_value=True):
-            # Directory exists and phenix_env.sh exists
             mock_exists.side_effect = lambda _p: True
             settings = PhenixSettings(PHENIX_PATH="/opt/phenix")
             assert settings.is_available is True
 
-    def test_phenix_not_available_without_env_script(self):
-        """is_available is False when phenix_env.sh is missing."""
+    def test_phenix_not_available_without_phenix_about(self):
+        """is_available is False when bin/phenix.about is missing."""
         with patch("os.path.exists") as mock_exists, patch("os.path.isdir", return_value=True):
-            # Directory exists but phenix_env.sh does not
-            def exists_side_effect(path):
-                return not path.endswith("phenix_env.sh")
-
-            mock_exists.side_effect = exists_side_effect
+            mock_exists.side_effect = lambda path: "phenix.about" not in path
             settings = PhenixSettings(PHENIX_PATH="/opt/phenix")
             assert settings.is_available is False
 
@@ -485,6 +519,7 @@ class TestContainerSettings:
         """Default container settings are reasonable."""
         settings = ContainerSettings()
         assert settings.executor_image == "openscientist-executor:latest"
+        assert settings.agent_image == "openscientist-agent:latest"
         assert settings.executor_memory == "2g"
         assert settings.executor_cpu == 0.5
         assert settings.executor_timeout == 120
@@ -493,14 +528,22 @@ class TestContainerSettings:
         """Custom container settings are applied."""
         settings = ContainerSettings(
             OPENSCIENTIST_EXECUTOR_IMAGE="custom-executor:v1",
+            OPENSCIENTIST_AGENT_IMAGE="custom-agent:v1",
             OPENSCIENTIST_EXECUTOR_MEMORY="4g",
             OPENSCIENTIST_EXECUTOR_CPU=1.0,
             OPENSCIENTIST_EXECUTOR_TIMEOUT=300,
         )
         assert settings.executor_image == "custom-executor:v1"
+        assert settings.agent_image == "custom-agent:v1"
         assert settings.executor_memory == "4g"
         assert settings.executor_cpu == 1.0
         assert settings.executor_timeout == 300
+
+    def test_agent_image_picks_up_env_override(self, monkeypatch):
+        """OPENSCIENTIST_AGENT_IMAGE env var overrides the default."""
+        monkeypatch.setenv("OPENSCIENTIST_AGENT_IMAGE", "openscientist-agent:staging")
+        settings = ContainerSettings()
+        assert settings.agent_image == "openscientist-agent:staging"
 
 
 class TestGetSettings:

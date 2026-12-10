@@ -23,7 +23,7 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import FormData
@@ -32,7 +32,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from openscientist.api.auth import get_current_user_from_api_key
 from openscientist.api.utils import parse_uuid
 from openscientist.artifact_packager import create_artifacts_zip_file
-from openscientist.database.models import Job, JobShare, User
+from openscientist.database.models import Job, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
@@ -41,6 +41,7 @@ from openscientist.job_manager import JobManager
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
+templates_router = APIRouter(prefix="/job-templates", tags=["Job Templates"])
 
 
 CURRENT_USER_DEP = Depends(get_current_user_from_api_key)
@@ -51,23 +52,43 @@ SESSION_DEP = Depends(get_session)
 class JobCreate(BaseModel):
     """Request body for creating a new job."""
 
-    title: str = Field(
-        ...,
-        min_length=1,
-        max_length=255,
-        description="Job title",
-        examples=["Analyze protein structure X"],
+    short_title: str | None = Field(
+        None,
+        max_length=100,
+        description="Optional short display label for the job (truncated to 100 chars).",
+        examples=["Kinase inhibitor analysis"],
     )
     description: str | None = Field(
         None,
         description="Detailed job description",
         examples=["Comparing treated vs control samples to explain pathway shifts"],
     )
-    research_question: str = Field(
-        ...,
-        min_length=1,
-        description="Research question for the analysis",
+    research_question: str | None = Field(
+        None,
+        description=(
+            "Research question for the analysis. Required unless template_id is given, "
+            "in which case the template composes it (ignored in template mode — use "
+            "additional_context for extra guidance)."
+        ),
         examples=["What are the key binding sites in this protein structure?"],
+    )
+    template_id: str | None = Field(
+        None,
+        description="Guided analysis template id (see GET /job-templates). Composes the research question and methodology guidance server-side.",
+        examples=["gene-set-enrichment"],
+    )
+    template_version: str | None = Field(
+        None,
+        description="Pin a template version; if it doesn't match the current version the request is rejected. Omit to use the latest.",
+        examples=["1"],
+    )
+    template_inputs: dict[str, Any] | None = Field(
+        None,
+        description="Structured inputs for the chosen template (e.g. foreground_genes, organism).",
+    )
+    additional_context: str | None = Field(
+        None,
+        description="Extra free-text context appended to a template-composed research question.",
     )
     max_iterations: int = Field(
         5,
@@ -75,6 +96,31 @@ class JobCreate(BaseModel):
         le=20,
         description="Maximum number of analysis iterations",
     )
+
+    @field_validator("template_inputs", mode="before")
+    @classmethod
+    def _parse_template_inputs(cls, value: Any) -> Any:
+        """Accept template_inputs as a JSON string (multipart form) or an object."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            import json
+
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError("template_inputs must be a JSON object") from exc
+        return value
+
+    @model_validator(mode="after")
+    def _require_question_or_template(self) -> "JobCreate":
+        """A freeform job needs a research question; a template job composes one."""
+        if self.template_id is None:
+            if not (self.research_question and self.research_question.strip()):
+                raise ValueError("research_question is required when no template_id is given")
+        return self
+
     use_hypotheses: bool = Field(
         False,
         description="Whether to enable hypothesis tracking and testing tools for this job",
@@ -102,7 +148,10 @@ class JobResponse(BaseModel):
     """Response for a job."""
 
     id: str = Field(..., description="Job ID")
-    title: str = Field(..., description="Job title")
+    research_question: str = Field(
+        ..., description="Research question that drives the agent prompt"
+    )
+    short_title: str | None = Field(None, description="Optional short display label")
     description: str | None = Field(None, description="Job description")
     status: str = Field(..., description="Job status")
     created_at: datetime = Field(..., description="Creation timestamp (UTC)")
@@ -120,6 +169,38 @@ class JobListResponse(BaseModel):
     total: int = Field(..., description="Total number of jobs")
 
 
+class TemplateFieldOptionSchema(BaseModel):
+    """A selectable option for a template field."""
+
+    value: str
+    label: str
+
+
+class TemplateFieldSchema(BaseModel):
+    """Input field schema for a guided template, for client form rendering."""
+
+    key: str
+    label: str
+    kind: str = Field(..., description="text | textarea | select")
+    required: bool
+    placeholder: str
+    help_text: str
+    options: list[TemplateFieldOptionSchema]
+    default: str | None
+    rows: int
+
+
+class JobTemplateSchema(BaseModel):
+    """A guided analysis template and its input schema."""
+
+    id: str
+    version: str
+    name: str
+    summary: str
+    default_max_iterations: int
+    fields: list[TemplateFieldSchema]
+
+
 class JobStatusResponse(BaseModel):
     """Response for job status check."""
 
@@ -133,7 +214,6 @@ class JobStatusResponse(BaseModel):
 class JobDetailResponse(JobResponse):
     """Detailed response for a single job."""
 
-    research_question: str | None = Field(None, description="Research question")
     investigation_mode: str | None = Field(None, description="Investigation mode")
     result_summary: str | None = Field(None, description="Final result summary")
     error_message: str | None = Field(None, description="Error message if failed")
@@ -141,7 +221,8 @@ class JobDetailResponse(JobResponse):
 
 class _JobResponseFields(TypedDict):
     id: str
-    title: str
+    research_question: str
+    short_title: str | None
     description: str | None
     status: str
     created_at: datetime
@@ -173,6 +254,54 @@ async def get_job_by_id(
     return result.scalar_one_or_none()
 
 
+def _resolve_api_template(job_data: "JobCreate") -> tuple[str, str | None]:
+    """Compose research_question + description from a guided template.
+
+    In template mode the template owns the research question; any client-supplied
+    research_question/description are ignored, and additional_context (if any) is
+    appended. Raises HTTP 422 for unknown templates, version mismatches, or
+    invalid/missing structured inputs.
+    """
+    from openscientist.job_templates import (
+        TemplateValidationError,
+        get_job_template,
+        resolve_template_submission,
+    )
+
+    template = get_job_template(job_data.template_id)
+    if template is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown template_id: {job_data.template_id}",
+        )
+    if job_data.template_version and job_data.template_version != template.version:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Unsupported template_version '{job_data.template_version}' for "
+                f"'{template.id}'; current version is '{template.version}'"
+            ),
+        )
+    try:
+        resolution = resolve_template_submission(
+            template_id=job_data.template_id,
+            template_inputs=job_data.template_inputs,
+            research_question=None,
+        )
+    except TemplateValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    research_question = resolution.research_question
+    if job_data.additional_context and job_data.additional_context.strip():
+        research_question = (
+            f"{research_question}\n\nAdditional context: {job_data.additional_context.strip()}"
+        )
+    return research_question, resolution.description
+
+
 def _get_job_manager() -> JobManager:
     """Get the job manager instance."""
     # Import lazily to avoid circular import with web_app
@@ -192,7 +321,8 @@ def _job_response_fields(job: Job) -> _JobResponseFields:
     """Return common response fields shared by job response models."""
     return {
         "id": str(job.id),
-        "title": job.title,
+        "research_question": job.research_question,
+        "short_title": job.short_title,
         "description": job.description,
         "status": job.status,
         "created_at": job.created_at,
@@ -213,7 +343,6 @@ def _job_to_detail_response(job: Job) -> JobDetailResponse:
     """Convert Job model to JobDetailResponse."""
     return JobDetailResponse(
         **_job_response_fields(job),
-        research_question=job.title,
         investigation_mode=job.investigation_mode,
         result_summary=job.result_summary,
         error_message=job.error_message,
@@ -375,6 +504,14 @@ async def create_job(
 
     job_data, upload_files = await _parse_job_create_request(request)
 
+    # Guided templates compose the research question + methodology guidance
+    # server-side via the same resolver the web UI uses.
+    if job_data.template_id is not None:
+        research_question, description = _resolve_api_template(job_data)
+    else:
+        research_question = job_data.research_question or ""
+        description = job_data.description
+
     # Create job via JobManager (database + filesystem structure).
     job_uuid = uuid4()
     job_manager = _get_job_manager()
@@ -383,15 +520,15 @@ async def create_job(
             data_files = await _persist_uploaded_files(upload_files, Path(upload_tmp))
             job_manager.create_job(
                 job_id=str(job_uuid),
-                research_question=job_data.research_question,
+                research_question=research_question,
                 data_files=data_files,
                 max_iterations=job_data.max_iterations,
                 use_hypotheses=job_data.use_hypotheses,
                 auto_start=True,
                 investigation_mode=job_data.investigation_mode,
                 owner_id=str(user.id),
-                title=job_data.title,
-                description=job_data.description,
+                short_title=job_data.short_title,
+                description=description,
                 pdb_code=job_data.pdb_code,
                 space_group=job_data.space_group,
             )
@@ -580,60 +717,6 @@ async def cancel_job(
         ) from e
 
 
-@router.post("/{job_id}/regenerate-report", status_code=status.HTTP_202_ACCEPTED)
-async def regenerate_report(
-    job_id: str,
-    user: User = CURRENT_USER_DEP,
-    session: AsyncSession = SESSION_DEP,
-) -> dict[str, str]:
-    """
-    Regenerate the final report for a completed or failed job.
-
-    Re-runs only the report generation phase using the existing
-    knowledge state. The job status will change to 'generating_report'
-    while in progress.
-    """
-    job = await get_job_by_id(job_id, user, session)
-
-    if not job:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Job not found or access denied",
-        )
-
-    # Regenerate requires owner or edit-level share
-    if job.owner_id != user.id:
-        share_stmt = select(JobShare.permission_level).where(
-            JobShare.job_id == job.id,
-            JobShare.shared_with_user_id == user.id,
-        )
-        share_result = await session.execute(share_stmt)
-        permission = share_result.scalar_one_or_none()
-        if permission != "edit":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You need edit permission to regenerate the report",
-            )
-
-    if job.status not in ["completed", "failed"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Can only regenerate report for completed or failed jobs (current: '{job.status}')",
-        )
-
-    job_manager = _get_job_manager()
-    try:
-        job_manager.regenerate_report(str(job.id))
-        logger.info("Started report regeneration for job %s (user %s)", job.id, user.email)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        ) from e
-
-    return {"detail": "Report regeneration started", "job_id": str(job.id)}
-
-
 @router.get("/{job_id}/report")
 async def download_report(
     job_id: str,
@@ -662,35 +745,57 @@ async def download_report(
     # Look for report file
     job_dir = _get_jobs_dir() / str(job.id)
 
-    # Regenerate PDF from markdown if markdown exists
-    for md_name, pdf_name in [
-        ("final_report.md", "final_report.pdf"),
-        ("report.md", "report.pdf"),
-    ]:
-        md_path = job_dir / md_name
-        pdf_path = job_dir / pdf_name
-        if md_path.exists():
+    # Serve existing PDF if available (don't regenerate — avoids overwriting WeasyPrint PDF)
+    pdf_path = job_dir / "final_report.pdf"
+    if pdf_path.exists():
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=f"{(job.short_title or job.research_question[:50]).replace(' ', '_')}_final_report.pdf",
+        )
+
+    # Fallback: generate PDF from markdown via fpdf2 if no PDF exists yet
+    md_path = job_dir / "final_report.md"
+    if md_path.exists() and not pdf_path.exists():
+        try:
+            from openscientist.pdf_generator import markdown_to_pdf
+            from openscientist.report.processor import strip_figure_tags
+
+            raw_md = md_path.read_text(encoding="utf-8")
+            stripped = strip_figure_tags(raw_md)
+            stripped_path = job_dir / "_final_report_stripped.md"
+            stripped_path.write_text(stripped, encoding="utf-8")
             try:
-                from openscientist.pdf_generator import markdown_to_pdf
+                markdown_to_pdf(stripped_path, pdf_path)
+            finally:
+                stripped_path.unlink(missing_ok=True)
 
-                markdown_to_pdf(md_path, pdf_path)
-            except Exception:
-                logger.warning("Failed to regenerate %s", pdf_name, exc_info=True)
+            if pdf_path.exists():
+                return FileResponse(
+                    path=pdf_path,
+                    media_type="application/pdf",
+                    filename=f"{(job.short_title or job.research_question[:50]).replace(' ', '_')}_final_report.pdf",
+                )
+        except Exception as exc:
+            logger.warning(
+                "Failed to generate PDF from markdown for job %s: %s", job_id, exc, exc_info=True
+            )
 
-    # Try PDF first, then Markdown
+    # Try HTML, then markdown as last resort
     report_files = [
-        (job_dir / "final_report.pdf", "application/pdf"),
+        (job_dir / "final_report.html", "text/html"),
         (job_dir / "final_report.md", "text/markdown"),
         (job_dir / "report.pdf", "application/pdf"),
         (job_dir / "report.md", "text/markdown"),
     ]
 
+    download_label = (job.short_title or job.research_question[:50]).replace(" ", "_")
     for report_file, media_type in report_files:
         if report_file.exists():
             return FileResponse(
                 path=report_file,
                 media_type=media_type,
-                filename=f"{job.title.replace(' ', '_')}_{report_file.name}",
+                filename=f"{download_label}_{report_file.name}",
             )
 
     raise HTTPException(
@@ -743,8 +848,50 @@ async def download_artifacts(
 
     background_tasks.add_task(archive_path.unlink, missing_ok=True)
 
+    download_label = (job.short_title or job.research_question[:50]).replace(" ", "_")
     return FileResponse(
         path=archive_path,
         media_type="application/zip",
-        filename=f"{job.title.replace(' ', '_')}_artifacts.zip",
+        filename=f"{download_label}_artifacts.zip",
     )
+
+
+@templates_router.get("", response_model=list[JobTemplateSchema])
+async def list_job_templates_endpoint(
+    user: User = CURRENT_USER_DEP,
+) -> list[JobTemplateSchema]:
+    """List guided analysis templates and their input schemas.
+
+    Clients use this to discover available ``template_id`` values and the
+    structured ``template_inputs`` each one expects.
+    """
+    _ = user
+    from openscientist.job_templates import list_job_templates
+
+    return [
+        JobTemplateSchema(
+            id=template.id,
+            version=template.version,
+            name=template.name,
+            summary=template.summary,
+            default_max_iterations=template.default_max_iterations,
+            fields=[
+                TemplateFieldSchema(
+                    key=field.key,
+                    label=field.label,
+                    kind=field.kind,
+                    required=field.required,
+                    placeholder=field.placeholder,
+                    help_text=field.help_text,
+                    options=[
+                        TemplateFieldOptionSchema(value=option.value, label=option.label)
+                        for option in field.options
+                    ],
+                    default=field.default,
+                    rows=field.rows,
+                )
+                for field in template.fields
+            ],
+        )
+        for template in list_job_templates()
+    ]

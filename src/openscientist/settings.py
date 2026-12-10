@@ -61,6 +61,16 @@ class ProviderSettings(BaseSettings):
 
     # Model settings
     anthropic_model: str | None = Field(default=None, alias="ANTHROPIC_MODEL")
+    anthropic_chat_model: str | None = Field(
+        default=None,
+        alias="ANTHROPIC_CHAT_MODEL",
+        description=(
+            "Model used for in-page chat. Falls back to ANTHROPIC_MODEL if unset. "
+            "Useful when the discovery model rejects chat-style prompts under its "
+            "Usage Policy enforcement (e.g. Claude Opus 4.6 on Foundry); operators "
+            "can set this to a smaller / less-restrictive deployment such as Haiku."
+        ),
+    )
     anthropic_small_fast_model: str | None = Field(default=None, alias="ANTHROPIC_SMALL_FAST_MODEL")
     anthropic_default_sonnet_model: str | None = Field(
         default=None, alias="ANTHROPIC_DEFAULT_SONNET_MODEL"
@@ -211,7 +221,6 @@ class ProviderSettings(BaseSettings):
             "cborg": self._cborg_warnings,
             "vertex": self._vertex_warnings,
             "bedrock": self._bedrock_warnings,
-            "codex": lambda: [],
             "foundry": lambda: [],
         }
         warnings = warning_builders.get(
@@ -374,6 +383,11 @@ class AuthSettings(BaseSettings):
     # GitHub OAuth
     github_client_id: str | None = Field(default=None, alias="GITHUB_CLIENT_ID")
     github_client_secret: str | None = Field(default=None, alias="GITHUB_CLIENT_SECRET")
+
+    # ORCID OAuth
+    orcid_client_id: str | None = Field(default=None, alias="ORCID_CLIENT_ID")
+    orcid_client_secret: str | None = Field(default=None, alias="ORCID_CLIENT_SECRET")
+
     bootstrap_admin_emails: str | None = Field(default=None, alias="BOOTSTRAP_ADMIN_EMAILS")
 
     @staticmethod
@@ -417,6 +431,11 @@ class AuthSettings(BaseSettings):
         if self.github_client_secret and not self.github_client_id:
             errors.append("GITHUB_CLIENT_ID is required when GITHUB_CLIENT_SECRET is set")
 
+        if self.orcid_client_id and not self.orcid_client_secret:
+            errors.append("ORCID_CLIENT_SECRET is required when ORCID_CLIENT_ID is set")
+        if self.orcid_client_secret and not self.orcid_client_id:
+            errors.append("ORCID_CLIENT_ID is required when ORCID_CLIENT_SECRET is set")
+
         if errors:
             raise ValueError(
                 "OAuth configuration errors:\n" + "\n".join(f"  - {e}" for e in errors)
@@ -427,7 +446,7 @@ class AuthSettings(BaseSettings):
     @property
     def is_oauth_configured(self) -> bool:
         """Check if at least one OAuth provider is configured."""
-        return bool(self.google_client_id or self.github_client_id)
+        return bool(self.google_client_id or self.github_client_id or self.orcid_client_id)
 
     @property
     def bootstrap_admin_emails_set(self) -> set[str]:
@@ -506,6 +525,15 @@ class ContainerSettings(BaseSettings):
     executor_image: str = Field(
         default="openscientist-executor:latest", alias="OPENSCIENTIST_EXECUTOR_IMAGE"
     )
+    agent_image: str = Field(
+        default="openscientist-agent:latest",
+        alias="OPENSCIENTIST_AGENT_IMAGE",
+        description=(
+            "Docker image tag used to spawn per-job agent containers. Override to "
+            "point staging at separately-tagged images (e.g. openscientist-agent:staging) "
+            "without colliding with the prod :latest image."
+        ),
+    )
     executor_memory: str = Field(default="2g", alias="OPENSCIENTIST_EXECUTOR_MEMORY")
     executor_cpu: float = Field(default=0.5, alias="OPENSCIENTIST_EXECUTOR_CPU")
     executor_timeout: int = Field(default=120, alias="OPENSCIENTIST_EXECUTOR_TIMEOUT")
@@ -517,6 +545,12 @@ class ContainerSettings(BaseSettings):
         default=None,
         alias="OPENSCIENTIST_AGENT_NETWORK",
         description="Docker network for agent containers. Auto-detected from the web server container if not set.",
+    )
+    agent_platform: str | None = Field(
+        default=None,
+        alias="OPENSCIENTIST_AGENT_PLATFORM",
+        description="Docker platform for agent containers (e.g. linux/amd64). "
+        "Set to linux/amd64 on Apple Silicon to run x86_64 Phenix via Rosetta.",
     )
 
     # Host path mapping for sibling container volume mounts (executor containers)
@@ -541,6 +575,31 @@ class PhenixSettings(BaseSettings):
     )
 
     phenix_path: str | None = Field(default=None, alias="PHENIX_PATH")
+    phenix_host_path: str | None = Field(default=None, alias="PHENIX_HOST_PATH")
+
+    @staticmethod
+    def _validate_absolute_path(
+        value: str | None,
+        *,
+        env_name: str,
+        example: str,
+    ) -> str | None:
+        """Validate a configured filesystem path without requiring existence."""
+        if value is None or value == "":
+            return None
+
+        # Must be an absolute path
+        if not value.startswith("/"):
+            raise ValueError(
+                f"{env_name} must be an absolute path (starting with '/'), got: '{value}'\n"
+                f"  Example: {env_name}={example}"
+            )
+
+        # Must not contain path traversal
+        if ".." in value:
+            raise ValueError(f"{env_name} must not contain path traversal (..): '{value}'")
+
+        return value
 
     @field_validator("phenix_path")
     @classmethod
@@ -552,21 +611,21 @@ class PhenixSettings(BaseSettings):
         checked by `is_available` property to match the original behavior
         of phenix_setup.py where invalid paths return None rather than raise.
         """
-        if v is None or v == "":
-            return None
+        return cls._validate_absolute_path(
+            v,
+            env_name="PHENIX_PATH",
+            example="/opt/phenix-2.0-5936",
+        )
 
-        # Must be an absolute path
-        if not v.startswith("/"):
-            raise ValueError(
-                f"PHENIX_PATH must be an absolute path (starting with '/'), got: '{v}'\n"
-                f"  Example: PHENIX_PATH=/opt/phenix-1.21.2-5419"
-            )
-
-        # Must not contain path traversal
-        if ".." in v:
-            raise ValueError(f"PHENIX_PATH must not contain path traversal (..): '{v}'")
-
-        return v
+    @field_validator("phenix_host_path")
+    @classmethod
+    def validate_phenix_host_path(cls, v: str | None) -> str | None:
+        """Validate PHENIX_HOST_PATH format if set."""
+        return cls._validate_absolute_path(
+            v,
+            env_name="PHENIX_HOST_PATH",
+            example="/home/user/phenix-2.0-5936",
+        )
 
     @property
     def is_available(self) -> bool:
@@ -574,15 +633,15 @@ class PhenixSettings(BaseSettings):
         Check if Phenix is configured and available.
 
         This checks for actual existence on the filesystem, complementing
-        the format validation done by the validator.
+        the format validation done by the validator. Expects the Phenix
+        2.x install layout (`bin/phenix.about`).
         """
         if not self.phenix_path:
             return False
-        # Check directory exists and contains phenix_env.sh
         if not os.path.isdir(self.phenix_path):
             return False
-        env_script = os.path.join(self.phenix_path, "phenix_env.sh")
-        return os.path.exists(env_script)
+        about = os.path.join(self.phenix_path, "bin", "phenix.about")
+        return os.path.exists(about)
 
 
 class BerkeleyLabSettings(BaseSettings):
