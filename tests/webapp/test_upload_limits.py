@@ -67,7 +67,7 @@ def _host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     return host
 
 
-@pytest.mark.parametrize("route", ["nicegui", "api"])
+@pytest.mark.parametrize("route", ["nicegui", "api", "plans"])
 @pytest.mark.parametrize("sizes", [[2 * 1024 * 1024 + 1], [1048577, 1048576], [1] * 101])
 @pytest.mark.parametrize("declared_length", [None, "1"])
 async def test_upload_rejected_before_spooling_finishes(
@@ -107,8 +107,21 @@ async def test_upload_rejected_before_spooling_finishes(
                 return {"accepted": True}
 
             host.router.routes.insert(0, APIRoute("/api/v1/jobs", parse, methods=["POST"]))
+        if route == "plans":
+            # Exercise the plan endpoint's multipart parser without starting a plan.
+            from openscientist.api.endpoints.plans import PlanCreate, _parse_plan_request
+
+            async def parse_plan(request: Request) -> dict[str, bool]:
+                await _parse_plan_request(request, PlanCreate, "goal")
+                return {"accepted": True}
+
+            host.router.routes.insert(0, APIRoute("/api/v1/plans", parse_plan, methods=["POST"]))
         await browser.open("/")
-        path = uploads[0].props["url"] if route == "nicegui" else "/api/v1/jobs"
+        path = {
+            "nicegui": uploads[0].props["url"],
+            "api": "/api/v1/jobs",
+            "plans": "/api/v1/plans",
+        }[route]
         headers = {"content-type": "multipart/form-data; boundary=upload"}
         if declared_length is not None:
             headers["content-length"] = declared_length
