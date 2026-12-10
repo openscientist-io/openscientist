@@ -291,3 +291,28 @@ async def test_cost_visibility_migration_defaults_existing_rows_to_visible(
 
     async with test_engine.connect() as connection:
         await connection.run_sync(run)
+
+
+@pytest.mark.asyncio
+async def test_osai_switch_migration_defaults_existing_rows_to_off(
+    test_engine: AsyncEngine,
+) -> None:
+    migration = _migration(_MIGRATION.with_name("2026-12-10_1200_research_plans.py"))
+
+    def run(connection: Connection) -> None:
+        transaction = connection.begin()
+        try:
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.downgrade()
+                _insert_row(connection)
+                migration.upgrade()
+                assert connection.scalar(text("SELECT osai_enabled FROM admin_settings")) is False
+                connection.execute(text("UPDATE admin_settings SET osai_enabled = true"))
+                assert connection.scalar(text("SELECT osai_enabled FROM admin_settings")) is True
+                migration.downgrade()
+                assert "osai_enabled" not in (_table_columns(connection, "admin_settings") or set())
+        finally:
+            transaction.rollback()
+
+    async with test_engine.connect() as connection:
+        await connection.run_sync(run)

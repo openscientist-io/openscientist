@@ -26,11 +26,15 @@ PERSISTED_REPORT_FILES = frozenset(
 # shipped in its place.
 PROVENANCE_FILE = "provenance.json"
 
+# Where a job keeps the files it was launched with besides its data: the
+# reports of the jobs it builds on.
+INPUTS_DIR = "inputs"
+
 # A reader who has the job only because it is public never receives the owner's
-# uploads, their viewing copies, saved reports that may inline them, the
-# agent's raw tool output, which carries uploaded files verbatim, or the agent
-# container's log and final error.
-PUBLIC_WITHHELD_DIRS = frozenset({"data", "previews"})
+# uploads, their viewing copies, the reports of other jobs the job was launched
+# with, saved reports that may inline them, the agent's raw tool output, which
+# carries uploaded files verbatim, or the agent container's log and final error.
+PUBLIC_WITHHELD_DIRS = frozenset({"data", "previews", INPUTS_DIR})
 ITERATION_LOG_FILE = "claude_iterations.log"
 AGENT_CONTAINER_LOG_FILE = "agent-container.log"
 AGENT_ERROR_FILE = "agent-error.txt"

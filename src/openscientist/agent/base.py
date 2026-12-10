@@ -40,6 +40,9 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+#: The skills every job follows as its methodology.
+WORKFLOW_CATEGORY = "workflow"
+
 
 class AgentBackend(enum.Enum):
     """The coding-agent runtime (harness) that drives a job.

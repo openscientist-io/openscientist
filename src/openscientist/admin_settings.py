@@ -42,6 +42,7 @@ class AdminSettingsValues:
     updated_at: datetime
     updated_by: UUID | None
     show_job_costs: bool = True
+    osai_enabled: bool = False
 
 
 def _inf_or_none(value: float) -> float | None:
@@ -143,6 +144,7 @@ async def current_admin_settings() -> AdminSettingsValues:
             updated_at=row.updated_at,
             updated_by=row.updated_by,
             show_job_costs=row.show_job_costs,
+            osai_enabled=row.osai_enabled,
         )
 
 

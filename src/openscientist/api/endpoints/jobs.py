@@ -127,6 +127,14 @@ class JobResponse(BaseModel):
         None, description="Why a completed job stopped early at a budget limit, if it did"
     )
     is_public: bool = Field(False, description="Whether any signed-in user can read this job")
+    kind: str = Field(
+        "discovery",
+        description="discovery for a discovery job, plan for a job in which OSAI drafts a research plan",
+    )
+    parent_job_id: str | None = Field(
+        None,
+        description="The plan job this job was launched from",
+    )
 
 
 class JobListResponse(BaseModel):
@@ -182,6 +190,8 @@ class _JobResponseFields(TypedDict):
     queue_reason: str | None
     stop_note: str | None
     is_public: bool
+    kind: str
+    parent_job_id: str | None
 
 
 class JobVisibilityUpdate(BaseModel):
@@ -252,6 +262,8 @@ def _job_response_fields(job: Job, show_costs: bool) -> _JobResponseFields:
         "queue_reason": job.queue_reason if show_costs else hide_cost_amounts(job.queue_reason),
         "stop_note": job.stop_note if show_costs else hide_cost_amounts(job.stop_note),
         "is_public": job.is_public,
+        "kind": job.kind,
+        "parent_job_id": str(job.parent_job_id) if job.parent_job_id else None,
     }
 
 
@@ -596,7 +608,13 @@ async def get_job(
             detail="Job not found or access denied",
         )
 
-    return _job_to_detail_response(job, await _viewer_costs_visible(session, user))
+    response = _job_to_detail_response(job, await _viewer_costs_visible(session, user))
+    # A run names its plan only to a viewer who can open the plan, as its page does.
+    if job.parent_job_id is not None and (
+        (await session.execute(select(Job.id).where(Job.id == job.parent_job_id))).first() is None
+    ):
+        response.parent_job_id = None
+    return response
 
 
 @router.get("/{job_id}/status", response_model=JobStatusResponse)

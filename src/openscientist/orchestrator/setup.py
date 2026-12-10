@@ -11,10 +11,12 @@ import asyncio
 import logging
 import shutil
 import subprocess
+from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 from uuid import UUID
 
+from openscientist.artifact_packager import INPUTS_DIR
 from openscientist.async_tasks import create_background_task
 from openscientist.database.models import JobDataFile
 from openscientist.database.session import (
@@ -28,6 +30,7 @@ from openscientist.job_container.identity import (
     apply_job_ownership,
     apply_job_ownership_tree,
 )
+from openscientist.job_files import write_job_file
 from openscientist.knowledge_state import KnowledgeState
 
 logger = logging.getLogger(__name__)
@@ -103,6 +106,7 @@ def create_job(
     max_iterations: int,
     jobs_dir: Path = Path("jobs"),
     owner_id: str | None = None,
+    input_files: Mapping[str, bytes] | None = None,
 ) -> Path:
     """
     Create a new discovery job directory structure.
@@ -115,6 +119,9 @@ def create_job(
         jobs_dir: Base directory for jobs
         owner_id: UUID string of the job owner. The job's rows are written in
             the owner's session, or as the admin login when there is no owner.
+        input_files: What the job reads besides its data, such as the reports
+            of the runs it builds on, each written to ``inputs/<name>``. The
+            caller has read the content, so no path of another job is followed here.
 
     Returns:
         Path to job directory
@@ -143,6 +150,14 @@ def create_job(
     apply_job_ownership(job_dir / "data")
     (job_dir / "provenance").mkdir(exist_ok=True)
     apply_job_ownership(job_dir / "provenance")
+
+    if input_files:
+        inputs_dir = job_dir / INPUTS_DIR
+        inputs_dir.mkdir(exist_ok=True)
+        apply_job_ownership(inputs_dir)
+        for name, content in input_files.items():
+            write_job_file(job_dir, f"{INPUTS_DIR}/{name}", content)
+            apply_job_ownership(inputs_dir / name)
 
     data_paths: list[Path] = []
     if data_files:

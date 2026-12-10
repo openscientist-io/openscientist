@@ -18,7 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from openscientist.database.models import CostRecord, Job, JobDataFile, User
+from openscientist.database.models import CostRecord, Job, JobDataFile, ResearchPlan, User
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.settings import get_settings
 
@@ -34,6 +34,7 @@ _JOB_TABLES = (
     "feedback_history",
     "job_data_files",
     "cost_records",
+    "research_plans",
 )
 
 
@@ -80,6 +81,7 @@ async def jobs(test_engine: AsyncEngine) -> AsyncGenerator[_Jobs, None]:
                     file_size=1,
                 )
             )
+            session.add(ResearchPlan(job_id=job.id, catalog={}))
         session.add(
             CostRecord(
                 job_id=other.id,

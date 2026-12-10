@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -24,6 +24,13 @@ class Job(UUIDv7Mixin, Base):
     """Scientific analysis job."""
 
     __tablename__ = "jobs"
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('discovery', 'plan')", name="ck_jobs_kind"),
+        CheckConstraint(
+            "brief IS NULL OR octet_length(brief::text) <= 262144", name="ck_jobs_brief_size"
+        ),
+    )
 
     owner_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
@@ -49,6 +56,27 @@ class Job(UUIDv7Mixin, Base):
         Text,
         nullable=True,
         comment="User-provided job description",
+    )
+
+    kind: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        server_default="discovery",
+        comment="What the job runs: a discovery, or the OSAI planner (plan)",
+    )
+
+    parent_job_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Plan job this job was launched from",
+    )
+
+    brief: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="What the job was launched with beyond its question: its role in a plan",
     )
 
     use_hypotheses: Mapped[bool] = mapped_column(

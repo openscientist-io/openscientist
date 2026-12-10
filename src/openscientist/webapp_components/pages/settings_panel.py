@@ -69,6 +69,7 @@ _FIELDS: tuple[tuple[str, str, str, str, str], ...] = (
 )
 _AIRGAP = ("airgapped", "Air-gap")
 _COST_VISIBILITY = ("show_job_costs", "Show job costs to users")
+_OSAI = ("osai_enabled", "Research planning with OSAI")
 
 # The Font Awesome Free solid class for each field's icon, shown left of the
 # input. Every _FIELDS column and the air-gap switch must have an entry.
@@ -97,7 +98,7 @@ def _setting_icon(column: str) -> ui.icon:
     return ui.icon(_FIELD_ICONS[column], size="16px").style("color: rgba(0, 0, 0, 0.87)")
 
 
-_LABELS = {column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY)}
+_LABELS = {column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _OSAI)}
 _INT_COLUMNS = {column for column, *_, kind in _FIELDS if kind == "int"}
 _CHECK = re.compile(r"ck_admin_settings_([a-z0-9_]+)")
 
@@ -272,7 +273,7 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
         # The floor owns the switch, so a locked form never edits the row's value.
         fields = [
             field
-            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY)
+            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _OSAI)
             if not (floor and field[0] == "airgapped")
         ]
         changes: list[AdminSettingChange] = []
@@ -405,11 +406,13 @@ async def _render_settings(container: ui.column) -> None:
                         ).classes("text-xs text-gray-500")
 
             cost_visibility = ui.switch(_COST_VISIBILITY[1], value=current.show_job_costs)
+            osai_switch = ui.switch(_OSAI[1], value=current.osai_enabled)
 
             async def save() -> None:
                 try:
                     values = _collect(numbers, no_limit, switch)
                     values["show_job_costs"] = bool(cost_visibility.value)
+                    values["osai_enabled"] = bool(osai_switch.value)
                 except ValueError as exc:
                     ui.notify(str(exc), type="negative")
                     return

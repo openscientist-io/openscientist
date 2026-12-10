@@ -9,7 +9,8 @@ import logging
 import shutil
 import threading
 import time
-from collections.abc import Collection, Iterator
+import weakref
+from collections.abc import Collection, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ from openscientist.job.types import (
     AGENT_TIMEOUT_PREFIX,
     FailedPhase,
     JobInfo,
+    JobKind,
     JobStatus,
     JobStatusUpdateResult,
     completed_iterations,
@@ -157,8 +159,21 @@ class JobManager:
         # else may trigger one on an idle server.
         self._repick: threading.Timer | None = None
         self._repick_delays: Iterator[float] | None = None
+        self._plan_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
         logger.info("JobManager initialized: %s", self.jobs_dir)
+
+    def plan_lock(self, plan_job_id: str) -> asyncio.Lock:
+        """The lock under which runs of one research plan are launched, so that
+        two requests cannot both find a run unlaunched and start it twice. The
+        web is one process with one job manager, which makes the lock enough.
+        Hold the returned lock in a variable while using it."""
+        lock = self._plan_locks.get(plan_job_id)
+        if lock is None:
+            lock = self._plan_locks[plan_job_id] = asyncio.Lock()
+        return lock
 
     def recover_after_restart(self) -> None:
         """End the jobs whose container the previous web process lost, and start
@@ -217,6 +232,10 @@ class JobManager:
         space_group: str | None,
         llm_provider: str | None = None,
         llm_config: dict[str, Any] | None = None,
+        kind: JobKind = JobKind.DISCOVERY,
+        parent_job_id: str | None = None,
+        brief: dict[str, Any] | None = None,
+        plan_catalog: dict[str, Any] | None = None,
     ) -> UUID | None:
         owner_uuid = UUID(owner_id) if owner_id else None
         try:
@@ -233,6 +252,10 @@ class JobManager:
                 space_group=space_group,
                 llm_provider=llm_provider,
                 llm_config=llm_config,
+                kind=kind,
+                parent_job_id=UUID(parent_job_id) if parent_job_id else None,
+                brief=brief,
+                plan_catalog=plan_catalog,
             )
         except Exception as e:
             logger.error("Failed to create job in database: %s", e)
@@ -260,6 +283,7 @@ class JobManager:
         max_iterations: int,
         owner_id: str | None,
         owner_uuid: UUID | None,
+        input_files: Mapping[str, bytes] | None = None,
     ) -> None:
         try:
             create_job(
@@ -269,6 +293,7 @@ class JobManager:
                 max_iterations=max_iterations,
                 jobs_dir=self.jobs_dir,
                 owner_id=owner_id,
+                input_files=input_files,
             )
         except Exception as e:
             logger.error("Failed to initialize filesystem for job %s: %s", job_id, e)
@@ -290,10 +315,18 @@ class JobManager:
         description: str | None = None,
         pdb_code: str | None = None,
         space_group: str | None = None,
+        kind: JobKind = JobKind.DISCOVERY,
+        parent_job_id: str | None = None,
+        brief: dict[str, Any] | None = None,
+        plan_catalog: dict[str, Any] | None = None,
+        input_files: Mapping[str, bytes] | None = None,
     ) -> JobInfo:
-        """Create a new discovery job.
+        """Create a new job.
 
-        data_files may be empty for literature-only jobs.
+        data_files may be empty for literature-only jobs. ``parent_job_id`` and
+        ``brief`` tie a job to a research plan, ``plan_catalog`` is what a plan
+        job's planner may choose from, and ``input_files`` are written into the
+        job's ``inputs/`` under the names they are keyed by.
         """
         if await self.get_job(job_id) is not None:
             raise ValueError(f"Job {job_id} already exists")
@@ -325,6 +358,10 @@ class JobManager:
             space_group=space_group,
             llm_provider=llm_provider,
             llm_config=llm_config,
+            kind=kind,
+            parent_job_id=parent_job_id,
+            brief=brief,
+            plan_catalog=plan_catalog,
         )
 
         # Git init, file copies and the first knowledge-state save block, so
@@ -338,6 +375,7 @@ class JobManager:
             max_iterations=max_iterations,
             owner_id=owner_id,
             owner_uuid=owner_uuid,
+            input_files=input_files,
         )
 
         job_info = await self.get_job(job_id)

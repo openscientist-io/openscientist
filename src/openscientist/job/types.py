@@ -27,6 +27,14 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class JobKind(StrEnum):
+    """What a job runs."""
+
+    DISCOVERY = "discovery"
+    #: The OSAI planner, whose result is a research plan and not a report.
+    PLAN = "plan"
+
+
 class FailedPhase(StrEnum):
     """The phase a failed job failed in."""
 
@@ -86,6 +94,9 @@ class JobInfo:
     llm_provider: str | None = None
     llm_model: str | None = None
     is_public: bool = False
+    kind: JobKind = JobKind.DISCOVERY
+    #: The plan job this job was launched from.
+    parent_job_id: str | None = None
     #: The environment the run recorded (``jobs.version_info``): build, harness, container.
     version_info: dict[str, str] | None = None
 
@@ -96,7 +107,10 @@ class JobInfo:
 
     @property
     def report_regenerable(self) -> bool:
-        """Whether the job's findings are complete, so its report can be written again."""
+        """Whether the job's findings are complete, so its report can be written again.
+        A plan job writes no report."""
+        if self.kind is JobKind.PLAN:
+            return False
         return self.status is JobStatus.COMPLETED or (
             self.status is JobStatus.FAILED and self.failed_phase == FailedPhase.REPORT
         )
@@ -146,4 +160,6 @@ class JobInfo:
                 FailedPhase(job.failed_phase) if getattr(job, "failed_phase", None) else None
             ),
             is_public=bool(getattr(job, "is_public", False)),
+            kind=JobKind(getattr(job, "kind", None) or JobKind.DISCOVERY),
+            parent_job_id=(str(job.parent_job_id) if getattr(job, "parent_job_id", None) else None),
         )

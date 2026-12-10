@@ -77,6 +77,9 @@ class AdminSettings(Base):
     show_job_costs: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
     )
+    osai_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
