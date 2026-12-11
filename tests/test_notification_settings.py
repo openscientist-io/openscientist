@@ -16,8 +16,8 @@ from openscientist.database import get_session_ctx
 from openscientist.database.models import User
 from openscientist.database.rls import set_current_user
 from openscientist.webapp_components.components.notifications import (
-    _fetch_notification_settings,
     _set_notifications_enabled,
+    fetch_notification_settings,
 )
 
 
@@ -58,7 +58,7 @@ async def test_turning_notifications_off_and_on_is_saved(
 
     await _set_notifications_enabled(str(users.alice), False)
     assert not await _ntfy_enabled(test_engine, users.alice)
-    assert await _fetch_notification_settings(str(users.alice)) == (False, None)
+    assert await fetch_notification_settings(str(users.alice)) == (False, None)
 
     await _set_notifications_enabled(str(users.alice), True)
     assert await _ntfy_enabled(test_engine, users.alice)

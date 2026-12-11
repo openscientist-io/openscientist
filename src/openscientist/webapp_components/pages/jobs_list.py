@@ -1,7 +1,7 @@
 """Jobs list page."""
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -22,6 +22,7 @@ from openscientist.database.models import Job, JobShare, User
 from openscientist.database.models.finding import Finding
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_admin_session, get_session_ctx
+from openscientist.job.queue import QueueStanding, read_queue
 from openscientist.job.types import JobStatus, completed_iterations
 from openscientist.providers import check_provider_config
 from openscientist.webapp_components.components.banners import (
@@ -48,6 +49,10 @@ from openscientist.webapp_components.components.job_table import (
     render_status_cell_slot,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
+from openscientist.webapp_components.components.queue import (
+    queue_explanation,
+    queue_place_label,
+)
 from openscientist.webapp_components.utils import session_checked_timer
 
 logger = logging.getLogger(__name__)
@@ -200,11 +205,42 @@ async def _fetch_shared_jobs(current_user_id: str) -> list[tuple[Job, User, JobS
         return list(result.tuples().all())
 
 
+async def _queue_standings(
+    jobs: Iterable[Job], busy_job_ids: Callable[[], Collection[str]]
+) -> dict[UUID, QueueStanding]:
+    """The standing of each queued job in ``jobs``, none when the queue cannot
+    be read, so the list still loads."""
+    queued = [job.id for job in jobs if job.status == JobStatus.QUEUED.value]
+    if not queued:
+        return {}
+    try:
+        state = await read_queue(busy_job_ids())
+    except Exception:
+        logger.warning("Failed to read the queue for the jobs list", exc_info=True)
+        return {}
+    return {
+        job_id: standing
+        for job_id in queued
+        if (standing := state.standing(str(job_id))) is not None
+    }
+
+
+def _queue_cells(standing: QueueStanding | None, show_costs: bool) -> dict[str, object]:
+    if standing is None:
+        return {}
+    return {
+        "queue_place": queue_place_label(standing),
+        "queue_note": queue_explanation(standing, show_costs),
+    }
+
+
 def _owned_rows(
     db_jobs: list[Job],
     findings_counts: dict[UUID, int],
     spends: dict[UUID, float],
     show_costs: bool = True,
+    *,
+    standings: Mapping[UUID, QueueStanding],
 ) -> list[dict[str, Any]]:
     """Build owned-jobs table rows."""
     return [
@@ -219,6 +255,7 @@ def _owned_rows(
             **({"cost": format_spend(spends.get(job.id, 0.0))} if show_costs else {}),
             "created": job.created_at.isoformat()[:19],
             "is_public": job.is_public,
+            **_queue_cells(standings.get(job.id), show_costs),
             "can_share": True,
             "can_delete": True,
         }
@@ -232,6 +269,8 @@ def _shared_rows(
     current_user_is_admin: bool,
     spends: dict[UUID, float],
     show_costs: bool = True,
+    *,
+    standings: Mapping[UUID, QueueStanding],
 ) -> list[dict[str, Any]]:
     """Build shared-jobs table rows."""
     rows: list[dict[str, Any]] = []
@@ -250,6 +289,7 @@ def _shared_rows(
                 **({"cost": format_spend(spends.get(job.id, 0.0))} if show_costs else {}),
                 "created": job.created_at.isoformat()[:19],
                 "is_public": job.is_public,
+                **_queue_cells(standings.get(job.id), show_costs),
                 "can_share": False,
                 "can_delete": current_user_is_admin,
             }
@@ -311,6 +351,7 @@ async def _refresh_owned_jobs(
     badges_container: ui.element,
     badge_counts: dict[str, object],
     view: _JobList,
+    busy_job_ids: Callable[[], Collection[str]],
 ) -> None:
     """Refresh owned jobs table and summary badges."""
     try:
@@ -330,8 +371,9 @@ async def _refresh_owned_jobs(
         logger.error("Failed to load jobs: %s", exc, exc_info=True)
         view.show_load_error()
         return
+    standings = await _queue_standings(db_jobs, busy_job_ids)
     _render_badges(badges_container, db_jobs, spends, badge_counts, show_costs)
-    view.show(_owned_rows(db_jobs, findings_counts, spends, show_costs))
+    view.show(_owned_rows(db_jobs, findings_counts, spends, show_costs, standings=standings))
 
 
 async def _refresh_shared_jobs(
@@ -339,6 +381,7 @@ async def _refresh_shared_jobs(
     current_user_id: str,
     current_user_is_admin: bool,
     view: _JobList,
+    busy_job_ids: Callable[[], Collection[str]],
 ) -> None:
     """Refresh shared jobs table."""
     try:
@@ -357,7 +400,17 @@ async def _refresh_shared_jobs(
         logger.error("Failed to load shared jobs: %s", exc, exc_info=True)
         view.show_load_error()
         return
-    view.show(_shared_rows(shared_jobs, findings_counts, current_user_is_admin, spends, show_costs))
+    standings = await _queue_standings((job for job, _, _ in shared_jobs), busy_job_ids)
+    view.show(
+        _shared_rows(
+            shared_jobs,
+            findings_counts,
+            current_user_is_admin,
+            spends,
+            show_costs,
+            standings=standings,
+        )
+    )
 
 
 def _render_load_error(marker: str) -> ui.label:
@@ -472,6 +525,7 @@ async def jobs_page() -> None:
                     badges_container=badges_container,
                     badge_counts=owned_badge_counts,
                     view=my_jobs,
+                    busy_job_ids=lambda: job_manager.busy_job_ids(),
                 )
 
             my_jobs_table.on(
@@ -526,6 +580,7 @@ async def jobs_page() -> None:
                     current_user_id=current_user_id,
                     current_user_is_admin=current_user_is_admin,
                     view=shared_jobs,
+                    busy_job_ids=lambda: job_manager.busy_job_ids(),
                 )
 
             shared_jobs_table.on(

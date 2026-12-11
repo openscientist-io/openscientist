@@ -801,6 +801,13 @@ class JobManager:
         """Count tracked jobs, including those paused for feedback, which keep their container."""
         return len(self._running_jobs)
 
+    def busy_job_ids(self) -> frozenset[str]:
+        """The jobs holding a slot, which each pick counts and skips.
+
+        Read without the lock, which a pick holds across database calls, so an
+        event loop calling this never waits on one."""
+        return frozenset(self._running_jobs)
+
     async def get_job_summary(self) -> dict[str, Any]:
         """Get a summary of all jobs, without user filtering."""
         jobs = await self.list_jobs()

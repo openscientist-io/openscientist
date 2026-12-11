@@ -4,7 +4,8 @@ The job table's rows the web process reads and writes.
 
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -188,33 +189,89 @@ async def get_notification_target(job_id: str) -> JobStatusUpdateResult:
     return result
 
 
+@dataclass(frozen=True)
+class QueuedJob:
+    """A queued job with the values the scheduler orders it by."""
+
+    job_id: str
+    owner_email: str | None
+    is_priority: bool
+    slot_seconds: float
+    created_at: datetime
+    queue_reason: str | None
+
+
+_QUEUE_ORDER = """
+    WITH since AS (SELECT now() - CAST(:window AS interval) AS t),
+    usage AS (
+        SELECT owner_id,
+               sum(extract(epoch FROM coalesce(ended_at, now()) - greatest(started_at, t)))
+                   AS seconds
+        FROM jobs, since
+        WHERE started_at IS NOT NULL AND coalesce(ended_at, now()) > t
+        GROUP BY owner_id
+    )
+    SELECT j.id, o.email, coalesce(o.is_priority, false) AS is_priority,
+           coalesce(u.seconds, 0) AS seconds, j.created_at, j.queue_reason
+    FROM jobs j
+    LEFT JOIN users o ON o.id = j.owner_id
+    LEFT JOIN usage u ON u.owner_id = j.owner_id
+    WHERE j.status = 'queued' AND NOT (j.id::text = ANY(CAST(:exclude AS text[])))
+    ORDER BY coalesce(o.is_priority, false) DESC, coalesce(u.seconds, 0), j.created_at, j.id
+"""
+
+
 async def next_queued_job(window: timedelta, exclude: Collection[str]) -> str | None:
-    """The queued job to start next: a priority owner's job goes ahead of every
-    other, then the owner whose jobs held a slot for the fewest seconds in
-    ``window``, running ones up to now, and among equals the oldest job goes
-    first. Jobs in ``exclude`` already have a thread (thread-safe)."""
+    """The queued job to start next, the head of :func:`queued_jobs` (thread-safe)."""
+    async with _job_session(None) as session:
+        job_id = await session.scalar(
+            text(_QUEUE_ORDER + " LIMIT 1"), {"window": window, "exclude": list(exclude)}
+        )
+    return None if job_id is None else str(job_id)
+
+
+async def queued_jobs(window: timedelta, exclude: Collection[str]) -> list[QueuedJob]:
+    """The queued jobs in the order the scheduler starts them: a priority
+    owner's job goes ahead of every other, then the owner whose jobs held a
+    slot for the fewest seconds in ``window``, running ones up to now, and
+    among equals the oldest job goes first. Jobs in ``exclude`` already have a
+    thread (thread-safe)."""
+    async with _job_session(None) as session:
+        rows = await session.execute(
+            text(_QUEUE_ORDER), {"window": window, "exclude": list(exclude)}
+        )
+        return [
+            QueuedJob(
+                job_id=str(row.id),
+                owner_email=row.email,
+                is_priority=row.is_priority,
+                slot_seconds=float(row.seconds),
+                created_at=row.created_at,
+                queue_reason=row.queue_reason,
+            )
+            for row in rows
+        ]
+
+
+async def finished_slot_hold_quartiles(since: timedelta) -> tuple[int, float, float]:
+    """How many jobs ended a slot hold within ``since``, with the lower and
+    upper quartile of those holds in seconds (thread-safe)."""
     stmt = text(
         """
-        WITH since AS (SELECT now() - CAST(:window AS interval) AS t),
-        usage AS (
-            SELECT owner_id,
-                   sum(extract(epoch FROM coalesce(ended_at, now()) - greatest(started_at, t)))
-                       AS seconds
-            FROM jobs, since
-            WHERE started_at IS NOT NULL AND coalesce(ended_at, now()) > t
-            GROUP BY owner_id
-        )
-        SELECT j.id FROM jobs j
-        LEFT JOIN users o ON o.id = j.owner_id
-        LEFT JOIN usage u ON u.owner_id = j.owner_id
-        WHERE j.status = 'queued' AND NOT (j.id::text = ANY(CAST(:exclude AS text[])))
-        ORDER BY coalesce(o.is_priority, false) DESC, coalesce(u.seconds, 0), j.created_at
-        LIMIT 1
+        SELECT count(*) AS holds,
+               percentile_cont(0.25) WITHIN GROUP (ORDER BY seconds) AS low_quartile,
+               percentile_cont(0.75) WITHIN GROUP (ORDER BY seconds) AS high_quartile
+        FROM (
+            SELECT extract(epoch FROM ended_at - started_at) AS seconds
+            FROM jobs
+            WHERE started_at IS NOT NULL AND ended_at > started_at
+              AND ended_at > now() - CAST(:since AS interval)
+        ) holds
         """
     )
     async with _job_session(None) as session:
-        job_id = await session.scalar(stmt, {"window": window, "exclude": list(exclude)})
-    return None if job_id is None else str(job_id)
+        row = (await session.execute(stmt, {"since": since})).one()
+    return int(row.holds), float(row.low_quartile or 0.0), float(row.high_quartile or 0.0)
 
 
 async def list_jobs(

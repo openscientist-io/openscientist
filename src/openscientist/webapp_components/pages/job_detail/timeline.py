@@ -30,6 +30,7 @@ from openscientist.webapp_components.pages.job_detail.common import (
 from openscientist.webapp_components.pages.job_detail.feedback import _refresh_feedback_panel
 from openscientist.webapp_components.pages.job_detail.iterations import ITERATION_STYLES, _Timeline
 from openscientist.webapp_components.pages.job_detail.prompt import render_research_question
+from openscientist.webapp_components.pages.job_detail.queue import render_queue_panel
 from openscientist.webapp_components.utils import (
     is_client_connected,
     session_checked_timer,
@@ -339,6 +340,7 @@ async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]
         await _refresh_cost_visibility(context, render_job_stats)
 
     render_job_stats()
+    start_queue_polling = await render_queue_panel(context)
     _render_research_question_card(context)
     ui.label("Investigation Timeline").classes("text-h6 font-bold mb-2")
     timeline = _Timeline(context)
@@ -366,5 +368,6 @@ async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]
         else:
             callback = refresh_cost_visibility
         stats_timer_holder["timer"] = session_checked_timer(2.0, callback, context.user_id)
+        start_queue_polling()
 
     return start_polling
