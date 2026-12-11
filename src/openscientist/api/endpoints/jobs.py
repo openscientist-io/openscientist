@@ -240,12 +240,13 @@ def _review_response_for_job(
 ) -> JobReviewResponse:
     """Build review response metadata from the canonical review artifact."""
     metadata = read_review_metadata(job_dir)
+    filename = metadata.get("filename")
     size_bytes = metadata.get("size_bytes")
     return JobReviewResponse(
         id=str(job.id),
         status=job.status,
         review_available=bool(metadata.get("available", False)),
-        filename=metadata.get("filename") if isinstance(metadata.get("filename"), str) else None,
+        filename=filename if isinstance(filename, str) else None,
         size_bytes=size_bytes if isinstance(size_bytes, int) else None,
         tool_calls=tool_calls,
     )
