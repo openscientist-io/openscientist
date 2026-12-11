@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from openscientist.admin.approvals import auto_approves
 from openscientist.admin_settings import current_admin_settings
 from openscientist.database.models import Administrator, OAuthAccount, Session, User
 from openscientist.settings import get_settings
@@ -57,7 +58,7 @@ async def _maybe_bootstrap_admin(
     existing_admin = result.scalar_one_or_none()
 
     # Bootstrap admins are always approved to start jobs.
-    user.is_approved = True
+    user.mark_approved()
 
     if existing_admin:
         logger.info(
@@ -74,6 +75,17 @@ async def _maybe_bootstrap_admin(
     db.add(Administrator(user_id=user.id, notes=notes))
     logger.info("Bootstrap admin granted to user %s (%s)", user.id, normalized_email)
     return True
+
+
+async def _maybe_auto_approve(user: User, email: str, email_verified: bool | None) -> None:
+    """Approve a pending account whose verified email is in an auto-approve
+    domain, unless an admin removed its approval."""
+    if user.is_approved or user.approval_removed_at is not None:
+        return
+    domains = (await current_admin_settings()).auto_approve_email_domains
+    if auto_approves(email, email_verified, domains):
+        user.mark_approved()
+        logger.info("Auto-approved user %s by email domain", user.id)
 
 
 async def create_or_update_user(
@@ -160,6 +172,7 @@ async def create_or_update_user(
         email_verified=email_verified,
         auth_provider=auth_provider or provider,
     )
+    await _maybe_auto_approve(user, email=email, email_verified=email_verified)
 
     await db.commit()
     await db.refresh(user)

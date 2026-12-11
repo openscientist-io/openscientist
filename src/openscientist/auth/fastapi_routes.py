@@ -191,7 +191,7 @@ async def mock_admin_oauth_login(request: Request) -> RedirectResponse:
             refresh_token=None,
             email_verified=user_info.get("email_verified"),
         )
-        user.is_approved = True
+        user.mark_approved()
         user_id = user.id
         user_email = user.email
         _, session_token = await create_session(db, str(user_id))
@@ -598,11 +598,8 @@ async def redeem_review_token(
 
         random_hex = secrets.token_hex(8)
         anon_email = f"reviewer-{random_hex}@review.local"
-        anon_user = User(
-            email=anon_email,
-            name=review_token.label,
-            is_approved=True,
-        )
+        anon_user = User(email=anon_email, name=review_token.label)
+        anon_user.mark_approved()
         db.add(anon_user)
         await db.flush()
 

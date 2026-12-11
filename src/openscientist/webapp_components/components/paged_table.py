@@ -7,7 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from nicegui import ui
 from nicegui.events import GenericEventArguments
@@ -62,7 +62,7 @@ class PagedTable:
     """A ``ui.table`` showing the page ``load`` returns for the text in the
     search box above it, or ``empty_message`` while there are no rows at all.
     ``setup`` adds the slots and event handlers to the table when it is
-    created."""
+    created. With ``selection`` the ticked rows stay ticked across pages."""
 
     def __init__(
         self,
@@ -75,6 +75,7 @@ class PagedTable:
         error_message: str,
         setup: Callable[[ui.table], None] | None = None,
         dense: bool = False,
+        selection: Literal["single", "multiple"] | None = None,
     ) -> None:
         self._load = load
         self._columns = columns
@@ -83,6 +84,7 @@ class PagedTable:
         self._error_message = error_message
         self._setup = setup
         self._dense = dense
+        self._selection = selection
         self._page = 1
         self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
         self._search = ""
@@ -102,6 +104,16 @@ class PagedTable:
     async def reload(self) -> None:
         """Show the current page again, or the last one when rows went away under it."""
         await self._show(self._page, self._rows_per_page)
+
+    @property
+    def selected(self) -> list[dict[str, object]]:
+        """The ticked rows, from every page shown since the last clear."""
+        return [] if self._table is None else list(self._table.selected)
+
+    def clear_selection(self) -> None:
+        """Untick every row."""
+        if self._table is not None:
+            self._table.selected = []
 
     async def _on_request(self, event: GenericEventArguments) -> None:
         pagination = event.args.get("pagination") if isinstance(event.args, dict) else None
@@ -155,6 +167,8 @@ class PagedTable:
         table.props(f':rows-per-page-options="{list(ROWS_PER_PAGE_OPTIONS)}"')
         if self._dense:
             table.props("dense")
+        if self._selection is not None:
+            table.set_selection(self._selection)
         if self._setup is not None:
             self._setup(table)
         table.on("request", self._on_request, args=["pagination"])

@@ -29,7 +29,6 @@ from openscientist.webapp_components.pages.admin import (
     admin_page,
     delete_user,
     revoke_review_token,
-    set_user_approval_status,
     set_user_priority_status,
 )
 from openscientist.webapp_components.utils.container_dashboard import (
@@ -396,85 +395,6 @@ async def test_orphaned_jobs_sorted_by_creation(db_session: AsyncSession):
     # Newest should be first
     assert sorted_jobs[0].research_question == "Job 2"
     assert sorted_jobs[-1].research_question == "Job 0"
-
-
-@pytest.mark.asyncio
-async def test_set_user_approval_status_can_remove_approval(db_session: AsyncSession):
-    """Admin helper can remove approval from an approved user."""
-
-    user = User(
-        email="approved@example.com",
-        name="Approved User",
-        is_approved=True,
-    )
-    db_session.add(user)
-    await db_session.commit()
-    await db_session.refresh(user)
-
-    success, message = await set_user_approval_status(db_session, user.id, is_approved=False)
-
-    assert success is True
-    assert message == "User approval removed successfully"
-
-    await db_session.refresh(user)
-    assert user.is_approved is False
-
-
-@pytest.mark.asyncio
-async def test_set_user_approval_status_rejects_self_unapprove(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-):
-    """Admin helper should reject removing approval from the current user."""
-
-    user = User(
-        email="self@example.com",
-        name="Self User",
-        is_approved=True,
-    )
-    db_session.add(user)
-    await db_session.commit()
-    await db_session.refresh(user)
-
-    monkeypatch.setattr(
-        "openscientist.webapp_components.pages.admin.get_current_user_id",
-        lambda: str(user.id),
-    )
-
-    success, message = await set_user_approval_status(db_session, user.id, is_approved=False)
-
-    assert success is False
-    assert message == "You cannot remove your own approval"
-
-    await db_session.refresh(user)
-    assert user.is_approved is True
-
-
-@pytest.mark.asyncio
-async def test_set_user_approval_status_noop_when_already_pending(db_session: AsyncSession):
-    """Admin helper should report noop when user is already pending."""
-
-    user = User(
-        email="pending@example.com",
-        name="Pending User",
-        is_approved=False,
-    )
-    db_session.add(user)
-    await db_session.commit()
-    await db_session.refresh(user)
-
-    success, message = await set_user_approval_status(db_session, user.id, is_approved=False)
-
-    assert success is False
-    assert message == "User is already pending"
-
-
-@pytest.mark.asyncio
-async def test_set_user_approval_status_handles_missing_user(db_session: AsyncSession):
-    """Admin helper should return not found for unknown user IDs."""
-    success, message = await set_user_approval_status(db_session, uuid4(), is_approved=False)
-
-    assert success is False
-    assert message == "User not found"
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings
 from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 
+from openscientist.admin.approvals import parse_email_domains
 from openscientist.admin.usage_hints import Hint, load_hints
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings
 from openscientist.auth import get_current_user_id, is_current_user_admin
@@ -69,6 +70,7 @@ _FIELDS: tuple[tuple[str, str, str, str, str], ...] = (
 )
 _AIRGAP = ("airgapped", "Air-gap")
 _COST_VISIBILITY = ("show_job_costs", "Show job costs to users")
+_AUTO_APPROVE = ("auto_approve_email_domains", "Auto-approve email domains")
 
 # The Font Awesome Free solid class for each field's icon, shown left of the
 # input. Every _FIELDS column and the air-gap switch must have an entry.
@@ -89,6 +91,7 @@ _FIELD_ICONS: dict[str, str] = {
     "scheduler_window_hours": "fa-solid fa-clock",
     "session_duration_days": "fa-solid fa-user-clock",
     "airgapped": "fa-solid fa-plug-circle-xmark",
+    "auto_approve_email_domains": "fa-solid fa-user-check",
 }
 
 
@@ -97,7 +100,9 @@ def _setting_icon(column: str) -> ui.icon:
     return ui.icon(_FIELD_ICONS[column], size="16px").style("color: rgba(0, 0, 0, 0.87)")
 
 
-_LABELS = {column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY)}
+_LABELS = {
+    column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _AUTO_APPROVE)
+}
 _INT_COLUMNS = {column for column, *_, kind in _FIELDS if kind == "int"}
 _CHECK = re.compile(r"ck_admin_settings_([a-z0-9_]+)")
 
@@ -156,11 +161,14 @@ def _description_for(column: str) -> str:
 
 
 def _value_text(value: object) -> str:
-    """The text form of a value, no limit for None and on or off for the switch."""
+    """The text form of a value, no limit for None, on or off for the switch,
+    and a list's entries comma-separated or none."""
     if value is None:
         return "no limit"
     if isinstance(value, bool):
         return "on" if value else "off"
+    if isinstance(value, list):
+        return ", ".join(value) or "none"
     return str(value)
 
 
@@ -272,7 +280,7 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
         # The floor owns the switch, so a locked form never edits the row's value.
         fields = [
             field
-            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY)
+            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _AUTO_APPROVE)
             if not (floor and field[0] == "airgapped")
         ]
         changes: list[AdminSettingChange] = []
@@ -406,10 +414,31 @@ async def _render_settings(container: ui.column) -> None:
 
             cost_visibility = ui.switch(_COST_VISIBILITY[1], value=current.show_job_costs)
 
+            ui.label("Sign-up").classes("text-subtitle2 font-bold text-gray-700 mt-4")
+            with ui.column().classes("w-full gap-0"):
+                domains = (
+                    ui.input(
+                        label=_AUTO_APPROVE[1],
+                        value=", ".join(current.auto_approve_email_domains),
+                        placeholder="example.edu, lab.example.org",
+                    )
+                    .props("outlined dense")
+                    .classes("w-full")
+                )
+                with domains.add_slot("before"):
+                    _setting_icon(_AUTO_APPROVE[0])
+                ui.label(
+                    "Accounts signing in with a provider-verified email at one of these "
+                    "domains are approved without waiting for an admin. Pending accounts "
+                    "are approved at their next sign-in, except those whose approval an "
+                    "admin removed. Empty turns this off."
+                ).classes("text-xs text-gray-500")
+
             async def save() -> None:
                 try:
                     values = _collect(numbers, no_limit, switch)
                     values["show_job_costs"] = bool(cost_visibility.value)
+                    values[_AUTO_APPROVE[0]] = parse_email_domains(domains.value or "")
                 except ValueError as exc:
                     ui.notify(str(exc), type="negative")
                     return

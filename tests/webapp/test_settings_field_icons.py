@@ -207,8 +207,12 @@ async def test_every_settings_field_shows_its_icon_left_of_the_input(
     assert sent == _EXPECTED_ICONS
 
 
-def test_every_settings_field_and_the_air_gap_switch_map_to_an_icon() -> None:
-    """The icon map covers _FIELDS and the air-gap switch exactly, so a new
-    field without an icon fails the test instead of rendering blank."""
-    columns = {column for column, *_ in settings_panel._FIELDS} | {settings_panel._AIRGAP[0]}
+def test_every_settings_field_and_switch_maps_to_an_icon() -> None:
+    """The icon map covers _FIELDS, the air-gap switch and the auto-approve
+    domains exactly, so a new field without an icon fails the test instead of
+    rendering blank."""
+    columns = {column for column, *_ in settings_panel._FIELDS} | {
+        settings_panel._AIRGAP[0],
+        settings_panel._AUTO_APPROVE[0],
+    }
     assert columns == set(settings_panel._FIELD_ICONS)

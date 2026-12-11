@@ -422,7 +422,7 @@ async def jobs_page() -> None:
     if not is_configured:
         render_config_error_banner(provider_name, config_errors)
     if not can_start_jobs:
-        render_pending_approval_notice()
+        await render_pending_approval_notice(current_user_id)
 
     with ui.row().classes("w-full items-start no-wrap"):
         badges_container = ui.row().classes("grow")

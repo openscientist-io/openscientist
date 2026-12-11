@@ -389,6 +389,7 @@ def test_every_setting_column_has_a_form_field() -> None:
     form = {column for column, *_ in settings_panel._FIELDS} | {
         settings_panel._AIRGAP[0],
         settings_panel._COST_VISIBILITY[0],
+        settings_panel._AUTO_APPROVE[0],
     }
     assert form == columns
 
@@ -620,6 +621,7 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
         mock_ui.number.return_value.classes.return_value.value = 5
         mock_ui.checkbox.return_value.value = True
         mock_ui.switch.return_value.value = True
+        mock_ui.input.return_value.props.return_value.classes.return_value.value = "Uni.Example"
         await on_click()
 
     assert mock_ui.notify.call_args.kwargs["type"] == "positive"
@@ -634,6 +636,8 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
     assert ("Agent CPU", "2.0", "5.0") in pairs
     assert ("Job cost limit", "12.5", "no limit") in pairs
     assert ("Air-gap", "off", "on") in pairs
+    assert row.auto_approve_email_domains == ["uni.example"]
+    assert ("Auto-approve email domains", "none", "uni.example") in pairs
 
 
 @pytest.mark.asyncio
@@ -695,6 +699,7 @@ async def test_a_rejected_save_changes_nothing(
         mock_ui.number.return_value.classes.return_value.value = 0
         mock_ui.checkbox.return_value.value = True
         mock_ui.switch.return_value.value = True
+        mock_ui.input.return_value.props.return_value.classes.return_value.value = ""
         await on_click()
 
     assert mock_ui.notify.call_args.kwargs["type"] == "negative"

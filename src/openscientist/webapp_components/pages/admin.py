@@ -11,10 +11,22 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import app, ui
+from nicegui.events import GenericEventArguments
 from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin.administrators import grant_admin, revoke_admin
+from openscientist.admin.approvals import (
+    APPROVAL_WINDOW,
+    PendingAccount,
+    PendingSummary,
+    approve_users,
+    describe_wait,
+    email_domain,
+    pending_accounts,
+    pending_summary,
+    remove_approval,
+)
 from openscientist.admin.orphan_jobs import (
     assign_orphaned_job,
     count_orphaned_jobs,
@@ -63,51 +75,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def set_user_approval_status(
-    session: AsyncSession, user_id: UUID, is_approved: bool
-) -> tuple[bool, str]:
-    """
-    Update a user's approval flag.
-
-    Args:
-        session: Admin database session
-        user_id: User to update
-        is_approved: Desired approval state
-
-    Returns:
-        Tuple of (success, message)
-    """
-    stmt = select(User).where(User.id == user_id)
-    result = await session.execute(stmt)
-    user = result.scalar_one_or_none()
-
-    if not user:
-        return False, "User not found"
-
-    # Prevent admins from removing their own approval status.
-    current_user_id: str | None = None
-    if not is_approved:
-        try:
-            current_user_id = get_current_user_id()
-        except (RuntimeError, AssertionError, AttributeError):
-            # Not all call paths/tests have a request-scoped NiceGUI storage context.
-            logger.debug("Current user ID unavailable during approval update", exc_info=True)
-
-    if not is_approved and current_user_id == str(user.id):
-        return False, "You cannot remove your own approval"
-
-    if bool(user.is_approved) == is_approved:
-        state = "approved" if is_approved else "pending"
-        return False, f"User is already {state}"
-
-    user.is_approved = is_approved
-    await session.commit()
-
-    if is_approved:
-        return True, "User approved successfully"
-    return True, "User approval removed successfully"
-
-
 async def set_user_priority_status(
     session: AsyncSession, user_id: UUID, is_priority: bool
 ) -> tuple[bool, str]:
@@ -149,6 +116,10 @@ async def admin_page() -> None:
         with ui.tabs().classes("w-full") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
             users_tab = ui.tab("Users", icon="people")
+            pending_tab = ui.tab("Pending Approval", icon="how_to_reg")
+            with pending_tab:
+                pending_badge = ui.badge(color="orange").props("floating")
+                pending_badge.set_visibility(False)
             feedback_tab = ui.tab("Feedback", icon="feedback")
             with feedback_tab:
                 unread_badge = ui.badge(color="red").props("floating")
@@ -163,11 +134,16 @@ async def admin_page() -> None:
             # Orphaned Jobs Panel (deferred, filled below)
             orphaned_panel = ui.tab_panel(orphaned_tab)
 
-            # Users Panel (default tab, loaded before the page is sent). Any
-            # ui.timer created before this await would make NiceGUI send the
-            # page early, so the deferred panels' timers come after it.
+            def show_pending_count(count: int) -> None:
+                pending_badge.set_text(str(count))
+                pending_badge.set_visibility(count > 0)
+
+            # Before any ui.timer, which would make NiceGUI send the page early.
+            approval_tables = ApprovalTables(show_pending_count)
             with ui.tab_panel(users_tab):
-                await render_users_panel()
+                await render_users_panel(approval_tables)
+            with ui.tab_panel(pending_tab):
+                await render_pending_panel(approval_tables)
 
             with orphaned_panel:
                 ui.timer(0.1, render_orphaned_jobs_panel, once=True)
@@ -476,43 +452,47 @@ async def _build_admin_user_rows(session: Any, users: list[User]) -> list[dict[s
     ]
 
 
+async def _approve_accounts(
+    user_ids: list[UUID], on_changed: Callable[[], Awaitable[None]]
+) -> None:
+    """Approve ``user_ids`` on the caller's own session, which Postgres checks."""
+    actor_id = await admin_user_id()
+    if actor_id is None:
+        return
+    try:
+        success, message = await approve_users(actor_id, user_ids)
+    except Exception as ex:
+        logger.error("Error approving users %s: %s", user_ids, ex, exc_info=True)
+        ui.notify("Failed to approve. Check server logs.", color="negative")
+        return
+    ui.notify(message, color="positive" if success else "info")
+    if success:
+        await on_changed()
+
+
 async def _handle_approval_update(
     e: Any, is_approved: bool, reload_users: Callable[[], Awaitable[None]]
 ) -> None:
-    access = await admin_access()
-    if access is None:
-        return
-    user_id = e.args.get("id")
-    if not user_id:
-        ui.notify("Invalid user selection", color="negative")
-        return
-
     try:
-        target = UUID(user_id)
-        async with access.session() as session:
-            success, message = await set_user_approval_status(
-                session, target, is_approved=is_approved
-            )
-        ui.notify(message, color="positive" if success else "info")
-        if success:
-            await reload_users()
-    except ValueError:
+        target = UUID(e.args.get("id"))
+    except (TypeError, ValueError):
         ui.notify("Invalid user selection", color="negative")
+        return
+    if is_approved:
+        await _approve_accounts([target], reload_users)
+        return
+    actor_id = await admin_user_id()
+    if actor_id is None:
+        return
+    try:
+        success, message = await remove_approval(actor_id, target)
     except Exception as ex:
-        action = "approve" if is_approved else "unapprove"
-        logger.error(
-            "Error trying to %s user %s: %s",
-            action,
-            user_id,
-            ex,
-            exc_info=True,
-        )
-        error_message = (
-            "Failed to approve user. Check server logs."
-            if is_approved
-            else "Failed to remove user approval. Check server logs."
-        )
-        ui.notify(error_message, color="negative")
+        logger.error("Error removing the approval of user %s: %s", target, ex, exc_info=True)
+        ui.notify("Failed to remove user approval. Check server logs.", color="negative")
+        return
+    ui.notify(message, color="positive" if success else "info")
+    if success:
+        await reload_users()
 
 
 async def _handle_priority_update(
@@ -846,9 +826,29 @@ async def _admin_user_page(
     return TablePage(await _build_admin_user_rows(session, list(page.scalars())), total)
 
 
-async def render_users_panel() -> None:
+class ApprovalTables:
+    """The admin tables showing whether accounts are approved, reloaded
+    together after any change to a user, with the pending count shown by
+    ``show_pending_count``."""
+
+    def __init__(self, show_pending_count: Callable[[int], None] | None = None) -> None:
+        self.show_pending_count = show_pending_count or (lambda _count: None)
+        self._tables: list[PagedTable] = []
+
+    def add(self, table: PagedTable) -> None:
+        """Reload ``table`` after every change."""
+        self._tables.append(table)
+
+    async def changed(self) -> None:
+        """Show every table again after a user changed."""
+        for table in self._tables:
+            await table.reload()
+
+
+async def render_users_panel(tables: ApprovalTables | None = None) -> None:
     """Render the users management panel."""
     current_user_id = _get_admin_current_user_id()
+    approval_tables = tables or ApprovalTables()
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         access = await admin_access()
@@ -869,9 +869,126 @@ async def render_users_panel() -> None:
             search_placeholder="Search users by name or email",
             empty_message="No other users found." if current_user_id else "No users found.",
             error_message="Error loading users. Check server logs for details.",
-            setup=lambda table: _setup_admin_users_table(table, users.reload),
+            setup=lambda table: _setup_admin_users_table(table, approval_tables.changed),
         )
+    approval_tables.add(users)
     await users.reload()
+
+
+_PENDING_COLUMNS = [
+    {"name": "name", "label": "Name", "field": "name", "align": "left"},
+    {"name": "email", "label": "Email", "field": "email", "align": "left"},
+    {"name": "domain", "label": "Email domain", "field": "domain", "align": "left"},
+    {"name": "providers", "label": "Signs in with", "field": "providers", "align": "left"},
+    {"name": "signed_up", "label": "Signed up", "field": "signed_up", "align": "left"},
+    {"name": "waiting", "label": "Waiting", "field": "waiting", "align": "left"},
+    {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
+]
+
+
+def _pending_rows(accounts: list[PendingAccount], now: datetime) -> list[dict[str, object]]:
+    return [
+        {
+            "id": str(account.id),
+            "name": account.name or "N/A",
+            "email": account.email,
+            "domain": email_domain(account.email),
+            "providers": ", ".join(account.providers) or "None",
+            "signed_up": account.signed_up_at.strftime("%Y-%m-%d %H:%M"),
+            "waiting": describe_wait(now - account.signed_up_at),
+        }
+        for account in accounts
+    ]
+
+
+def pending_summary_text(summary: PendingSummary, now: datetime) -> str:
+    """The pending accounts and the recent approval wait, in sentences."""
+    if summary.count == 0 or summary.oldest_signed_up_at is None:
+        waiting = "No account is waiting for approval."
+    else:
+        accounts = "1 account is" if summary.count == 1 else f"{summary.count} accounts are"
+        longest = describe_wait(now - summary.oldest_signed_up_at)
+        waiting = f"{accounts} waiting for approval, the longest for {longest}."
+    days = APPROVAL_WINDOW.days
+    if summary.wait.median is None:
+        return (
+            f"{waiting} Too few accounts were approved by an admin in the last {days} days "
+            "to tell the usual wait."
+        )
+    return (
+        f"{waiting} The {summary.wait.approvals} accounts approved by an admin in the last "
+        f"{days} days waited {describe_wait(summary.wait.median)} at the median."
+    )
+
+
+async def render_pending_panel(tables: ApprovalTables | None = None) -> None:
+    """Render the accounts waiting for approval, the longest waiting first,
+    with approval of the ticked ones."""
+    approval_tables = tables or ApprovalTables()
+
+    async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
+        access = await admin_access()
+        if access is None:
+            return None
+        now = datetime.now(UTC)
+        async with access.session() as session:
+            accounts, total = await pending_accounts(
+                session, search=search, offset=offset, limit=limit
+            )
+            summary = await pending_summary(session, now)
+        summary_label.set_text(pending_summary_text(summary, now))
+        approve_button.set_visibility(summary.count > 0)
+        approval_tables.show_pending_count(summary.count)
+        return TablePage(_pending_rows(accounts, now), total)
+
+    async def approve_ticked() -> None:
+        ticked = [UUID(str(row["id"])) for row in pending.selected]
+        if not ticked:
+            ui.notify("Tick the accounts to approve first.", type="info")
+            return
+        await _approve_accounts(ticked, approve_done)
+
+    async def approve_done() -> None:
+        pending.clear_selection()
+        approve_button.set_text("Approve ticked")
+        await approval_tables.changed()
+
+    def setup(table: ui.table) -> None:
+        table.add_slot(
+            "body-cell-actions",
+            make_action_button_slot(
+                label="Approve", event_name="approve-user", icon="check", color="positive"
+            ),
+        )
+
+        async def approve_row(event: GenericEventArguments) -> None:
+            await _handle_approval_update(event, is_approved=True, reload_users=approve_done)
+
+        table.on("approve-user", approve_row)
+        table.on_select(
+            lambda event: approve_button.set_text(
+                f"Approve ticked ({len(event.selection)})" if event.selection else "Approve ticked"
+            )
+        )
+
+    with ui.column().classes("w-full gap-4"):
+        ui.markdown("## Pending Approval")
+        summary_label = ui.label().classes("text-sm text-gray-700")
+        approve_button = ui.button(
+            "Approve ticked", icon="done_all", on_click=approve_ticked
+        ).props("color=positive")
+        pending = PagedTable(
+            load_page,
+            columns=_PENDING_COLUMNS,
+            row_key="id",
+            search_placeholder="Search pending accounts by name, email or domain",
+            empty_message="No account is waiting for approval.",
+            error_message="Error loading pending accounts. Check server logs for details.",
+            setup=setup,
+            selection="multiple",
+        )
+    approval_tables.add(pending)
+    await pending.reload()
 
 
 async def render_containers_panel(page_user_id: str) -> None:

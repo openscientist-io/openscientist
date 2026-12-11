@@ -1,11 +1,19 @@
 """Error and alert banners for the web app."""
 
 import html
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from nicegui import ui
 
+from openscientist.admin.approvals import (
+    APPROVAL_WINDOW,
+    OwnApprovalWait,
+    describe_wait,
+    own_approval_wait,
+)
 from openscientist.job.types import JobInfo
 from openscientist.job_files import job_file_exists
 
@@ -205,17 +213,41 @@ def render_alert_banner(
                     )
 
 
-def render_pending_approval_notice() -> None:
-    """Render an informational notice for users awaiting administrator approval."""
+def approval_wait_lines(wait: OwnApprovalWait | None, now: datetime) -> list[str]:
+    """What a pending account is told about its own wait and the usual one."""
+    lines = [
+        "An administrator approves each new account before it can start jobs. "
+        "Until then you can browse the pages, but starting a new job is disabled. "
+        "Reload the page once the account is approved."
+    ]
+    if wait is None:
+        return lines
+    lines.append(f"You signed up {describe_wait(now - wait.signed_up_at)} ago.")
+    days = APPROVAL_WINDOW.days
+    if wait.wait.median is None:
+        lines.append(
+            f"Too few accounts were approved in the last {days} days to estimate the usual wait."
+        )
+    else:
+        lines.append(
+            f"Accounts approved in the last {days} days usually waited "
+            f"{describe_wait(wait.wait.median)}, the median of {wait.wait.approvals} approvals."
+        )
+    return lines
+
+
+async def render_pending_approval_notice(user_id: str | None) -> None:
+    """Render the notice telling a pending account what approval means and how
+    long it takes, the wait left out without ``user_id``."""
+    now = datetime.now(UTC)
+    wait = None if user_id is None else await own_approval_wait(UUID(user_id), now)
+    lines = approval_wait_lines(wait, now)
     with (
         ui.card().classes("w-full border-l-4 border-amber-500 bg-amber-50"),
-        ui.row().classes("items-start gap-3"),
+        ui.row().classes("items-start gap-3 no-wrap"),
     ):
         ui.icon("hourglass_top", color="amber", size="md")
-        with ui.column().classes("gap-1"):
-            ui.label("Account Pending Approval").classes("text-amber-900 font-bold")
-            ui.label(
-                "Your account is waiting for administrator approval. "
-                "You can browse existing pages, but starting new jobs "
-                "is disabled until approval."
-            ).classes("text-amber-800")
+        with ui.column().classes("gap-1 min-w-0"):
+            ui.label("Your account is awaiting approval").classes("text-amber-900 font-bold")
+            for line in lines:
+                ui.label(line).classes("text-amber-800")
