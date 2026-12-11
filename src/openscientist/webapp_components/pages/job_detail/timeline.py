@@ -327,6 +327,9 @@ async def _check_and_refresh(
     if latest_ks is not None:
         await timeline.update(old_snapshot, snapshot)
         context.state["snapshot"] = snapshot
+    else:
+        # The badges and notices now reflect a newer job row than the timeline.
+        context.state["snapshot"] = None
 
 
 async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]:
