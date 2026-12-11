@@ -39,13 +39,13 @@ from openscientist.share_service import set_job_public, viewer_has_direct_access
 from openscientist.webapp_components.components import dialogs as dialog_module
 from openscientist.webapp_components.pages.job_detail import _owner_name, timeline
 from openscientist.webapp_components.utils import client_guard
+from tests.cjk_report import assert_cjk_drawn, write_cjk_report
 from tests.helpers import enable_rls, fake_admin_session
 
 # Saved reports that may inline uploads, the agent's raw tool output, and the
 # agent container's log and final error, which only the owner and share
 # recipients receive.
 _DIRECT_ONLY_FILES = (
-    "final_report.pdf",
     "final_report.html",
     "report.pdf",
     "provenance/iter1_transcript.json",
@@ -379,6 +379,7 @@ async def test_view_sharee_of_public_job_still_gets_uploads(
     [
         "data/cohort.csv",
         "previews/scan.png.jpg",
+        "final_report.pdf",
         *_DIRECT_ONLY_FILES,
     ],
 )
@@ -403,7 +404,7 @@ async def test_web_file_route_404s_uploads_for_public_viewers(
 
     assert denied.status_code == 404
     assert report.status_code == 200
-    assert owner_file.status_code == 200
+    assert owner_file.status_code == (404 if input_path == "final_report.pdf" else 200)
 
 
 @pytest.mark.asyncio
@@ -484,9 +485,17 @@ async def test_web_report_does_not_inline_uploads_for_public_viewers(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["final_report.pdf", "final_report.html", "report.pdf"])
+@pytest.mark.parametrize(
+    ("name", "owner_status"),
+    [("final_report.pdf", 404), ("final_report.html", 200), ("report.pdf", 200)],
+)
 async def test_api_report_withholds_persisted_inputs(
-    db_session: AsyncSession, test_user: User, test_user2: User, tmp_path: Path, name: str
+    db_session: AsyncSession,
+    test_user: User,
+    test_user2: User,
+    tmp_path: Path,
+    name: str,
+    owner_status: int,
 ):
     job = await _job(db_session, test_user, is_public=True)
     await enable_rls(db_session)
@@ -495,13 +504,13 @@ async def test_api_report_withholds_persisted_inputs(
     secret = b"EMBEDDED-UPLOADED-INPUT"
     (job_dir / name).write_bytes(secret)
     with patch("openscientist.api.endpoints.jobs._get_jobs_dir", return_value=tmp_path):
-        for user, expected_status in ((test_user, 200), (test_user2, 404)):
+        for user, expected_status in ((test_user, owner_status), (test_user2, 404)):
             async with AsyncClient(
                 transport=ASGITransport(app=_api_app(db_session, user)), base_url="http://test"
             ) as client:
                 response = await client.get(f"/api/v1/jobs/{job.id}/report")
             assert response.status_code == expected_status
-            assert (secret in response.content) is (user is test_user)
+            assert (secret in response.content) is (expected_status == 200)
 
 
 @pytest.mark.asyncio
@@ -532,7 +541,7 @@ async def test_public_html_does_not_fall_back_to_persisted_inputs(
 @pytest.mark.requires_weasyprint
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["api", "web"])
-async def test_public_pdf_render_failure_does_not_serve_cached_report(
+async def test_report_render_failure_does_not_serve_cached_report(
     committed_public_job: tuple[User, User, Job, str, str],
     db_session: AsyncSession,
     tmp_path: Path,
@@ -558,54 +567,19 @@ async def test_public_pdf_render_failure_does_not_serve_cached_report(
             ) as client:
                 client.cookies.set("session_token", token)
                 response = await client.get(path)
-            if user is owner:
-                assert response.status_code == 200
-                assert response.content == cached_report
-            else:
-                assert response.status_code == 404
-                assert response.json() == {"detail": "Report not found"}
-                assert cached_report not in response.content
-    assert "Public report rendering failed" in caplog.text
+            assert response.status_code == 404
+            assert response.json() == {"detail": "Report not found"}
+            assert cached_report not in response.content
+    assert "Report PDF rendering failed" in caplog.text
     assert "report source is missing or unreadable" in caplog.text
     assert (job_dir / "final_report.pdf").read_bytes() == cached_report
     assert (job_dir / "final_report.html").read_bytes() == cached_report
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["api", "web"])
-async def test_owner_report_render_failure_downloads_markdown(
-    committed_public_job: tuple[User, User, Job, str, str],
-    db_session: AsyncSession,
-    tmp_path: Path,
-    surface: str,
-    caplog: pytest.LogCaptureFixture,
-):
-    owner, _, job, owner_token, _ = committed_public_job
-    job_dir = tmp_path / str(job.id)
-    job_dir.mkdir()
-    oversized_cell = "word " * 2000
-    markdown = f"# Report\n\n| Heading |\n| --- |\n| {oversized_cell} |\n"
-    (job_dir / "final_report.md").write_text(markdown, encoding="utf-8")
-    path = f"/api/v1/jobs/{job.id}/report" if surface == "api" else f"/web/jobs/{job.id}/report.pdf"
-    with (
-        patch("openscientist.web_app.get_job_manager", return_value=_manager(tmp_path)),
-        patch("openscientist.api.endpoints.jobs._get_jobs_dir", return_value=tmp_path),
-    ):
-        app = _api_app(db_session, owner) if surface == "api" else _web_app()
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            client.cookies.set("session_token", owner_token)
-            response = await client.get(path)
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/markdown")
-    assert response.text == markdown
-    assert "Failed to generate PDF" in caplog.text
-    assert not (job_dir / "final_report.pdf").exists()
-
-
 @pytest.mark.requires_weasyprint
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["api", "web"])
-async def test_public_pdf_is_rendered_without_cached_uploads(
+async def test_report_pdf_is_rendered_without_the_cached_one(
     committed_public_job: tuple[User, User, Job, str, str],
     db_session: AsyncSession,
     test_engine: AsyncEngine,
@@ -659,9 +633,52 @@ async def test_public_pdf_is_rendered_without_cached_uploads(
             assert response.status_code == 200, response.text
             with pymupdf.open(stream=response.content, filetype="pdf") as document:
                 sizes = {(image[2], image[3]) for page in document for image in page.get_images()}
-            assert sizes == ({(13, 17)} if user is owner or shared else {(19, 23)})
+            assert sizes == ({(13, 17), (19, 23)} if user is owner or shared else {(19, 23)})
     assert (job_dir / "final_report.pdf").read_bytes() == cached_pdf
     assert (job_dir / "final_report.html").read_text() == raw_html
+
+
+@pytest.mark.requires_weasyprint
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["api", "web"])
+async def test_the_owner_zip_carries_a_fresh_pdf_and_a_reader_zip_none(
+    committed_public_job: tuple[User, User, Job, str, str],
+    db_session: AsyncSession,
+    tmp_path: Path,
+    surface: str,
+):
+    owner, viewer, job, owner_token, viewer_token = committed_public_job
+    job_dir = tmp_path / str(job.id)
+    job_dir.mkdir()
+    write_cjk_report(job_dir)
+    (job_dir / "final_report.pdf").write_bytes(b"%PDF-1.4 stored before the CJK fonts")
+    path = (
+        f"/api/v1/jobs/{job.id}/artifacts"
+        if surface == "api"
+        else f"/web/jobs/{job.id}/artifacts.zip"
+    )
+    pdfs: dict[str, bytes | None] = {}
+    with (
+        patch("openscientist.web_app.get_job_manager", return_value=_manager(tmp_path)),
+        patch("openscientist.api.endpoints.jobs._get_jobs_dir", return_value=tmp_path),
+    ):
+        for label, user, token in (("owner", owner, owner_token), ("viewer", viewer, viewer_token)):
+            app = _api_app(db_session, user) if surface == "api" else _web_app()
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                client.cookies.set("session_token", token)
+                response = await client.get(path)
+            assert response.status_code == 200, response.text
+            with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+                pdfs[label] = (
+                    zf.read("final_report.pdf") if "final_report.pdf" in zf.namelist() else None
+                )
+
+    owner_pdf = pdfs["owner"]
+    assert owner_pdf is not None
+    assert_cjk_drawn(owner_pdf)
+    assert pdfs["viewer"] is None
 
 
 @pytest.mark.asyncio

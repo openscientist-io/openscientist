@@ -30,7 +30,6 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from starlette.responses import StreamingResponse
 
 import openscientist.job_chat as job_chat
 from openscientist.api.auth import get_current_user_from_api_key
@@ -375,41 +374,21 @@ class TestJobFilePrimitives:
 
         assert (job_dir / "agent-error.txt").read_text() == "fresh"
 
-    def test_install_replaces_a_planted_symlink_with_the_source(self, tmp_path: Path) -> None:
-        from openscientist.job_files import install_file
-
-        job_dir = tmp_path / "jobs" / "j1"
-        job_dir.mkdir(parents=True)
-        secret = _plant_secret(tmp_path)
-        (job_dir / "final_report.pdf").symlink_to(secret)
-        source = tmp_path / "source.pdf"
-        source.write_bytes(b"GENERATED-PDF")
-
-        install_file(job_dir, "final_report.pdf", source)
-
-        assert secret.read_bytes() == _SECRET
-        assert not (job_dir / "final_report.pdf").is_symlink()
-        assert (job_dir / "final_report.pdf").read_bytes() == b"GENERATED-PDF"
-
     def test_written_files_land_group_writable_without_world_bits(self, tmp_path: Path) -> None:
         """The web's umask must not decide the mode of the agent-writable job
         files, which the agent rewrites in place."""
-        from openscientist.job_files import install_file, write_job_file
+        from openscientist.job_files import write_job_file
 
         job_dir = tmp_path / "jobs" / "j1"
         job_dir.mkdir(parents=True)
-        source = tmp_path / "source.pdf"
-        source.write_bytes(b"GENERATED-PDF")
 
         old_umask = os.umask(0o022)
         try:
-            install_file(job_dir, "final_report.pdf", source)
             write_job_file(job_dir, "agent-error.txt", "fresh")
         finally:
             os.umask(old_umask)
 
-        for name in ("final_report.pdf", "agent-error.txt"):
-            assert (job_dir / name).stat().st_mode & 0o777 == 0o660, name
+        assert (job_dir / "agent-error.txt").stat().st_mode & 0o777 == 0o660
 
     def test_a_write_into_a_symlinked_parent_dir_is_refused(self, tmp_path: Path) -> None:
         """A link at an intermediate component must not redirect the write:
@@ -436,22 +415,6 @@ class TestJobFilePrimitives:
         write_job_file(job_dir, "sub/note.txt", "hello")
 
         assert (job_dir / "sub" / "note.txt").read_text() == "hello"
-
-    def test_an_install_into_a_symlinked_parent_dir_is_refused(self, tmp_path: Path) -> None:
-        from openscientist.job_files import JobFileError, install_file
-
-        job_dir = tmp_path / "jobs" / "j1"
-        outside = tmp_path / "outside"
-        outside.mkdir(parents=True)
-        job_dir.mkdir(parents=True)
-        (job_dir / "sub").symlink_to(outside, target_is_directory=True)
-        source = tmp_path / "source.pdf"
-        source.write_bytes(b"PDF")
-
-        with pytest.raises(JobFileError):
-            install_file(job_dir, "sub/final.pdf", source)
-
-        assert list(outside.iterdir()) == []
 
 
 class TestServeJobFile:
@@ -562,17 +525,13 @@ class TestApiReportRoute:
         assert _SECRET not in response.content
         assert secret.read_bytes() == _SECRET
 
+    @pytest.mark.requires_weasyprint
     @pytest.mark.asyncio
-    async def test_a_symlinked_pdf_is_replaced_by_a_generated_one(
+    async def test_a_symlinked_pdf_is_left_alone_while_a_fresh_one_is_served(
         self, db_session: AsyncSession, test_user: User, api_job: _ApiJob
     ) -> None:
-        """The PDF generation branch must write the rendered PDF into the job
-        directory without following a planted link, and then serve it. Links
-        at both names the branch used to write (_final_report_stripped.md and
-        final_report.pdf) must leave their targets untouched."""
         secret = _plant_secret(api_job.jobs_dir.parent)
         _replace_with_symlink(api_job.job_dir / "final_report.pdf", secret)
-        (api_job.job_dir / "_final_report_stripped.md").symlink_to(secret)
         (api_job.job_dir / "final_report.md").write_text("# Visible\n\nBody text.\n")
 
         app = _api_app(db_session, test_user)
@@ -582,17 +541,13 @@ class TestApiReportRoute:
 
         assert response.status_code == 200
         assert response.headers["content-type"] == "application/pdf"
+        assert response.content.startswith(b"%PDF")
         assert _SECRET not in response.content
         assert secret.read_bytes() == _SECRET
-        generated = api_job.job_dir / "final_report.pdf"
-        assert generated.is_file() and not generated.is_symlink()
-        assert generated.read_bytes().startswith(b"%PDF")
-        # The branch no longer writes _final_report_stripped.md into the job
-        # directory at all, so the planted link was never touched.
-        assert (api_job.job_dir / "_final_report_stripped.md").is_symlink()
+        assert (api_job.job_dir / "final_report.pdf").is_symlink()
 
     @pytest.mark.asyncio
-    async def test_a_regular_pdf_is_served_unchanged(
+    async def test_a_stored_pdf_is_not_served(
         self, db_session: AsyncSession, test_user: User, api_job: _ApiJob
     ) -> None:
         pdf_bytes = b"%PDF-1.4 original report bytes"
@@ -603,10 +558,8 @@ class TestApiReportRoute:
             async with _web_client(app) as client:
                 response = await client.get(f"/api/v1/jobs/{api_job.job.id}/report")
 
-        assert response.status_code == 200
-        assert response.content == pdf_bytes
-        assert response.headers["content-type"] == "application/pdf"
-        assert "Symlink_probe_final_report.pdf" in response.headers["content-disposition"]
+        assert response.status_code == 404
+        assert pdf_bytes not in response.content
 
     @pytest.mark.asyncio
     async def test_an_oversized_report_is_not_served(
@@ -875,40 +828,13 @@ class _ReportContainer:
 class TestUiReportPage:
     """The NiceGUI report tab reads and writes job files in the web process."""
 
-    async def test_a_symlinked_pdf_is_not_downloaded(self, tmp_path: Path) -> None:
-        job_dir = tmp_path / "jobs" / "job-1"
-        job_dir.mkdir(parents=True)
-        secret = _plant_secret(tmp_path)
-        (job_dir / "final_report.md").write_text("# Visible\n\nBody text.\n")
-        (job_dir / "final_report.pdf").symlink_to(secret)
-
-        def fake_markdown_to_pdf(source, target, run_environment=None) -> None:
-            target.write_bytes(b"PDF-GEN")
-
-        with patch("openscientist.pdf_generator.markdown_to_pdf", side_effect=fake_markdown_to_pdf):
-            response = await report_download_response(job_dir, "job-1")
-
-        assert secret.read_bytes() == _SECRET
-        assert not (job_dir / "_final_report_stripped.md").exists()
-        generated = job_dir / "final_report.pdf"
-        assert generated.is_file() and not generated.is_symlink()
-        assert generated.read_bytes() == b"PDF-GEN"
-        assert isinstance(response, StreamingResponse)
-        assert [chunk async for chunk in response.body_iterator] == [b"PDF-GEN"]
-
     async def test_a_symlinked_markdown_fails_without_writing_through(self, tmp_path: Path) -> None:
         job_dir = tmp_path / "jobs" / "job-1"
         job_dir.mkdir(parents=True)
         secret = _plant_secret(tmp_path)
         (job_dir / "final_report.md").symlink_to(secret)
 
-        def fake_markdown_to_pdf(source, target, run_environment=None) -> None:
-            target.write_bytes(b"PDF-GEN")
-
-        with (
-            patch("openscientist.pdf_generator.markdown_to_pdf", side_effect=fake_markdown_to_pdf),
-            pytest.raises(HTTPException) as refused,
-        ):
+        with pytest.raises(HTTPException) as refused:
             await report_download_response(job_dir, "job-1")
 
         assert secret.read_bytes() == _SECRET
@@ -938,18 +864,6 @@ class TestUiReportPage:
             report._render_report_html_iframe(job_dir, MagicMock(), MagicMock())
 
         ui.element.assert_not_called()
-
-    async def test_an_oversized_pdf_is_not_downloaded(self, tmp_path: Path) -> None:
-        from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
-
-        job_dir = tmp_path / "jobs" / "job-1"
-        job_dir.mkdir(parents=True)
-        sparse_file(job_dir / "final_report.pdf", MAX_ARTIFACT_FILE_SIZE_BYTES * 4)
-        (job_dir / "final_report.md").write_text("# Visible\n\nBody text.\n")
-
-        with pytest.raises(HTTPException) as refused:
-            await report_download_response(job_dir, "job-1")
-        assert refused.value.status_code == 404
 
     async def test_an_oversized_markdown_is_not_downloaded(self, tmp_path: Path) -> None:
         from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES

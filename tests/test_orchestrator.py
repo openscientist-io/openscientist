@@ -1564,7 +1564,7 @@ class TestReportGenerationPhase:
             patch.object(report, "build_report_prompt", return_value="R"),
             patch.object(report, "_save_report_transcript"),
             patch.object(report, "_ensure_report_written", return_value=True),
-            patch.object(report, "_try_generate_report_pdf", new=AsyncMock()) as pdf,
+            patch.object(report, "_write_report_html", new=AsyncMock()) as write_html,
             patch.object(report, "_begin_report_phase", new=AsyncMock()),
         ):
             outcome = await report._run_report_generation_phase(
@@ -1578,7 +1578,7 @@ class TestReportGenerationPhase:
                 "Q?",
             )
         assert outcome.success is True
-        pdf.assert_awaited_once()
+        write_html.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_phase_fails_when_report_never_written(self, tmp_path: Path):

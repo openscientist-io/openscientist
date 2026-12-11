@@ -1253,19 +1253,6 @@ wheels = [
 ]
 
 [[package]]
-name = "fpdf2"
-version = "2.9.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "fonttools" },
-    { name = "pillow" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/ec/be/440da8ede1cf7aaff73be5c5a6d0dc6f2938df6604ffbc313f9c6dc63f55/fpdf2-2.9.0.tar.gz", hash = "sha256:af2e7e06a5a2f9e32e24b146b56f58166142dfff45f55370ab03bfac9c8e3e21", size = 408671, upload-time = "2026-10-29T23:13:20.353Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/b0/f0e770163d0e635c81e8ba117686e31c6b172715e1185ff00ea2eb0b2f3d/fpdf2-2.9.0-py3-none-any.whl", hash = "sha256:e57f9eb183a61bbfc1a16ccb3eb68654f9ef3de0d9a78e37015a0df2eb29ab89", size = 360586, upload-time = "2026-10-29T23:13:18.341Z" },
-]
-
-[[package]]
 name = "frozenlist"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2988,7 +2975,6 @@ dependencies = [
     { name = "boto3" },
     { name = "claude-agent-sdk" },
     { name = "docker" },
-    { name = "fpdf2" },
     { name = "google-cloud-bigquery" },
     { name = "httpx" },
     { name = "httpx2" },
@@ -3054,7 +3040,6 @@ dev = [
     { name = "ruff" },
     { name = "testcontainers" },
     { name = "types-docker" },
-    { name = "types-fpdf2" },
     { name = "types-openpyxl" },
     { name = "types-pyyaml" },
     { name = "types-requests" },
@@ -3073,7 +3058,6 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.34.0" },
     { name = "claude-agent-sdk", specifier = ">=0.1.46" },
     { name = "docker", specifier = ">=7.0.0" },
-    { name = "fpdf2", specifier = ">=2.8.8" },
     { name = "google-cloud-bigquery", specifier = ">=3.11.0" },
     { name = "h5py", marker = "extra == 'executor'", specifier = ">=3.10.0" },
     { name = "httpx", specifier = ">=0.27.0" },
@@ -3134,7 +3118,6 @@ dev = [
     { name = "ruff", specifier = ">=0.1.0" },
     { name = "testcontainers", extras = ["postgres"], specifier = ">=4.0.0" },
     { name = "types-docker", specifier = ">=7.0.0" },
-    { name = "types-fpdf2", specifier = ">=2.7.0" },
     { name = "types-openpyxl", specifier = ">=3.1.0" },
     { name = "types-pyyaml", specifier = ">=6.0" },
     { name = "types-requests", specifier = ">=2.31.0" },
@@ -4867,18 +4850,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/54/08/ffef2a8e29e9e22c724f9c1b22563c0938c3ab3fa728ff5b966465e12b93/types_docker-7.1.0.20260109.tar.gz", hash = "sha256:b36ef355ec9ba8bf29bcc4e32cc61dd9138ce4d8352c599c8fbc65f1a3e87b57", size = 32551, upload-time = "2026-01-09T03:21:49.238Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8f/0d/cdf37dcd0cd4c942a1634daf3ae3a99833791c7a316bff4d4ce04a30652e/types_docker-7.1.0.20260109-py3-none-any.whl", hash = "sha256:001a5a377d3fb287b7279cf4265b8ba3857e7d4203a16ab03e6e512f68f2f3d4", size = 47216, upload-time = "2026-01-09T03:21:48.059Z" },
-]
-
-[[package]]
-name = "types-fpdf2"
-version = "2.8.4.20260130"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pillow" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/fd/4b/6a2ae17bcee1551071fbd58f2897d5695d97d9a98e5235857ba755c05882/types_fpdf2-2.8.4.20260130.tar.gz", hash = "sha256:c635cbbb013e6c09edcc208c75df2784ca7c2c5971fef76eacd609afa2fe6cd5", size = 41404, upload-time = "2026-01-30T03:58:26.099Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/05/2ee01aff9b6bf1fad7d8a5cddb8c0808d84a2337ffb4804f122a2417c99f/types_fpdf2-2.8.4.20260130-py3-none-any.whl", hash = "sha256:6f77c426558f8c5e0231188367b87270249deb2bb3493d8ed458d7cd2de659dd", size = 48293, upload-time = "2026-01-30T03:58:24.725Z" },
 ]
 
 [[package]]

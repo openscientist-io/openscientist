@@ -1,4 +1,4 @@
-"""Apply process limits before loading the public report renderer."""
+"""Apply process limits before loading the report PDF renderer."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ EXIT_RENDER_ERROR = 12
 
 
 def main() -> int:
-    """Write one public PDF to standard output under OS resource limits."""
+    """Write one report PDF to standard output under OS resource limits."""
     memory_bytes = int(sys.argv[1]) * 1024 * 1024
     cpu_seconds = int(sys.argv[2])
     output_bytes = int(sys.argv[3])
@@ -23,10 +23,14 @@ def main() -> int:
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
     resource.setrlimit(resource.RLIMIT_FSIZE, (output_bytes, output_bytes))
     try:
-        from openscientist.report.pdf import render_public_report_pdf
+        from openscientist.report.pdf import render_report_pdf
 
         request = json.loads(sys.argv[4])
-        rendered = render_public_report_pdf(Path(request["job_dir"]), request["run_environment"])
+        rendered = render_report_pdf(
+            Path(request["job_dir"]),
+            request["run_environment"],
+            public_reader=request["public_reader"],
+        )
         sys.stdout.buffer.write(rendered)
         sys.stdout.buffer.flush()
     except FileNotFoundError:

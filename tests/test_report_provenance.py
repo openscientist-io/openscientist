@@ -11,7 +11,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Job
-from openscientist.orchestrator.report import _try_generate_report_pdf
+from openscientist.orchestrator.report import _write_report_html
 
 _RECORDED = {
     "openscientist_commit": "abc123def456",
@@ -34,7 +34,7 @@ async def test_a_generated_report_names_the_run_environment(
         report_path = job_dir / "final_report.md"
         report_path.write_text("# Report\n\nFindings.\n", encoding="utf-8")
 
-        await _try_generate_report_pdf(report_path)
+        await _write_report_html(report_path)
 
         html = (job_dir / "final_report.html").read_text(encoding="utf-8")
         assert "OpenScientist abc123def456" in html
@@ -52,14 +52,13 @@ async def test_a_report_for_an_unknown_job_still_renders(tmp_path: Path) -> None
     job_dir.mkdir()
     report_path = job_dir / "final_report.md"
     report_path.write_text("# Report\n", encoding="utf-8")
-    await _try_generate_report_pdf(report_path)
+    await _write_report_html(report_path)
     assert "Run environment" not in (job_dir / "final_report.html").read_text(encoding="utf-8")
 
 
-@pytest.mark.requires_weasyprint
 @pytest.mark.asyncio
 @pytest.mark.parametrize("input_dir", ["data", "previews"])
-async def test_persisted_reports_withhold_uploaded_images(tmp_path: Path, input_dir: str) -> None:
+async def test_persisted_report_withholds_uploaded_images(tmp_path: Path, input_dir: str) -> None:
     job_dir = tmp_path / "not-a-job"
     (job_dir / input_dir).mkdir(parents=True)
     (job_dir / "provenance").mkdir()
@@ -74,17 +73,14 @@ async def test_persisted_reports_withhold_uploaded_images(tmp_path: Path, input_
         encoding="utf-8",
     )
 
-    await _try_generate_report_pdf(report_path)
+    await _write_report_html(report_path)
 
     html = (job_dir / "final_report.html").read_text(encoding="utf-8")
     assert private_image.as_uri() not in html
     assert f'src="{input_dir}/upload.png"' not in html
     assert "Input" in html
     assert public_image.as_uri() in html
-    with pymupdf.open(job_dir / "final_report.pdf") as document:
-        image_sizes = {(image[2], image[3]) for page in document for image in page.get_images()}
-    assert (13, 17) not in image_sizes
-    assert (19, 23) in image_sizes
+    assert not (job_dir / "final_report.pdf").exists()
 
 
 @pytest.mark.requires_weasyprint
@@ -126,7 +122,7 @@ def test_public_pdf_fetches_only_embedded_data(
         return real_open(opener, request, data, timeout)
 
     monkeypatch.setattr(OpenerDirector, "open", recording_open)
-    rendered = pdf.render_public_report_pdf(tmp_path)
+    rendered = pdf.render_report_pdf(tmp_path, public_reader=True)
 
     assert fetched
     assert all(url.startswith("data:") for url in fetched)
