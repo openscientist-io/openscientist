@@ -385,6 +385,45 @@ async def _add_log_row(
 
 
 @pytest.mark.asyncio
+async def test_clearing_a_queue_hold_after_a_failed_knowledge_state_read(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    running_job: dict[str, str],
+    served_page: ServedPage,
+    wire_recorder: list[WireMessage],
+) -> None:
+    job_id = running_job["job_id"]
+    await _update_job(test_engine, job_id, status="queued")
+    client = await _build(served_page, running_job)
+    client.tab_id = "wire-test-socket"
+    timer = _timer(client)
+
+    def labels() -> set[str]:
+        return {e.text for e in client.elements.values() if isinstance(e, ui.label)}
+
+    waiting = "This job will start automatically when a worker is available."
+    assert waiting in labels()
+    reason = "Project monthly spend limit of $50.00 reached."
+    await _update_job(test_engine, job_id, queue_reason=reason)
+    # Only the knowledge-state load needs feedback_history. The job snapshot still succeeds.
+    async with test_engine.begin() as conn:
+        await conn.exec_driver_sql("ALTER TABLE feedback_history RENAME TO unavailable_feedback")
+    try:
+        await _tick(client, timer, wire_recorder)
+        assert reason in labels()
+    finally:
+        async with test_engine.begin() as conn:
+            await conn.exec_driver_sql(
+                "ALTER TABLE unavailable_feedback RENAME TO feedback_history"
+            )
+
+    await _update_job(test_engine, job_id, queue_reason=None)
+    await _tick(client, timer, wire_recorder)
+    assert waiting in labels()
+    assert reason not in labels()
+
+
+@pytest.mark.asyncio
 async def test_an_idle_tick_reads_snapshot_and_visibility_without_updates(
     database: Forwarder,
     running_job: dict[str, str],

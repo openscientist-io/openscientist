@@ -12,7 +12,10 @@ from openscientist.admin_settings import costs_visible, hide_cost_amounts
 from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
 from openscientist.job.repository import get_job, get_share_permission
 from openscientist.job.types import JobInfo, JobStatus
-from openscientist.webapp_components.components.banners import render_error_card
+from openscientist.webapp_components.components.banners import (
+    render_alert_banner,
+    render_error_card,
+)
 from openscientist.webapp_components.components.dialogs import (
     render_delete_dialog,
     render_share_dialog,
@@ -31,6 +34,7 @@ from openscientist.webapp_components.pages.job_detail.common import (
     _load_knowledge_state,
     _page_snapshot,
     _PageSnapshot,
+    _queue_message,
     _report_tab_tooltip,
 )
 from openscientist.webapp_components.pages.job_detail.prompt import add_prompt_head_html
@@ -151,13 +155,16 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
     job_dir = job_manager.jobs_dir / job_id
     ks_data, action_counts, ks_load_error = await _load_knowledge_state(job_id, user_id)
 
+    probe = await _page_snapshot(job_id, user_id, job_dir)
+    snapshot = None
+    if probe is not None:
+        db_job, snapshot = probe
+
     # Derive progress from already-loaded KS data instead of loading it again via get_job()
     iterations_completed, findings_count = _derive_progress_from_ks(
         ks_data, db_job.status, db_job.current_iteration
     )
     job_info = JobInfo.from_db_model(db_job, iterations_completed, findings_count)
-    probe = await _page_snapshot(job_id, user_id, job_dir)
-    snapshot = probe[1] if probe is not None else None
     spend = snapshot.job.spend if snapshot is not None else 0.0
     show_costs = await costs_visible(is_current_user_admin())
     attachments = await _load_attachments(job_id, user_id) if direct_access else []
@@ -208,6 +215,8 @@ def _render_ks_loading_notice(ks_load_error: str) -> None:
 
 
 def _render_job_status_notices(context: _JobDetailContext) -> None:
+    if queue_message := _queue_message(context.job_info, context.show_costs):
+        render_alert_banner(title="Job queued", message=queue_message, severity="info")
     if context.job_info.status == JobStatus.FAILED and context.job_info.error:
         job_info = context.job_info
         if not context.show_costs:
