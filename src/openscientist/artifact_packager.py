@@ -17,9 +17,10 @@ from openscientist.job_files import JobFile, JobFileError, open_job_file, try_op
 logger = logging.getLogger(__name__)
 
 EXCLUDED_FILES_MANIFEST = "EXCLUDED_FILES.txt"
-PERSISTED_REPORT_FILES = frozenset(
-    {"final_report.pdf", "final_report.html", "report.pdf", "report.html"}
-)
+PERSISTED_REPORT_FILES = frozenset({"final_report.html", "report.pdf", "report.html"})
+#: The report PDF, rendered on request. A stored copy is never shipped, since
+#: it shows the report as an older renderer drew it.
+REPORT_PDF_FILE = "final_report.pdf"
 
 # The run's recorded environment, written from the database at the archive root.
 # The job directory is agent-writable, so a file there under this name is never
@@ -117,7 +118,7 @@ def _artifact_allowed(parts: tuple[str, ...], public_reader: bool) -> bool:
     file is opened."""
     if not parts or any(part in ("", ".", "..", "/") or "\\" in part for part in parts):
         return False
-    if parts == (PROVENANCE_FILE,):
+    if parts in ((PROVENANCE_FILE,), (REPORT_PDF_FILE,)):
         return False
     if public_reader and _withheld_from_public(parts):
         return False
@@ -248,11 +249,13 @@ def create_artifacts_zip_file(
     job_id: str,
     version_info: dict[str, str] | None = None,
     public_reader: bool = False,
+    report_pdf: bytes | None = None,
 ) -> int:
     """Create an artifacts ZIP archive on disk and return number of files written.
 
     ``version_info`` is the environment the run recorded, written as
-    ``provenance.json`` when the run recorded one."""
+    ``provenance.json`` when the run recorded one. ``report_pdf`` is the
+    report rendered for the viewer, written as ``final_report.pdf``."""
     excluded_paths: set[Path] = set()
     archive_path_resolved = archive_path.resolve()
     if archive_path_resolved.is_relative_to(job_dir.resolve()):
@@ -269,6 +272,9 @@ def create_artifacts_zip_file(
             zip_file.writestr(
                 PROVENANCE_FILE, json.dumps(version_info, indent=2, sort_keys=True) + "\n"
             )
+            written += 1
+        if report_pdf is not None:
+            zip_file.writestr(REPORT_PDF_FILE, report_pdf)
             written += 1
     logger.info(
         "Created artifacts ZIP file for job %s at %s (%d files)",

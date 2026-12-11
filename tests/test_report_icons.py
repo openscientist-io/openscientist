@@ -1,6 +1,5 @@
 """Font Awesome icons in the final report: the agent writes them as raw HTML,
-the HTML and the WeasyPrint PDF draw them from the vendored font, and the
-fpdf2 fallback drops them."""
+and the HTML and the WeasyPrint PDF draw them from the vendored font."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ import pytest
 
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import build_report_prompt
-from openscientist.pdf_generator import markdown_to_pdf
 from openscientist.report.icons import REPORT_ICONS
 from openscientist.report.renderer import render_report_html
 
@@ -72,18 +70,6 @@ def test_the_weasyprint_pdf_draws_the_icons_from_the_font(tmp_path: Path) -> Non
     )
     assert any("FontAwesome" in font for font in _pdf_fonts(with_icons))
     assert not any("FontAwesome" in font for font in _pdf_fonts(without_icons))
-
-
-def test_the_fallback_pdf_drops_the_icon_markup(tmp_path: Path) -> None:
-    md_path = tmp_path / "final_report.md"
-    md_path.write_text(_ICON_REPORT, encoding="utf-8")
-    pdf_path = markdown_to_pdf(md_path, tmp_path / "fallback.pdf", add_footer=False)
-    with fitz.open(pdf_path) as doc:
-        text = "\n".join(page.get_text() for page in doc)
-    assert "Experiments" in text
-    assert "H1 is supported" in text
-    assert "<i" not in text
-    assert "fa-solid" not in text
 
 
 def test_the_report_prompt_offers_the_icons() -> None:

@@ -279,13 +279,6 @@ def write_job_file(job_dir: Path, relative: str | os.PathLike[str], data: str | 
     _staged_write(job_dir, parts, payload, str(job_dir.joinpath(*parts)))
 
 
-def install_file(job_dir: Path, relative: str | os.PathLike[str], source: Path) -> None:
-    """Move ``source`` into place at ``relative`` in ``job_dir``, replacing
-    any entry there (a planted link included) without following any path
-    component of the destination."""
-    write_job_file(job_dir, relative, source.read_bytes())
-
-
 class _JobFileResponse(StreamingResponse):
     """Streams an opened job file's fd to the client; the path behind the fd
     is never reopened."""

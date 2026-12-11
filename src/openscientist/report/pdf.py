@@ -1,4 +1,4 @@
-"""WeasyPrint PDF generation with isolated public rendering."""
+"""Report PDFs rendered on request by WeasyPrint in a resource-limited child."""
 
 from __future__ import annotations
 
@@ -16,44 +16,50 @@ from pathlib import Path
 from typing import cast
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
-from openscientist.public_report_worker import EXIT_REPORT_MISSING, EXIT_RESOURCE_LIMIT
+from openscientist.report_pdf_worker import EXIT_REPORT_MISSING, EXIT_RESOURCE_LIMIT
 from openscientist.settings import get_settings
 
 logger = logging.getLogger(__name__)
 _render_lock = threading.Lock()
-_active_public_renders = 0
+#: Renders running in this web process, keyed by whether they are for a public reader.
+_active_renders = {True: 0, False: 0}
 
 
-class PublicReportBusyError(Exception):
-    """All public rendering slots are occupied."""
+class ReportPdfBusyError(Exception):
+    """Every render slot of the viewer's pool is occupied."""
 
 
-class PublicReportLimitError(Exception):
-    """The public report exceeded the renderer's resource limits."""
+class ReportPdfLimitError(Exception):
+    """The report exceeded the renderer's resource limits."""
 
 
 @contextmanager
-def _public_render_slot(limit: int) -> Iterator[None]:
-    global _active_public_renders
+def _render_slot(public_reader: bool, limit: int) -> Iterator[None]:
     with _render_lock:
-        if _active_public_renders >= limit:
-            raise PublicReportBusyError
-        _active_public_renders += 1
+        if _active_renders[public_reader] >= limit:
+            raise ReportPdfBusyError
+        _active_renders[public_reader] += 1
     try:
         yield
     finally:
         with _render_lock:
-            _active_public_renders -= 1
+            _active_renders[public_reader] -= 1
 
 
-async def render_public_report_pdf_isolated(
+async def render_report_pdf_isolated(
     job_dir: Path,
     run_environment: str | None = None,
+    *,
+    public_reader: bool,
 ) -> bytes:
-    """Render a public report in a resource-limited child without caching it."""
-    limits = get_settings().public_report
+    """Render the job's report in a resource-limited child without caching it.
+
+    A public reader's render takes a slot of the public pool, and anyone else's
+    a slot of the pool for viewers with direct access."""
+    limits = get_settings().report_pdf
+    slots = limits.public_max_concurrent if public_reader else limits.owner_max_concurrent
     with (
-        _public_render_slot(limits.max_concurrent),
+        _render_slot(public_reader, slots),
         tempfile.TemporaryFile() as output,
         tempfile.TemporaryFile() as errors,
     ):
@@ -61,7 +67,7 @@ async def render_public_report_pdf_isolated(
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
-                "openscientist.public_report_worker",
+                "openscientist.report_pdf_worker",
                 str(limits.memory_mb),
                 str(limits.cpu_seconds),
                 str(MAX_ARTIFACT_FILE_SIZE_BYTES),
@@ -69,6 +75,7 @@ async def render_public_report_pdf_isolated(
                     {
                         "job_dir": str(job_dir),
                         "run_environment": run_environment,
+                        "public_reader": public_reader,
                     }
                 ),
                 stdin=asyncio.subprocess.DEVNULL,
@@ -85,55 +92,32 @@ async def render_public_report_pdf_isolated(
         if returncode == EXIT_REPORT_MISSING:
             raise FileNotFoundError
         if returncode in (EXIT_RESOURCE_LIMIT, -signal.SIGKILL, -signal.SIGXCPU, -signal.SIGXFSZ):
-            raise PublicReportLimitError
+            raise ReportPdfLimitError
         if returncode != 0:
             errors.seek(max(0, errors.tell() - 16 * 1024))
             logger.error(
-                "Public PDF renderer failed for %s with status %s\n%s",
+                "Report PDF renderer failed for %s with status %s\n%s",
                 job_dir.name,
                 returncode,
                 errors.read(16 * 1024).decode("utf-8", errors="replace"),
             )
-            raise RuntimeError("Public PDF rendering failed")
+            raise RuntimeError("Report PDF rendering failed")
         if output.tell() > MAX_ARTIFACT_FILE_SIZE_BYTES:
-            raise PublicReportLimitError
+            raise ReportPdfLimitError
         output.seek(0)
         return output.read(MAX_ARTIFACT_FILE_SIZE_BYTES)
 
 
-async def render_report_pdf(html_path: Path, pdf_path: Path, job_dir: Path) -> Path:
-    """Convert HTML report to PDF via WeasyPrint.
-
-    Runs the CPU-bound WeasyPrint rendering in a thread pool executor.
-
-    Args:
-        html_path: Path to the HTML report file.
-        pdf_path: Destination for the generated PDF.
-        job_dir: Job directory used as base_url for resolving images.
-
-    Returns:
-        Path to the generated PDF file.
-    """
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _render_pdf_sync, html_path, pdf_path, job_dir)
-
-
-def _render_pdf_sync(html_path: Path, pdf_path: Path, job_dir: Path) -> Path:
-    """Synchronous WeasyPrint rendering."""
-    from weasyprint import HTML  # type: ignore[import-untyped]
-
-    logger.info("Generating PDF from %s", html_path)
-    HTML(filename=str(html_path), base_url=str(job_dir)).write_pdf(str(pdf_path))
-    logger.info("PDF generated: %s (%d bytes)", pdf_path, pdf_path.stat().st_size)
-    return pdf_path
-
-
-def render_public_report_pdf(
+def render_report_pdf(
     job_dir: Path,
     run_environment: str | None = None,
+    *,
+    public_reader: bool,
 ) -> bytes:
-    """Render a public PDF without reading persisted reports or fetching external resources."""
-    from weasyprint import HTML
+    """Render the job's report without reading persisted reports or fetching
+    external resources. ``public_reader`` leaves out the files the artifacts
+    ZIP withholds from a reader who has the job only because it is public."""
+    from weasyprint import HTML  # type: ignore[import-untyped]
     from weasyprint.urls import URLFetcher  # type: ignore[import-untyped]
 
     from openscientist.report.renderer import render_report_html
@@ -143,7 +127,7 @@ def render_public_report_pdf(
         job_dir,
         embed_images=True,
         run_environment=run_environment,
-        public_reader=True,
+        public_reader=public_reader,
     )
     return cast(
         bytes, HTML(string=html, url_fetcher=URLFetcher(allowed_protocols={"data"})).write_pdf()

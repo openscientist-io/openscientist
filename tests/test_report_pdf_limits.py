@@ -83,7 +83,7 @@ async def test_pathological_report_deadline_keeps_web_responsive(
     deadline: float,
     renderers: list[asyncio.subprocess.Process],
 ) -> None:
-    monkeypatch.setenv("OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS", str(deadline))
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS", str(deadline))
     write_table(tmp_path, rows)
     started = time.monotonic()
     request = asyncio.create_task(reader.get("/report"))
@@ -109,8 +109,8 @@ async def test_public_report_concurrency_is_shared_between_requests(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT", "1")
-    monkeypatch.setenv("OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS", "3")
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT", "1")
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS", "3")
     write_table(tmp_path, 1500)
     first = asyncio.create_task(reader.get("/report"))
     await asyncio.sleep(0.2)
@@ -122,7 +122,7 @@ async def test_public_report_concurrency_is_shared_between_requests(
         await asyncio.wait_for(first, timeout=10)
 
     (tmp_path / "final_report.md").write_text("# Short report\n", encoding="utf-8")
-    monkeypatch.setenv("OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS", "30")
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS", "30")
     clear_settings_cache()
     assert (await reader.get("/report")).status_code == 200
 
@@ -131,7 +131,7 @@ async def test_public_report_concurrency_is_shared_between_requests(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("setting", "value"),
-    [("OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS", "1"), ("OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB", "128")],
+    [("OPENSCIENTIST_REPORT_PDF_CPU_SECONDS", "1"), ("OPENSCIENTIST_REPORT_PDF_MEMORY_MB", "128")],
 )
 async def test_public_report_resource_limit_reaches_reader(
     reader: httpx.AsyncClient,
@@ -192,7 +192,7 @@ async def test_cancelled_public_report_kills_renderer_and_releases_capacity(
     monkeypatch: pytest.MonkeyPatch,
     renderers: list[asyncio.subprocess.Process],
 ) -> None:
-    monkeypatch.setenv("OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT", "1")
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT", "1")
     write_table(tmp_path, 1500)
     request = asyncio.create_task(reader.get("/report"))
     await asyncio.sleep(0.2)
@@ -214,7 +214,7 @@ async def test_unavailable_markdown_precedes_renderer_limits(
     monkeypatch: pytest.MonkeyPatch,
     source: str,
 ) -> None:
-    monkeypatch.setenv("OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB", "32")
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_MEMORY_MB", "32")
     (tmp_path / "final_report.pdf").write_bytes(b"private cached report")
     markdown = tmp_path / "final_report.md"
     if source == "symlink":
@@ -343,3 +343,42 @@ async def test_parent_rejects_pdf_larger_than_output_limit(
 
     assert response.status_code == 422
     assert "rendering limits" in response.json()["detail"]
+
+
+@pytest.mark.requires_weasyprint
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy_reader", [False, True])
+async def test_owner_and_public_renders_take_separate_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_reader: bool
+) -> None:
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT", "1")
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_OWNER_MAX_CONCURRENT", "1")
+    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS", "3")
+    (tmp_path / "slow").mkdir()
+    (tmp_path / "short").mkdir()
+    write_table(tmp_path / "slow", 1500)
+    (tmp_path / "short" / "final_report.md").write_text("# Short report\n", encoding="utf-8")
+    app = FastAPI()
+
+    @app.get("/{audience}/{job}")
+    async def report(audience: str, job: str) -> Response:
+        return await report_download_response(
+            tmp_path / job, "report", public_reader=audience == "public"
+        )
+
+    busy, other = ("public", "owner") if busy_reader else ("owner", "public")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        first = asyncio.create_task(client.get(f"/{busy}/slow"))
+        await asyncio.sleep(0.2)
+        try:
+            refused = await asyncio.wait_for(client.get(f"/{busy}/short"), timeout=1)
+            rendered = await asyncio.wait_for(client.get(f"/{other}/short"), timeout=10)
+        finally:
+            await asyncio.wait_for(first, timeout=10)
+
+    assert refused.status_code == 503
+    assert refused.headers["retry-after"] == "5"
+    assert rendered.status_code == 200
+    assert rendered.headers["content-type"] == "application/pdf"

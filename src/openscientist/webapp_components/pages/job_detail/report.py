@@ -17,6 +17,7 @@ from openscientist.job_files import (
     read_job_file_text,
     try_open_job_file,
 )
+from openscientist.report.download import report_source_available
 from openscientist.webapp_components.components.agent_markdown import render_agent_markdown
 from openscientist.webapp_components.components.badges import transform_pmid_references
 from openscientist.webapp_components.components.banners import render_alert_banner
@@ -88,11 +89,9 @@ def _confirm_regenerate_report(context: _JobDetailContext) -> None:
     dialog.open()
 
 
-def _render_report_actions(context: _JobDetailContext, report_path: Path, pdf_path: Path) -> None:
+def _render_report_actions(context: _JobDetailContext) -> None:
     with ui.row().classes("w-full justify-end mb-4 gap-2"):
-        if job_file_exists(context.job_dir, report_path.name) or (
-            context.direct_access and job_file_exists(context.job_dir, pdf_path.name)
-        ):
+        if report_source_available(context.job_dir):
             ui.button(
                 "Download PDF",
                 on_click=lambda: _download_pdf_report(context.job_id),
@@ -249,7 +248,6 @@ def _render_missing_report_state(context: _JobDetailContext) -> None:
 
 def _render_report_tab(context: _JobDetailContext, tabs: ui.tabs, report_tab: ui.tab) -> None:
     report_path = context.job_dir / "final_report.md"
-    pdf_path = context.job_dir / "final_report.pdf"
 
     # Only show the report when the job completed. The agent may write
     # final_report.md mid-run, but it is not ready for display until the
@@ -259,7 +257,7 @@ def _render_report_tab(context: _JobDetailContext, tabs: ui.tabs, report_tab: ui
         return
 
     if job_file_exists(context.job_dir, report_path.name):
-        _render_report_actions(context, report_path, pdf_path)
+        _render_report_actions(context)
         # Prefer HTML report (with embedded figures) over raw markdown, when
         # the report route can serve it.
         if _report_html_available(context.job_dir):
