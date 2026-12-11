@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
 from openscientist.database.models import Job, JobShare, Session, User
-from openscientist.job.types import JobStatus
+from openscientist.job.types import JobKind, JobStatus
 from openscientist.job_manager import JobManager
 from openscientist.webapp_components.pages.job_detail import job_detail_page
 from openscientist.webapp_components.pages.jobs_list import jobs_page
@@ -170,7 +170,7 @@ async def dialog_world(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str]
 @pytest.fixture
 def job_manager(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """The page and the delete dialog read the latest job state from it."""
-    state = SimpleNamespace(status=JobStatus.RUNNING)
+    state = SimpleNamespace(status=JobStatus.RUNNING, kind=JobKind.DISCOVERY)
 
     async def get_job(job_id: str) -> SimpleNamespace:
         return state

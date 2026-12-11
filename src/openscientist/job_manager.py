@@ -9,7 +9,8 @@ import logging
 import shutil
 import threading
 import time
-from collections.abc import Collection, Iterator
+import weakref
+from collections.abc import Collection, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ from openscientist.job.types import (
     AGENT_TIMEOUT_PREFIX,
     FailedPhase,
     JobInfo,
+    JobKind,
     JobStatus,
     JobStatusUpdateResult,
     completed_iterations,
@@ -68,6 +70,9 @@ from openscientist.settings import ProviderSettings, get_settings
 from openscientist.version import get_version_string
 
 logger = logging.getLogger(__name__)
+
+#: Why a plan job that would start while research planning is off ends cancelled.
+PLANNING_SWITCHED_OFF = "An administrator switched research planning off."
 
 
 def _effective_model(provider: ProviderSettings) -> str | None:
@@ -157,8 +162,21 @@ class JobManager:
         # else may trigger one on an idle server.
         self._repick: threading.Timer | None = None
         self._repick_delays: Iterator[float] | None = None
+        self._plan_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
         logger.info("JobManager initialized: %s", self.jobs_dir)
+
+    def plan_lock(self, plan_job_id: str) -> asyncio.Lock:
+        """The lock under which runs of one research plan are launched, so that
+        two requests cannot both find a run unlaunched and start it twice. The
+        web is one process with one job manager, which makes the lock enough.
+        Hold the returned lock in a variable while using it."""
+        lock = self._plan_locks.get(plan_job_id)
+        if lock is None:
+            lock = self._plan_locks[plan_job_id] = asyncio.Lock()
+        return lock
 
     def recover_after_restart(self) -> None:
         """End the jobs whose container the previous web process lost, and start
@@ -217,6 +235,10 @@ class JobManager:
         space_group: str | None,
         llm_provider: str | None = None,
         llm_config: dict[str, Any] | None = None,
+        kind: JobKind = JobKind.DISCOVERY,
+        parent_job_id: str | None = None,
+        brief: dict[str, Any] | None = None,
+        plan_catalog: dict[str, Any] | None = None,
     ) -> UUID | None:
         owner_uuid = UUID(owner_id) if owner_id else None
         try:
@@ -233,6 +255,10 @@ class JobManager:
                 space_group=space_group,
                 llm_provider=llm_provider,
                 llm_config=llm_config,
+                kind=kind,
+                parent_job_id=UUID(parent_job_id) if parent_job_id else None,
+                brief=brief,
+                plan_catalog=plan_catalog,
             )
         except Exception as e:
             logger.error("Failed to create job in database: %s", e)
@@ -260,6 +286,7 @@ class JobManager:
         max_iterations: int,
         owner_id: str | None,
         owner_uuid: UUID | None,
+        input_files: Mapping[str, bytes] | None = None,
     ) -> None:
         try:
             create_job(
@@ -269,6 +296,7 @@ class JobManager:
                 max_iterations=max_iterations,
                 jobs_dir=self.jobs_dir,
                 owner_id=owner_id,
+                input_files=input_files,
             )
         except Exception as e:
             logger.error("Failed to initialize filesystem for job %s: %s", job_id, e)
@@ -290,10 +318,18 @@ class JobManager:
         description: str | None = None,
         pdb_code: str | None = None,
         space_group: str | None = None,
+        kind: JobKind = JobKind.DISCOVERY,
+        parent_job_id: str | None = None,
+        brief: dict[str, Any] | None = None,
+        plan_catalog: dict[str, Any] | None = None,
+        input_files: Mapping[str, bytes] | None = None,
     ) -> JobInfo:
-        """Create a new discovery job.
+        """Create a new job.
 
-        data_files may be empty for literature-only jobs.
+        data_files may be empty for literature-only jobs. ``parent_job_id`` and
+        ``brief`` tie a job to a research plan, ``plan_catalog`` is what a plan
+        job's planner may choose from, and ``input_files`` are written into the
+        job's ``inputs/`` under the names they are keyed by.
         """
         if await self.get_job(job_id) is not None:
             raise ValueError(f"Job {job_id} already exists")
@@ -325,6 +361,10 @@ class JobManager:
             space_group=space_group,
             llm_provider=llm_provider,
             llm_config=llm_config,
+            kind=kind,
+            parent_job_id=parent_job_id,
+            brief=brief,
+            plan_catalog=plan_catalog,
         )
 
         # Git init, file copies and the first knowledge-state save block, so
@@ -338,6 +378,7 @@ class JobManager:
             max_iterations=max_iterations,
             owner_id=owner_id,
             owner_uuid=owner_uuid,
+            input_files=input_files,
         )
 
         job_info = await self.get_job(job_id)
@@ -366,7 +407,11 @@ class JobManager:
                     f"Job {job_id} cannot be started from status {job_info.status.value}"
                 )
 
-            if self._get_active_job_count() >= current_admin_settings_sync().max_concurrent_jobs:
+            admin = current_admin_settings_sync()
+            if self._planning_switched_off(job_id, job_info.kind, admin.osai_enabled):
+                return
+
+            if self._get_active_job_count() >= admin.max_concurrent_jobs:
                 if not self._update_job_status(
                     job_id, JobStatus.QUEUED, allowed_from=self.WAITING_STATUSES, retry=False
                 ):
@@ -620,6 +665,9 @@ class JobManager:
                     return False
                 self._repick_delays = None
 
+                if self._planning_switched_off(job_id, job.kind, admin.osai_enabled):
+                    continue
+
                 if verdict.limit in ("project_month", "project_24h"):
                     reason = verdict.message or "A project budget limit is reached"
                     first_hold = run_sync(set_queue_reason(job_id, reason)) is None
@@ -648,6 +696,21 @@ class JobManager:
                 self._running_jobs[job_id] = thread
                 thread.start()
                 return True
+
+    def _planning_switched_off(self, job_id: str, kind: str, osai_enabled: bool) -> bool:
+        """End a plan job about to start while an administrator has switched
+        research planning off, which may have happened since it was created."""
+        if kind != JobKind.PLAN or osai_enabled:
+            return False
+        logger.info("Plan job %s not starting: research planning is switched off", job_id)
+        self._update_job_status(
+            job_id,
+            JobStatus.CANCELLED,
+            allowed_from=self.WAITING_STATUSES,
+            cancellation_reason=PLANNING_SWITCHED_OFF,
+            retry=True,
+        )
+        return True
 
     def _schedule_repick(self, error: Exception) -> None:
         """Pick again after the next backoff delay, unless a retry is already pending.

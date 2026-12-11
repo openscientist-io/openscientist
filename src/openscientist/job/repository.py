@@ -14,9 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openscientist.database.models import User
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_share import JobShare
+from openscientist.database.models.research_plan import ResearchPlan
 from openscientist.database.session import thread_safe_admin_session, thread_safe_user_session
 from openscientist.job.status import status_update_statement
-from openscientist.job.types import FailedPhase, JobStatus, JobStatusUpdateResult
+from openscientist.job.types import FailedPhase, JobKind, JobStatus, JobStatusUpdateResult
 
 
 @asynccontextmanager
@@ -47,12 +48,29 @@ async def create_job_row(
     space_group: str | None = None,
     llm_provider: str | None = None,
     llm_config: dict[str, Any] | None = None,
+    kind: JobKind = JobKind.DISCOVERY,
+    parent_job_id: UUID | None = None,
+    brief: dict[str, Any] | None = None,
+    plan_catalog: dict[str, Any] | None = None,
 ) -> JobModel:
-    """Create a job in the database."""
+    """Create a job in the database.
+
+    ``plan_catalog`` is what a plan job's planner may choose from. Its
+    ``research_plans`` row is inserted with the job, so that no plan job
+    exists without one.
+    """
+    if owner_id is None and (kind is JobKind.PLAN or parent_job_id is not None):
+        # The admin login an ownerless job is written with passes no ownership check.
+        raise ValueError("A plan job and a job under a plan need an owner")
+    if (plan_catalog is not None) != (kind is JobKind.PLAN):
+        raise ValueError("A plan job, and only a plan job, is created with its catalog")
     async with _job_session(owner_id) as session:
         job = JobModel(
             id=UUID(job_id),
             owner_id=owner_id,
+            kind=kind.value,
+            parent_job_id=parent_job_id,
+            brief=brief,
             research_question=research_question,
             short_title=short_title[:100] if short_title else None,
             description=description,
@@ -67,6 +85,9 @@ async def create_job_row(
             llm_config=llm_config,
         )
         session.add(job)
+        if plan_catalog is not None:
+            await session.flush()
+            session.add(ResearchPlan(job_id=job.id, catalog=plan_catalog))
         await session.commit()
         await session.refresh(job)
         return job

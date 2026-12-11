@@ -320,6 +320,9 @@ async def test_api_artifacts_omit_uploads_for_public_viewers(
     (job_dir / "previews" / "scan.png.jpg").write_bytes(b"private image")
     (job_dir / "provenance").mkdir()
     (job_dir / "provenance" / "figure.png").write_bytes(b"generated figure")
+    # A run launched from a research plan gets the reports it builds on here.
+    (job_dir / "inputs").mkdir()
+    (job_dir / "inputs" / "lit-a-report.md").write_text("# The scout's report")
     for name in _DIRECT_ONLY_FILES:
         (job_dir / name).write_bytes(b"EMBEDDED-UPLOADED-INPUT")
 
@@ -339,6 +342,8 @@ async def test_api_artifacts_omit_uploads_for_public_viewers(
     assert "data/cohort.csv" not in names["viewer"]
     assert "previews/scan.png.jpg" in names["owner"]
     assert "previews/scan.png.jpg" not in names["viewer"]
+    assert "inputs/lit-a-report.md" in names["owner"]
+    assert "inputs/lit-a-report.md" not in names["viewer"]
     assert "provenance/figure.png" in names["viewer"]
     for name in _DIRECT_ONLY_FILES:
         assert name in names["owner"]
@@ -419,6 +424,9 @@ async def test_web_artifacts_zip_omits_uploads_for_public_viewers(
     (job_dir / "previews" / "scan.png.jpg").write_bytes(b"private image")
     (job_dir / "provenance").mkdir()
     (job_dir / "provenance" / "figure.png").write_bytes(b"generated figure")
+    # A run launched from a research plan gets the reports it builds on here.
+    (job_dir / "inputs").mkdir()
+    (job_dir / "inputs" / "lit-a-report.md").write_text("# The scout's report")
     for name in _DIRECT_ONLY_FILES:
         (job_dir / name).write_bytes(b"EMBEDDED-UPLOADED-INPUT")
     (job_dir / ".chat_context_ab12cd34.json").write_text('{"data_summary": {"files": []}}')
@@ -441,6 +449,8 @@ async def test_web_artifacts_zip_omits_uploads_for_public_viewers(
     assert "data/cohort.csv" not in names["viewer"]
     assert "previews/scan.png.jpg" in names["owner"]
     assert "previews/scan.png.jpg" not in names["viewer"]
+    assert "inputs/lit-a-report.md" in names["owner"]
+    assert "inputs/lit-a-report.md" not in names["viewer"]
     assert "provenance/figure.png" in names["viewer"]
     for name in _DIRECT_ONLY_FILES:
         assert name in names["owner"]
@@ -449,7 +459,9 @@ async def test_web_artifacts_zip_omits_uploads_for_public_viewers(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("input_path", ["data/cohort.csv", "previews/scan.png.jpg"])
+@pytest.mark.parametrize(
+    "input_path", ["data/cohort.csv", "previews/scan.png.jpg", "inputs/lit-a--figure.png"]
+)
 async def test_web_report_does_not_inline_uploads_for_public_viewers(
     committed_public_job: tuple[User, User, Job, str, str], tmp_path: Path, input_path: str
 ):

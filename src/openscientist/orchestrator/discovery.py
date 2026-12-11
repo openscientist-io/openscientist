@@ -29,7 +29,7 @@ from openscientist.database.session import async_session_local
 from openscientist.exceptions import OpenScientistError
 from openscientist.exec_broker_client import ask_budget
 from openscientist.job.agent_error import describe_exception
-from openscientist.job.types import FailedPhase
+from openscientist.job.types import FailedPhase, JobKind
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import (
     FeedbackWaitResult,
@@ -46,6 +46,9 @@ from openscientist.orchestrator.report import (
     _ReportOutcome,
     _run_report_generation_phase,
 )
+from openscientist.osai.brief import render_brief, tool_server_env
+from openscientist.osai.plan import RunBrief, read_brief
+from openscientist.osai.tools import available_tools
 from openscientist.providers.base import Provider
 from openscientist.settings import get_settings
 from openscientist.transcript import TranscriptEntry, save_transcript
@@ -120,6 +123,7 @@ def _build_agent_executor(
     *,
     use_hypotheses: bool = False,
     data_files: list[Path] | None = None,
+    brief: RunBrief | None = None,
 ) -> AbstractAgent[Provider]:
     """Create a configured agent for discovery/report phases.
 
@@ -127,6 +131,9 @@ def _build_agent_executor(
     system prompt: Claude returns a concise prompt (its rich ``CLAUDE.md`` is
     written separately into ``.claude/`` by ``prepare_job_workspace``), codex
     returns the full per-job doc delivered via ``AGENTS.md``.
+
+    A run launched from a research plan gets the skills its ``brief`` names and
+    goes without the optional tools it does not name.
     """
     agent_cls = agent_class_for_provider_id(get_settings().provider.provider_id)
     system_prompt = agent_cls.discovery_system_prompt(
@@ -140,6 +147,8 @@ def _build_agent_executor(
         system_prompt=system_prompt,
         use_hypotheses=use_hypotheses,
         data_files=tuple(data_files or ()),
+        tool_server_env=tool_server_env(brief) if brief else {},
+        skill_keys=frozenset(brief.skills) if brief else None,
     )
     return get_agent(config)
 
@@ -361,15 +370,36 @@ async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:
             file_path = job_dir / file_path
         resolved_files.append(str(file_path))
 
+    kind = JobKind(getattr(job, "kind", JobKind.DISCOVERY))
+    brief = read_brief(RunBrief, getattr(job, "brief", None)) if kind is JobKind.DISCOVERY else None
     return {
         "job_id": str(job.id),
+        "kind": kind,
         "research_question": job.research_question,
-        "description": getattr(job, "description", None),
+        "description": _job_context(getattr(job, "description", None), brief, job_dir),
+        "brief": brief,
         "max_iterations": job.max_iterations,
         "use_hypotheses": bool(job.use_hypotheses),
         "investigation_mode": job.investigation_mode,
         "data_files": resolved_files,
     }
+
+
+def _job_context(description: str | None, brief: RunBrief | None, job_dir: Path) -> str | None:
+    """The scientist's description, followed by the run's role in its research
+    plan, so every prompt that carries the one carries the other."""
+    if brief is None:
+        return description
+    settings = get_settings()
+    role = render_brief(
+        brief,
+        job_dir=job_dir,
+        tool_prefix=agent_class_for_provider_id(settings.provider.provider_id)
+        .prompt_fragments()
+        .mcp_tool_prefix,
+        available_tools=frozenset(available_tools(phenix_available=settings.phenix.is_available)),
+    )
+    return f"{description}\n\n{role}" if description else role
 
 
 async def _finalize_executor(executor: AbstractAgent[Provider]) -> None:
@@ -396,6 +426,7 @@ async def _build_and_prepare_executor(
         data_file=_resolve_primary_data_file(runtime["data_files"]),
         use_hypotheses=use_hypotheses,
         data_files=all_data_files,
+        brief=runtime.get("brief"),
     )
     executor.apply_runtime_environment()
     if not await update_job_status(job_dir, "running", allowed_from=("running",)):
@@ -485,6 +516,11 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
     """
     job_dir = Path(job_dir)
     runtime = await _load_runtime_context(job_dir)
+    if runtime.get("kind") is JobKind.PLAN:
+        # Imported here, since the planner is built from this module's parts.
+        from openscientist.orchestrator.planning import run_planning_async
+
+        return await run_planning_async(job_dir, runtime)
     job_id = runtime["job_id"]
     logger.info("Starting discovery for job %s (mode=%s)", job_id, runtime["investigation_mode"])
 

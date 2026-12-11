@@ -5,20 +5,22 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from nicegui import ElementFilter, ui
 from nicegui.client import Client
 from nicegui.testing import user_simulation
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth.middleware import _store_authenticated_user, validate_session
 from openscientist.database.models import Session, Skill, User
+from openscientist.webapp_components.pages import skills_list
 from openscientist.webapp_components.pages.skills_list import skills_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
@@ -86,13 +88,21 @@ async def test_no_enabled_skills_means_no_search_box(
     database: Forwarder,
     skills_reader: dict[str, str],
     served_page: ServedPage,
-    test_engine: AsyncEngine,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with AsyncSession(test_engine) as db:
-        await db.execute(delete(Skill).where(Skill.id == UUID(skills_reader["skill_id"])))
-        await db.commit()
+    # Earlier tests can leave enabled skills in the session-wide database.
+    # Give the page an empty catalog inside this test's rollback transaction.
+    await db_session.execute(update(Skill).values(is_enabled=False))
+
+    @asynccontextmanager
+    async def catalog_session() -> AsyncIterator[AsyncSession]:
+        yield db_session
+
+    monkeypatch.setattr(skills_list, "get_session_ctx", catalog_session)
     client, sent = await served_page(skills_reader["token"], skills_page, _sent)
     assert sent["skill_ids"] == set()
+    assert not _marked(client, "skills-load-error").visible
     assert not _search_box(client).visible
 
 

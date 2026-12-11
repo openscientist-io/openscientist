@@ -74,14 +74,13 @@ class FigureBlockProcessor(BlockProcessor):
             f"provenance/{filename}",
             public_reader=self.public_reader,
         )
-        if image is None:
+        src = None if image is None else _resolve_image_src(image, self.use_base64)
+        if src is None:
             logger.warning("Figure not found: %s", filename)
             if caption:
                 p = etree.SubElement(parent, "p")
                 p.text = f"[Figure: {caption}]"
             return True
-
-        src = _resolve_image_src(image, self.use_base64)
 
         figure = etree.SubElement(parent, "figure")
         if width:
@@ -132,13 +131,12 @@ class ImageSrcTreeProcessor(Treeprocessor):
                     f"provenance/{Path(src).name}",
                     public_reader=self.public_reader,
                 ) or artifact_file(job_dir, src, public_reader=self.public_reader)
-                if image is None:
+                resolved = None if image is None else _resolve_image_src(image, self.use_base64)
+                if resolved is None:
                     placeholder = etree.Element("span")
                     placeholder.text = child.get("alt", "")
                     replacements.append((i, child, placeholder))
                     continue
-
-                resolved = _resolve_image_src(image, self.use_base64)
                 alt = child.get("alt", "")
 
                 # Build <figure> wrapper

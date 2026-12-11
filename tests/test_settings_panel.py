@@ -389,6 +389,7 @@ def test_every_setting_column_has_a_form_field() -> None:
     form = {column for column, *_ in settings_panel._FIELDS} | {
         settings_panel._AIRGAP[0],
         settings_panel._COST_VISIBILITY[0],
+        settings_panel._OSAI[0],
     }
     assert form == columns
 
@@ -415,7 +416,8 @@ async def test_the_airgap_switch_is_disabled_exactly_when_the_floor_locks_it(
         await settings_panel.render_settings_panel()
 
     switch = mock_ui.switch
-    assert switch.call_args.kwargs["value"] is True
+    [airgap] = [c for c in switch.call_args_list if c.args[:1] == (settings_panel._AIRGAP[1],)]
+    assert airgap.kwargs["value"] is True
     if airgap_locked:
         switch.return_value.props.assert_called_with("disable")
     else:
@@ -779,3 +781,21 @@ async def test_an_empty_history_shows_the_empty_state(
 
     empty.assert_called_once_with("No settings have been changed yet.")
     assert mock_ui.table.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_the_osai_switch_persists_with_history(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = User(email="osai-admin@example.com", name="Admin")
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    await _write_row(db_session)
+    _admin(monkeypatch, db_session, user)
+    _floor(monkeypatch, False)
+    success, _ = await settings_panel.save_admin_settings(AdminAccess(), _values(osai_enabled=True))
+    assert success
+    db_session.expire_all()
+    assert (await _row(db_session)).osai_enabled is True
+    assert ("Research planning with OSAI", "off", "on") in await _change_pairs(db_session)

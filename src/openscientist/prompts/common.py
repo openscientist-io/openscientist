@@ -80,6 +80,7 @@ MCP_TOOL_NAMES: tuple[str, ...] = (
     "run_phenix_tool",
     "compare_structures",
     "parse_alphafold_confidence",
+    "submit_research_plan",
 )
 
 # Matches backticked, bold, and call-form tool mentions. A name already
@@ -532,7 +533,8 @@ async def get_enabled_skills(
 ) -> list[Skill]:
     """Get all enabled skills.
 
-    Every job can use all of them. There is no per-job skill selection.
+    Every job can use all of them, except a run launched from a research
+    plan, whose workspace gets the ones its plan chose.
     """
     stmt = select(Skill).where(Skill.is_enabled.is_(True)).order_by(Skill.category, Skill.name)
     result = await session.execute(stmt)
