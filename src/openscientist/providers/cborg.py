@@ -17,6 +17,7 @@ from openscientist.providers.base import (
     SetupQuestion,
     StaticHeadersSigning,
     _listing_live_check,
+    listed_model_ids,
     month_start,
 )
 from openscientist.settings import ProviderSettings
@@ -71,6 +72,15 @@ class CborgProvider(ClaudeCompatible):
         base = p.anthropic_base_url.rstrip("/")
         headers = {"authorization": f"Bearer {p.anthropic_auth_token}"}
         return _listing_live_check(f"{base}/v1/models", headers, cls.display_name)
+
+    @classmethod
+    def served_models(cls, provider: ProviderSettings, timeout: float) -> frozenset[str] | None:
+        if not provider.anthropic_base_url or not provider.anthropic_auth_token:
+            return None
+        headers = {"authorization": f"Bearer {provider.anthropic_auth_token}"}
+        return listed_model_ids(
+            f"{provider.anthropic_base_url.rstrip('/')}/v1/models", headers, timeout
+        )
 
     def claude_sdk_env(self) -> dict[str, str]:
         """Auth env vars the claude-agent-sdk CLI must see."""

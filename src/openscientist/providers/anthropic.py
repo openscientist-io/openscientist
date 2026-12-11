@@ -19,6 +19,7 @@ from .base import (
     SetupQuestion,
     StaticHeadersSigning,
     _listing_live_check,
+    listed_model_ids,
 )
 from .vault import vault_llm_upstream, vault_writability_warnings
 
@@ -92,6 +93,22 @@ class AnthropicProvider(ClaudeCompatible):
         else:
             headers = {"authorization": f"Bearer {p.claude_code_oauth_token}"}
         return _listing_live_check(f"{base}/v1/models", headers, cls.display_name)
+
+    @classmethod
+    def served_models(cls, provider: ProviderSettings, timeout: float) -> frozenset[str] | None:
+        if provider.anthropic_api_key:
+            headers = {"x-api-key": provider.anthropic_api_key}
+        elif provider.claude_code_oauth_token:
+            headers = {
+                "authorization": f"Bearer {provider.claude_code_oauth_token}",
+                "anthropic-beta": "oauth-2025-04-20",
+            }
+        else:
+            return None
+        headers["anthropic-version"] = "2023-06-01"
+        base = (provider.anthropic_base_url or "https://api.anthropic.com").rstrip("/")
+        # One page holds up to 1000 models, more than Anthropic serves.
+        return listed_model_ids(f"{base}/v1/models", headers, timeout, {"limit": "1000"})
 
     def claude_sdk_env(self) -> dict[str, str]:
         """Auth env vars the claude-agent-sdk CLI must see."""

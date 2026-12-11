@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from uuid import UUID
 
-from nicegui import ui
+from nicegui import background_tasks, ui
 from sqlalchemy import select
 
 from openscientist.admin_settings import AdminSettingsValues
@@ -24,6 +25,7 @@ from openscientist.model_profile_choices import (
     invalid_choice,
 )
 from openscientist.providers import provider_class
+from openscientist.providers.base import ServedModelsError
 from openscientist.settings import MODEL_ROLE_FIELDS, ModelProfile, get_settings, model_profile
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
@@ -41,6 +43,64 @@ _CHOICE_FIELDS = (*MODEL_ROLE_FIELDS, "harness")
 #: The select key standing for an unset role, which leaves it to the provider.
 _PROVIDER_DEFAULT = ""
 DEFAULT_PROFILE_SETTING = "default_model_profile"
+#: How long a profile's served-models listing stays fresh.
+_SERVED_MODELS_TTL_SECONDS = 600.0
+_SERVED_MODELS_TIMEOUT_SECONDS = 5.0
+#: Each profile's listing with the monotonic time it started, shared by every render.
+_served_models: dict[str, tuple[float, asyncio.Task[frozenset[str] | None]]] = {}
+
+
+def forget_served_models() -> None:
+    """Drop every cached listing, so the next render lists each provider again."""
+    _served_models.clear()
+
+
+def _list_served_models(profile: ModelProfile) -> frozenset[str] | None:
+    return provider_class(profile.settings.provider_id).served_models(
+        profile.settings, _SERVED_MODELS_TIMEOUT_SECONDS
+    )
+
+
+def _served_models_of(profile: ModelProfile) -> asyncio.Task[frozenset[str] | None]:
+    """The profile's listing, started off the event loop unless a fresh one exists."""
+    now = time.monotonic()
+    cached = _served_models.get(profile.id)
+    if cached is not None and now - cached[0] < _SERVED_MODELS_TTL_SECONDS:
+        return cached[1]
+    listing = asyncio.create_task(asyncio.to_thread(_list_served_models, profile))
+    _served_models[profile.id] = (now, listing)
+    return listing
+
+
+async def _mark_unserved(
+    profile: ModelProfile,
+    model_selects: list[tuple[ui.select, dict[str, str]]],
+    notes: ui.column,
+) -> None:
+    """Mark the declared models the provider does not serve, once its listing answers."""
+    try:
+        served = await asyncio.shield(_served_models_of(profile))
+    except ServedModelsError as error:
+        if not notes.is_deleted:
+            with notes:
+                ui.label(f"Could not list served models, {error}.").classes("text-xs text-gray-500")
+        return
+    if served is None or notes.is_deleted:
+        return
+    unserved = [model for model in profile.models if model not in served]
+    if not unserved:
+        return
+    with notes:
+        ui.label(f"The provider does not serve {', '.join(unserved)}.").classes(
+            "text-xs text-red-700"
+        )
+    for select_field, options in model_selects:
+        select_field.set_options(
+            {
+                key: f"{label} (not served by the provider)" if key in unserved else label
+                for key, label in options.items()
+            }
+        )
 
 
 def _choice_text(value: object) -> str:
@@ -236,7 +296,16 @@ async def render_models_section(
     registry_ids = {profile.id for profile in profiles}
 
     with ui.card().classes("w-full p-4"):
-        ui.label("Models").classes("text-lg font-bold mb-2")
+        with ui.row().classes("w-full items-center justify-between mb-2"):
+            ui.label("Models").classes("text-lg font-bold")
+
+            async def list_again() -> None:
+                forget_served_models()
+                await refresh()
+
+            ui.button("Refresh served models", icon="refresh", on_click=list_again).props(
+                "flat dense"
+            )
         _render_default_picker(profiles, stored, current, refresh)
         for profile in profiles:
             choice = stored.get(profile.id)
@@ -309,6 +378,7 @@ def _render_profile(
                 ui.badge("Default", color="primary")
         for problem in _problems(profile, choice, current.airgapped):
             ui.label(problem).classes("text-xs text-red-700")
+        served_notes = ui.column().classes("gap-1")
 
         enabled = ui.switch("Enabled", value=choice.enabled)
         if is_default:
@@ -317,6 +387,7 @@ def _render_profile(
                 "text-xs text-gray-500"
             )
         selects: dict[str, ui.select] = {}
+        model_selects: list[tuple[ui.select, dict[str, str]]] = []
         with (
             ui.element("div")
             .classes("w-full gap-x-6 gap-y-3")
@@ -324,14 +395,20 @@ def _render_profile(
         ):
             for field in MODEL_ROLE_FIELDS:
                 value = getattr(choice, field)
+                options = _model_options(profile, value)
                 selects[field] = ui.select(
-                    _model_options(profile, value),
+                    options,
                     value=_PROVIDER_DEFAULT if value is None else value,
                     label=_ROLE_LABELS[field],
                 ).props("outlined dense")
+                model_selects.append((selects[field], options))
             selects["harness"] = ui.select(
                 _harness_options(profile, choice.harness), value=choice.harness, label="Harness"
             ).props("outlined dense")
+        background_tasks.create(
+            _mark_unserved(profile, model_selects, served_notes),
+            name=f"served models of {profile.id}",
+        )
 
         async def save() -> None:
             access = await admin_access()
