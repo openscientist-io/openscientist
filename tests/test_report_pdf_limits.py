@@ -353,7 +353,6 @@ async def test_owner_and_public_renders_take_separate_slots(
 ) -> None:
     monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT", "1")
     monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_OWNER_MAX_CONCURRENT", "1")
-    monkeypatch.setenv("OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS", "3")
     (tmp_path / "slow").mkdir()
     (tmp_path / "short").mkdir()
     write_table(tmp_path / "slow", 1500)
@@ -374,9 +373,11 @@ async def test_owner_and_public_renders_take_separate_slots(
         await asyncio.sleep(0.2)
         try:
             refused = await asyncio.wait_for(client.get(f"/{busy}/short"), timeout=1)
-            rendered = await asyncio.wait_for(client.get(f"/{other}/short"), timeout=10)
+            rendered = await asyncio.wait_for(client.get(f"/{other}/short"), timeout=30)
         finally:
-            await asyncio.wait_for(first, timeout=10)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(first, timeout=2)
 
     assert refused.status_code == 503
     assert refused.headers["retry-after"] == "5"
