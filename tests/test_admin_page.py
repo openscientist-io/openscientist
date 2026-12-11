@@ -23,13 +23,13 @@ from openscientist.webapp_components.components.common import STATUS_COLORS
 from openscientist.webapp_components.pages.admin import (
     _admin_user_page,
     _build_admin_user_rows,
+    _change_priority,
     _dashboard_view,
     _render_dashboard_job_groups,
     _setup_admin_users_table,
     admin_page,
     delete_user,
     revoke_review_token,
-    set_user_approval_status,
     set_user_priority_status,
 )
 from openscientist.webapp_components.utils.container_dashboard import (
@@ -399,85 +399,6 @@ async def test_orphaned_jobs_sorted_by_creation(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_set_user_approval_status_can_remove_approval(db_session: AsyncSession):
-    """Admin helper can remove approval from an approved user."""
-
-    user = User(
-        email="approved@example.com",
-        name="Approved User",
-        is_approved=True,
-    )
-    db_session.add(user)
-    await db_session.commit()
-    await db_session.refresh(user)
-
-    success, message = await set_user_approval_status(db_session, user.id, is_approved=False)
-
-    assert success is True
-    assert message == "User approval removed successfully"
-
-    await db_session.refresh(user)
-    assert user.is_approved is False
-
-
-@pytest.mark.asyncio
-async def test_set_user_approval_status_rejects_self_unapprove(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-):
-    """Admin helper should reject removing approval from the current user."""
-
-    user = User(
-        email="self@example.com",
-        name="Self User",
-        is_approved=True,
-    )
-    db_session.add(user)
-    await db_session.commit()
-    await db_session.refresh(user)
-
-    monkeypatch.setattr(
-        "openscientist.webapp_components.pages.admin.get_current_user_id",
-        lambda: str(user.id),
-    )
-
-    success, message = await set_user_approval_status(db_session, user.id, is_approved=False)
-
-    assert success is False
-    assert message == "You cannot remove your own approval"
-
-    await db_session.refresh(user)
-    assert user.is_approved is True
-
-
-@pytest.mark.asyncio
-async def test_set_user_approval_status_noop_when_already_pending(db_session: AsyncSession):
-    """Admin helper should report noop when user is already pending."""
-
-    user = User(
-        email="pending@example.com",
-        name="Pending User",
-        is_approved=False,
-    )
-    db_session.add(user)
-    await db_session.commit()
-    await db_session.refresh(user)
-
-    success, message = await set_user_approval_status(db_session, user.id, is_approved=False)
-
-    assert success is False
-    assert message == "User is already pending"
-
-
-@pytest.mark.asyncio
-async def test_set_user_approval_status_handles_missing_user(db_session: AsyncSession):
-    """Admin helper should return not found for unknown user IDs."""
-    success, message = await set_user_approval_status(db_session, uuid4(), is_approved=False)
-
-    assert success is False
-    assert message == "User not found"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("is_priority", [True, False])
 async def test_set_user_priority_status_sets_and_clears_the_flag(
     db_session: AsyncSession, is_priority: bool
@@ -520,7 +441,7 @@ async def test_the_users_table_shows_who_is_a_priority_user(db_session: AsyncSes
     db_session.add_all([priority, regular])
     await db_session.commit()
 
-    rows = await _build_admin_user_rows(db_session, [priority, regular])
+    rows = await _build_admin_user_rows(db_session, [priority, regular], datetime.now(UTC))
 
     assert [row["is_priority"] for row in rows] == [True, False]
 
@@ -533,7 +454,7 @@ def _table_events(reload_users: AsyncMock) -> dict[str, Callable[..., Any]]:
 
 
 @pytest.mark.asyncio
-async def test_the_priority_buttons_change_a_users_priority(
+async def test_a_priority_change_sets_and_clears_the_flag(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(
@@ -549,11 +470,10 @@ async def test_the_priority_buttons_change_a_users_priority(
     await db_session.commit()
     reload_users = AsyncMock()
     with patch("openscientist.webapp_components.pages.admin.ui"):
-        events = _table_events(reload_users)
-        await events["prioritise-user"](SimpleNamespace(args={"id": str(user.id)}))
+        await _change_priority(user.id, True, reload_users)
         await db_session.refresh(user)
         assert user.is_priority is True
-        await events["deprioritise-user"](SimpleNamespace(args={"id": str(user.id)}))
+        await _change_priority(user.id, False, reload_users)
         await db_session.refresh(user)
         assert user.is_priority is False
     assert reload_users.await_count == 2
@@ -598,8 +518,7 @@ async def test_a_failed_priority_change_tells_the_admin():
             AsyncMock(return_value=True),
         ),
     ):
-        events = _table_events(reload_users)
-        await events["prioritise-user"](SimpleNamespace(args={"id": str(uuid4())}))
+        await _change_priority(uuid4(), True, reload_users)
     mock_ui.notify.assert_called_once_with(
         "Failed to change the user's priority. Check server logs.", color="negative"
     )

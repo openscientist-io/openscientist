@@ -226,7 +226,7 @@ async def new_job_page() -> None:
     render_navigator(active_page="new", show_new_job=is_configured)
 
     if not user_can_start_jobs:
-        render_pending_approval_notice()
+        await render_pending_approval_notice(user_id)
         ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs")).props(
             "outline color=primary"
         ).classes("mt-4")

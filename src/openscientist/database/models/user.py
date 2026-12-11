@@ -1,8 +1,12 @@
 """User model for authentication and authorization."""
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Optional
+from uuid import UUID
 
-from sqlalchemy import Boolean, String
+from sqlalchemy import Boolean, ColumnElement, DateTime, ForeignKey, Interval, String, func
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..base import Base, UUIDv7Mixin
@@ -46,6 +50,45 @@ class User(UUIDv7Mixin, Base):
         nullable=False,
         server_default="false",
         comment="Whether user is approved by an administrator to start jobs",
+    )
+
+    approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="When the account was approved, NULL while pending or if unrecorded",
+    )
+
+    approved_by: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Admin who approved the account, NULL for an automatic approval",
+    )
+
+    approval_wait: Mapped[timedelta | None] = mapped_column(
+        Interval,
+        nullable=True,
+        comment="How long the account waited for the admin who approved it, NULL for an "
+        "automatic approval or one lifting a rejection",
+    )
+
+    approval_removed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="When an admin last removed the approval, cleared by the next approval",
+    )
+
+    rejected_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="When an admin rejected the account, which then cannot sign in",
+    )
+
+    rejected_by: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Admin who rejected the account",
     )
 
     is_priority: Mapped[bool] = mapped_column(
@@ -94,6 +137,28 @@ class User(UUIDv7Mixin, Base):
         uselist=False,
         foreign_keys="[Administrator.user_id]",
     )
+
+    @hybrid_property
+    def waiting_since(self) -> datetime:
+        """When the account began waiting for an admin, at sign-up or when an
+        admin last removed its approval."""
+        return self.approval_removed_at or self.created_at
+
+    @waiting_since.inplace.expression
+    @classmethod
+    def _waiting_since_expression(cls) -> ColumnElement[datetime]:
+        return func.coalesce(cls.approval_removed_at, cls.created_at)
+
+    def mark_approved(self) -> None:
+        """Approve the account now, automatically, lifting any rejection."""
+        if self.is_approved:
+            return
+        self.is_approved = True
+        self.approved_at = datetime.now(UTC)
+        self.approved_by = None
+        self.approval_removed_at = None
+        self.rejected_at = None
+        self.rejected_by = None
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, email={self.email}, name={self.name})>"

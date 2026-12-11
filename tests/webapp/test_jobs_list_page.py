@@ -106,6 +106,38 @@ def _search_box(client: Client, *, shared: bool) -> ui.input:
     )
 
 
+@pytest_asyncio.fixture
+async def pending_token(test_engine: AsyncEngine) -> AsyncIterator[str]:
+    """The live session of an account waiting for approval for two days."""
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        pending = User(
+            email=f"pending-{uuid4().hex}@jobs.test",
+            name="Pending",
+            created_at=datetime.now(UTC) - timedelta(days=2),
+        )
+        db.add(pending)
+        await db.flush()
+        login, token = Session.issue(
+            user_id=pending.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+        )
+        db.add(login)
+        await db.commit()
+    yield token
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(User).where(User.id == pending.id))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_pending_account_is_told_how_long_it_has_waited(
+    database: Forwarder, pending_token: str, served_page: ServedPage
+) -> None:
+    client, _ = await served_page(pending_token, jobs_page, lambda client: None)
+    labels = [e.text for e in client.elements.values() if isinstance(e, ui.label)]
+    assert "Your account is awaiting approval" in labels
+    assert "You have been waiting for 2 days." in labels
+
+
 @pytest.mark.asyncio
 async def test_the_first_html_already_holds_the_users_jobs(
     database: Forwarder,

@@ -92,12 +92,15 @@ async def test_deleting_a_user_keeps_the_other_users_listed(admin_world: AdminWo
         browser.http_client.cookies.set("session_token", admin_world.token)
         await browser.open("/")
         await browser.should_see(kind=ui.table, retries=50)
+        [table] = browser.find(ui.table).elements
+        doomed = [row for row in table.rows if row["id"] == admin_world.doomed_user]
         browser.find(ui.table).trigger(
-            "delete-user", {"id": admin_world.doomed_user, "name": "Doomed"}
+            "selection", {"added": True, "rows": doomed, "keys": [admin_world.doomed_user]}
         )
-        await browser.should_see("Delete User")
-        browser.find(kind=ui.button, content="Delete").click()
-        await browser.should_see("User deleted successfully", retries=50)
+        browser.find(marker="delete-ticked").click()
+        await browser.should_see("Delete 1 account?")
+        browser.find(kind=ui.button, content="Delete 1 account").click()
+        await browser.should_see("Deleted 1 account", retries=50)
         rows = await _rows_once(browser, lambda rows: admin_world.doomed_user not in rows)
         assert admin_world.kept_user in rows
 

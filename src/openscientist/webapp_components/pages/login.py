@@ -34,6 +34,10 @@ _TOKEN_ERROR_MESSAGES: dict[str, tuple[str, str]] = {
         "Invalid Review Link",
         "This review link is invalid, expired, or has been revoked.",
     ),
+    "account_rejected": (
+        "Account Not Approved",
+        "An administrator did not approve this account, so it cannot sign in.",
+    ),
     "email_verification_required": (
         "Email Not Verified",
         "The provider has not verified the email address of your account, so "

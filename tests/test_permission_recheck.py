@@ -20,6 +20,7 @@ import pytest_asyncio
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.admin.approvals import approve_users
 from openscientist.admin_settings import current_admin_settings
 from openscientist.auth import middleware
 from openscientist.database.models import (
@@ -249,12 +250,10 @@ async def test_demoted_admin_cannot_toggle_user_approval(
     async with _session(test_engine) as db:
         await _demote_admin(db, admin_actor["user_id"])
 
-    event = SimpleNamespace(args={"id": str(victim_user.id)})
-
     async def reload_users() -> None:
         raise AssertionError("the table must not reload after a refused action")
 
-    await admin_page._handle_approval_update(event, is_approved=True, reload_users=reload_users)
+    await admin_page._change_ticked(approve_users, [victim_user.id], reload_users)
 
     async with _session(test_engine) as db:
         row = await db.get(User, victim_user.id)
@@ -277,12 +276,10 @@ async def test_admin_with_deleted_session_cannot_toggle_priority(
     async with _session(test_engine) as db:
         await _delete_session(db, admin_actor["session_id"])
 
-    event = SimpleNamespace(args={"id": str(victim_user.id)})
-
     async def reload_users() -> None:
         raise AssertionError("the table must not reload after a refused action")
 
-    await admin_page._handle_priority_update(event, is_priority=True, reload_users=reload_users)
+    await admin_page._change_priority(victim_user.id, True, reload_users)
 
     async with _session(test_engine) as db:
         row = await db.get(User, victim_user.id)
@@ -308,9 +305,7 @@ async def test_admin_with_deleted_session_cannot_delete_user(
     async def reload_users() -> None:
         raise AssertionError("the table must not reload after a refused action")
 
-    await admin_page._confirm_delete_user(
-        str(victim_user.id), dialog=MagicMock(), on_deleted=reload_users
-    )
+    await admin_page._delete_users([victim_user.id], reload_users)
 
     async with _session(test_engine) as db:
         assert await db.get(User, victim_user.id) is not None
@@ -327,7 +322,7 @@ async def test_live_admin_can_delete_user(
     mock_ui = MagicMock()
     monkeypatch.setattr(admin_page, "ui", mock_ui)
 
-    await admin_page._confirm_delete_user(str(victim_user.id), dialog=MagicMock(), on_deleted=_noop)
+    await admin_page._delete_users([victim_user.id], _noop)
 
     async with _session(test_engine) as db:
         assert await db.get(User, victim_user.id) is None

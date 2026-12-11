@@ -11,10 +11,27 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import app, ui
+from nicegui.events import ValueChangeEventArguments
 from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin.administrators import grant_admin, revoke_admin
+from openscientist.admin.approvals import (
+    APPROVAL_WINDOW,
+    PendingSummary,
+    UserFilter,
+    account_count,
+    admin_users_query,
+    approval_status,
+    approve_users,
+    describe_wait,
+    ordered_users,
+    pending_summary,
+    reject_users,
+    remove_approvals,
+    sign_in_providers,
+    users_csv,
+)
 from openscientist.admin.orphan_jobs import (
     assign_orphaned_job,
     count_orphaned_jobs,
@@ -45,7 +62,11 @@ from openscientist.webapp_components.components.common import (
 )
 from openscientist.webapp_components.components.job_table import render_job_id_slot
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    TableSort,
+)
 from openscientist.webapp_components.pages.billing import render_billing_panel
 from openscientist.webapp_components.pages.feedback_panel import render_feedback_panel
 from openscientist.webapp_components.pages.queue_panel import render_queue_panel
@@ -63,51 +84,6 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
-
-
-async def set_user_approval_status(
-    session: AsyncSession, user_id: UUID, is_approved: bool
-) -> tuple[bool, str]:
-    """
-    Update a user's approval flag.
-
-    Args:
-        session: Admin database session
-        user_id: User to update
-        is_approved: Desired approval state
-
-    Returns:
-        Tuple of (success, message)
-    """
-    stmt = select(User).where(User.id == user_id)
-    result = await session.execute(stmt)
-    user = result.scalar_one_or_none()
-
-    if not user:
-        return False, "User not found"
-
-    # Prevent admins from removing their own approval status.
-    current_user_id: str | None = None
-    if not is_approved:
-        try:
-            current_user_id = get_current_user_id()
-        except (RuntimeError, AssertionError, AttributeError):
-            # Not all call paths/tests have a request-scoped NiceGUI storage context.
-            logger.debug("Current user ID unavailable during approval update", exc_info=True)
-
-    if not is_approved and current_user_id == str(user.id):
-        return False, "You cannot remove your own approval"
-
-    if bool(user.is_approved) == is_approved:
-        state = "approved" if is_approved else "pending"
-        return False, f"User is already {state}"
-
-    user.is_approved = is_approved
-    await session.commit()
-
-    if is_approved:
-        return True, "User approved successfully"
-    return True, "User approval removed successfully"
 
 
 async def set_user_priority_status(
@@ -144,13 +120,14 @@ async def admin_page() -> None:
     assert page_user_id is not None
     render_navigator(active_page="admin")
 
-    with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-6"):
-        ui.markdown("# Admin")
-
+    with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-0"):
         # Tabs for different admin functions
-        with ui.tabs().classes("w-full") as tabs:
+        with ui.tabs().classes("w-full mb-4") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
             users_tab = ui.tab("Users", icon="people")
+            with users_tab:
+                pending_badge = ui.badge(color="orange").props("floating")
+                pending_badge.set_visibility(False)
             feedback_tab = ui.tab("Feedback", icon="feedback")
             with feedback_tab:
                 unread_badge = ui.badge(color="red").props("floating")
@@ -166,11 +143,13 @@ async def admin_page() -> None:
             # Orphaned Jobs Panel (deferred, filled below)
             orphaned_panel = ui.tab_panel(orphaned_tab)
 
-            # Users Panel (default tab, loaded before the page is sent). Any
-            # ui.timer created before this await would make NiceGUI send the
-            # page early, so the deferred panels' timers come after it.
+            def show_pending_count(count: int) -> None:
+                pending_badge.set_text(str(count))
+                pending_badge.set_visibility(count > 0)
+
+            # Before any ui.timer, which would make NiceGUI send the page early.
             with ui.tab_panel(users_tab):
-                await render_users_panel()
+                await render_users_panel(show_pending_count)
 
             with orphaned_panel:
                 ui.timer(0.1, render_orphaned_jobs_panel, once=True)
@@ -412,12 +391,38 @@ def _get_admin_current_user_id() -> str | None:
         return None
 
 
-def _admin_users_columns() -> list[dict[str, str]]:
+def _admin_users_columns() -> list[dict[str, Any]]:
     return [
-        {"name": "name", "label": "Name", "field": "name", "align": "left"},
-        {"name": "email", "label": "Email", "field": "email", "align": "left"},
-        {"name": "created_at", "label": "Joined", "field": "created_at", "align": "left"},
-        {"name": "job_count", "label": "Jobs", "field": "job_count", "align": "center"},
+        {"name": "name", "label": "Name", "field": "name", "align": "left", "sortable": True},
+        {"name": "email", "label": "Email", "field": "email", "align": "left", "sortable": True},
+        {
+            "name": "providers",
+            "label": "Signs in with",
+            "field": "providers",
+            "align": "left",
+            "sortable": True,
+        },
+        {
+            "name": "created_at",
+            "label": "Joined",
+            "field": "created_at",
+            "align": "left",
+            "sortable": True,
+        },
+        {
+            "name": "waiting",
+            "label": "Waiting",
+            "field": "waiting",
+            "align": "left",
+            "sortable": True,
+        },
+        {
+            "name": "job_count",
+            "label": "Jobs",
+            "field": "job_count",
+            "align": "center",
+            "sortable": True,
+        },
         {
             "name": "approval_status",
             "label": "Approval",
@@ -425,17 +430,33 @@ def _admin_users_columns() -> list[dict[str, str]]:
             "align": "center",
         },
         {
-            "name": "priority_status",
+            "name": "is_priority",
             "label": "Priority",
-            "field": "priority_status",
+            "field": "is_priority",
             "align": "center",
+            "sortable": True,
         },
-        {"name": "admin_status", "label": "Admin", "field": "admin_status", "align": "center"},
-        {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
+        {
+            "name": "is_admin",
+            "label": "Admin",
+            "field": "is_admin",
+            "align": "center",
+            "sortable": True,
+        },
     ]
 
 
-async def _build_admin_user_rows(session: Any, users: list[User]) -> list[dict[str, object]]:
+# The icon and colour of each approval status.
+_APPROVAL_ICONS = {
+    "Pending": ("hourglass_empty", "warning"),
+    "Approved": ("check", "positive"),
+    "Rejected": ("block", "negative"),
+}
+
+
+async def _build_admin_user_rows(
+    session: AsyncSession, users: list[User], now: datetime
+) -> list[dict[str, object]]:
     # Single aggregated query instead of N+1 per-user queries
     user_ids = [u.id for u in users]
     stmt = (
@@ -444,7 +465,7 @@ async def _build_admin_user_rows(session: Any, users: list[User]) -> list[dict[s
         .group_by(Job.owner_id)
     )
     result = await session.execute(stmt)
-    job_counts: dict[Any, int] = dict(result.all())
+    job_counts: dict[Any, int] = dict(result.tuples().all())
     admins = set(
         (
             await session.execute(
@@ -452,90 +473,83 @@ async def _build_admin_user_rows(session: Any, users: list[User]) -> list[dict[s
             )
         ).scalars()
     )
+    providers = await sign_in_providers(session, user_ids)
+
+    def waits(user: User) -> bool:
+        return approval_status(user) == "Pending" and user.is_active and user.id not in admins
 
     return [
         {
             "id": str(user.id),
             "name": user.name or "N/A",
             "email": user.email,
-            "created_at": user.created_at.strftime("%Y-%m-%d") if user.created_at else "N/A",
+            "providers": ", ".join(providers[user.id]) or "None",
+            "created_at": user.created_at.strftime("%Y-%m-%d %H:%M"),
+            "waiting": describe_wait(now - user.waiting_since) if waits(user) else "",
             "job_count": job_counts.get(user.id, 0),
-            "approval_status": "Approved" if user.is_approved else "Pending",
+            "approval_status": approval_status(user),
+            "approval_icon": _APPROVAL_ICONS[approval_status(user)][0],
+            "approval_color": _APPROVAL_ICONS[approval_status(user)][1],
             "is_approved": bool(user.is_approved),
-            "priority_status": "Priority" if user.is_priority else "Normal",
+            "is_rejected": user.rejected_at is not None,
             "is_priority": bool(user.is_priority),
-            "admin_status": "Admin" if user.id in admins else "User",
             "is_admin": user.id in admins,
         }
         for user in users
     ]
 
 
-async def _handle_approval_update(
-    e: Any, is_approved: bool, reload_users: Callable[[], Awaitable[None]]
+async def _change_priority(
+    user_id: UUID, is_priority: bool, on_changed: Callable[[], Awaitable[None]]
 ) -> None:
+    """Change the priority of ``user_id`` once the caller's admin session survives a re-check."""
     access = await admin_access()
     if access is None:
         return
-    user_id = e.args.get("id")
-    if not user_id:
-        ui.notify("Invalid user selection", color="negative")
-        return
-
     try:
-        target = UUID(user_id)
-        async with access.session() as session:
-            success, message = await set_user_approval_status(
-                session, target, is_approved=is_approved
-            )
-        ui.notify(message, color="positive" if success else "info")
-        if success:
-            await reload_users()
-    except ValueError:
-        ui.notify("Invalid user selection", color="negative")
-    except Exception as ex:
-        action = "approve" if is_approved else "unapprove"
-        logger.error(
-            "Error trying to %s user %s: %s",
-            action,
-            user_id,
-            ex,
-            exc_info=True,
-        )
-        error_message = (
-            "Failed to approve user. Check server logs."
-            if is_approved
-            else "Failed to remove user approval. Check server logs."
-        )
-        ui.notify(error_message, color="negative")
-
-
-async def _handle_priority_update(
-    e: Any, is_priority: bool, reload_users: Callable[[], Awaitable[None]]
-) -> None:
-    access = await admin_access()
-    if access is None:
-        return
-    user_id = e.args.get("id")
-    if not user_id:
-        ui.notify("Invalid user selection", color="negative")
-        return
-    try:
-        target = UUID(user_id)
         async with access.session() as session:
             success, message = await set_user_priority_status(
-                session, target, is_priority=is_priority
+                session, user_id, is_priority=is_priority
             )
-    except ValueError:
-        ui.notify("Invalid user selection", color="negative")
-        return
     except Exception as ex:
         logger.error("Error setting priority of user %s: %s", user_id, ex, exc_info=True)
         ui.notify("Failed to change the user's priority. Check server logs.", color="negative")
         return
     ui.notify(message, color="positive" if success else "info")
     if success:
-        await reload_users()
+        await on_changed()
+
+
+def _event_user(event: Any) -> tuple[UUID, str] | None:
+    """The user a table event names and their name, or None after telling the
+    admin the event names no valid user."""
+    try:
+        return UUID(event.args.get("id")), event.args.get("name") or "this user"
+    except (TypeError, ValueError):
+        ui.notify("Invalid user selection", color="negative")
+        return None
+
+
+def _flag_slot(flag: str, *, on: tuple[str, str], off: tuple[str, str]) -> str:
+    """A check or a cross for ``flag``, a click on it emitting the event and the
+    tooltip of ``on`` when set or of ``off`` when not."""
+    (on_event, on_tooltip), (off_event, off_tooltip) = on, off
+    return f"""
+        <q-td :props="props">
+            <q-btn
+                flat
+                round
+                dense
+                size="sm"
+                :icon="props.row.{flag} ? 'check' : 'close'"
+                :color="props.row.{flag} ? 'positive' : 'grey-5'"
+                :aria-label="props.row.{flag} ? '{on_tooltip}' : '{off_tooltip}'"
+                @click="$parent.$emit(props.row.{flag} ? '{on_event}' : '{off_event}', props.row)"
+            >
+                <q-tooltip>{{{{ props.row.{flag} ? '{on_tooltip}' : '{off_tooltip}' }}}}</q-tooltip>
+            </q-btn>
+        </q-td>
+    """
 
 
 def _setup_admin_users_table(
@@ -545,165 +559,110 @@ def _setup_admin_users_table(
         "body-cell-approval_status",
         """
         <q-td :props="props">
-            <q-badge
-                :color="props.row.is_approved ? 'positive' : 'warning'"
-                :label="props.row.approval_status"
-            />
+            <q-btn
+                flat
+                round
+                dense
+                size="sm"
+                :icon="props.row.approval_icon"
+                :color="props.row.approval_color"
+                :aria-label="props.row.approval_status"
+                @click="$parent.$emit('approval', props.row)"
+            >
+                <q-tooltip>{{ props.row.approval_status }}</q-tooltip>
+            </q-btn>
         </q-td>
         """,
     )
     users_table.add_slot(
-        "body-cell-priority_status",
-        """
-        <q-td :props="props">
-            <q-badge
-                :color="props.row.is_priority ? 'purple' : 'grey'"
-                :label="props.row.priority_status"
-            />
-        </q-td>
-        """,
+        "body-cell-is_priority",
+        _flag_slot(
+            "is_priority",
+            on=("deprioritise-user", "Priority user"),
+            off=("prioritise-user", "Normal user"),
+        ),
     )
     users_table.add_slot(
-        "body-cell-admin_status",
-        """
-        <q-td :props="props">
-            <q-badge
-                :color="props.row.is_admin ? 'primary' : 'grey'"
-                :label="props.row.admin_status"
-            />
-        </q-td>
-        """,
-    )
-    users_table.add_slot(
-        "body-cell-actions",
-        """
-        <q-td :props="props">
-            <div class="row items-center gap-1 justify-center flex-wrap">
-                <q-btn
-                    v-if="!props.row.is_approved"
-                    flat
-                    dense
-                    size="sm"
-                    color="positive"
-                    icon="check"
-                    @click="$parent.$emit('approve-user', props.row)"
-                >
-                    <q-tooltip>Approve user</q-tooltip>
-                </q-btn>
-                <q-btn
-                    v-else
-                    flat
-                    dense
-                    size="sm"
-                    color="warning"
-                    icon="remove_circle"
-                    @click="$parent.$emit('unapprove-user', props.row)"
-                >
-                    <q-tooltip>Remove approval</q-tooltip>
-                </q-btn>
-                <q-btn
-                    v-if="!props.row.is_priority"
-                    flat
-                    dense
-                    size="sm"
-                    color="purple"
-                    icon="bolt"
-                    @click="$parent.$emit('prioritise-user', props.row)"
-                >
-                    <q-tooltip>Make priority user</q-tooltip>
-                </q-btn>
-                <q-btn
-                    v-else
-                    flat
-                    dense
-                    size="sm"
-                    color="grey"
-                    icon="bolt"
-                    @click="$parent.$emit('deprioritise-user', props.row)"
-                >
-                    <q-tooltip>Remove priority</q-tooltip>
-                </q-btn>
-                <q-btn
-                    v-if="!props.row.is_admin"
-                    flat
-                    dense
-                    size="sm"
-                    color="primary"
-                    icon="admin_panel_settings"
-                    @click="$parent.$emit('grant-admin', props.row)"
-                >
-                    <q-tooltip>Make admin</q-tooltip>
-                </q-btn>
-                <q-btn
-                    v-else
-                    flat
-                    dense
-                    size="sm"
-                    color="grey"
-                    icon="remove_moderator"
-                    @click="$parent.$emit('revoke-admin', props.row)"
-                >
-                    <q-tooltip>Remove admin</q-tooltip>
-                </q-btn>
-                <q-btn
-                    flat
-                    dense
-                    size="sm"
-                    color="negative"
-                    icon="delete"
-                    @click="$parent.$emit('delete-user', props.row)"
-                >
-                    <q-tooltip>Delete user</q-tooltip>
-                </q-btn>
-            </div>
-        </q-td>
-        """,
+        "body-cell-is_admin",
+        _flag_slot("is_admin", on=("revoke-admin", "Admin"), off=("grant-admin", "Not an admin")),
     )
 
-    async def approve_user(e: Any) -> None:
-        await _handle_approval_update(e, is_approved=True, reload_users=reload_users)
+    def open_approval_dialog(event: Any) -> None:
+        if (user := _event_user(event)) is not None:
+            _open_approval_dialog(
+                user_id=user[0],
+                user_name=user[1],
+                status=str(event.args.get("approval_status")),
+                on_changed=reload_users,
+            )
 
-    async def unapprove_user(e: Any) -> None:
-        await _handle_approval_update(e, is_approved=False, reload_users=reload_users)
-
-    async def prioritise_user(e: Any) -> None:
-        await _handle_priority_update(e, is_priority=True, reload_users=reload_users)
-
-    async def deprioritise_user(e: Any) -> None:
-        await _handle_priority_update(e, is_priority=False, reload_users=reload_users)
-
-    async def handle_delete_user(e: Any) -> None:
-        user_id = e.args.get("id")
-        user_name = e.args.get("name", "this user")
-        if not user_id:
-            ui.notify("Invalid user selection", color="negative")
+    async def open_priority_dialog(event: Any, make: bool) -> None:
+        if (user := _event_user(event)) is None:
             return
-        _open_delete_user_dialog(
-            user_id=user_id,
-            user_name=user_name,
-            on_deleted=reload_users,
+        user_id, user_name = user
+        if make:
+            title, question = "Make Priority User", f'Make "{user_name}" a priority user?'
+            detail = "Their queued jobs start ahead of other users' jobs."
+        else:
+            title, question = "Remove Priority", f'Remove the priority of "{user_name}"?'
+            detail = "Their queued jobs wait their turn like other users' jobs."
+        _open_confirm_dialog(
+            title=title,
+            question=question,
+            detail=detail,
+            confirm_label="Make priority" if make else "Remove priority",
+            confirm_props="color=purple" if make else "color=negative",
+            run=partial(_change_priority, user_id, make, reload_users),
         )
 
-    def open_admin_rights_dialog(e: Any, grant: bool) -> None:
-        try:
-            user_id = UUID(e.args.get("id"))
-        except (TypeError, ValueError):
-            ui.notify("Invalid user selection", color="negative")
-            return
-        _open_admin_rights_dialog(
-            user_id=user_id,
-            user_name=e.args.get("name", "this user"),
-            grant=grant,
-            on_changed=reload_users,
-        )
+    def open_admin_rights_dialog(event: Any, grant: bool) -> None:
+        if (user := _event_user(event)) is not None:
+            _open_admin_rights_dialog(
+                user_id=user[0], user_name=user[1], grant=grant, on_changed=reload_users
+            )
 
-    users_table.on("approve-user", approve_user)
-    users_table.on("unapprove-user", unapprove_user)
-    users_table.on("prioritise-user", prioritise_user)
-    users_table.on("deprioritise-user", deprioritise_user)
-    users_table.on("delete-user", handle_delete_user)
+    users_table.on("approval", open_approval_dialog)
+    users_table.on("prioritise-user", partial(open_priority_dialog, make=True))
+    users_table.on("deprioritise-user", partial(open_priority_dialog, make=False))
     users_table.on("grant-admin", partial(open_admin_rights_dialog, grant=True))
     users_table.on("revoke-admin", partial(open_admin_rights_dialog, grant=False))
+
+
+# The changes the approval dialog offers for each status, as label, change and colour.
+_APPROVAL_CHOICES: dict[str, tuple[str, list[tuple[str, Any, str]]]] = {
+    "Pending": (
+        "This account is waiting for approval.",
+        [("Reject", reject_users, "negative"), ("Approve", approve_users, "positive")],
+    ),
+    "Approved": (
+        "This account is approved.",
+        [("Reject", reject_users, "negative"), ("Remove approval", remove_approvals, "warning")],
+    ),
+    "Rejected": (
+        "An admin rejected this account, so it cannot sign in.",
+        [("Approve", approve_users, "positive")],
+    ),
+}
+
+
+def _open_approval_dialog(
+    *, user_id: UUID, user_name: str, status: str, on_changed: Callable[[], Awaitable[None]]
+) -> None:
+    """Offer the approval changes that apply to ``user_id`` in ``status``."""
+    state, choices = _APPROVAL_CHOICES[status]
+
+    async def choose(change: Callable[[UUID, list[UUID]], Awaitable[tuple[bool, str]]]) -> None:
+        dialog.close()
+        await _change_ticked(change, [user_id], on_changed)
+
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        ui.label(f'Approval of "{user_name}"').classes("text-lg font-bold mb-2")
+        ui.label(state).classes("text-sm text-gray-600 mb-4")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=dialog.close).props("flat")
+            for label, change, color in choices:
+                ui.button(label, on_click=partial(choose, change)).props(f"color={color}")
+    dialog.open()
 
 
 def _open_admin_rights_dialog(
@@ -762,66 +721,23 @@ async def _confirm_admin_rights(
         await on_changed()
 
 
-def _open_delete_user_dialog(
-    *,
-    user_id: str,
-    user_name: str,
-    on_deleted: Callable[[], Awaitable[None]],
-) -> None:
-    """Open confirmation dialog for user deletion."""
-
-    async def do_delete() -> None:
-        await _confirm_delete_user(user_id, dialog=dialog, on_deleted=on_deleted)
-
-    with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label("Delete User").classes("text-lg font-bold mb-2")
-        ui.label(f'Are you sure you want to delete "{user_name}"?').classes("mb-2")
-        ui.label("This will remove the user account. Their jobs will become orphaned.").classes(
-            "text-sm text-gray-600 mb-4"
-        )
-        render_dialog_actions(
-            on_confirm=do_delete,
-            on_cancel=dialog.close,
-            confirm_label="Delete",
-            confirm_props="color=negative",
-        )
-    dialog.open()
+_USER_FILTERS: dict[UserFilter, str] = {
+    "all": "All",
+    "pending": "Pending",
+    "approved": "Approved",
+    "rejected": "Rejected",
+}
 
 
-@in_page_client
-async def _confirm_delete_user(
-    user_id: str,
-    *,
-    dialog: ui.dialog,
-    on_deleted: Callable[[], Awaitable[None]],
-) -> None:
-    """Delete a user once the caller's admin session survives a re-check."""
-    access = await admin_access()
-    if access is None:
-        return
-    try:
-        target = UUID(user_id)
-        async with access.session() as session:
-            success, message = await delete_user(session, target)
-        ui.notify(message, color="positive" if success else "negative")
-        dialog.close()
-        if success:
-            await on_deleted()
-    except ValueError:
-        ui.notify("Invalid user selection", color="negative")
-    except Exception as ex:
-        logger.error("Error deleting user %s: %s", user_id, ex, exc_info=True)
-        ui.notify("Failed to delete user. Check server logs.", color="negative")
+def _default_user_sort(status: UserFilter) -> TableSort:
+    """The longest wait first among pending accounts, the newest sign-up first elsewhere."""
+    if status == "pending":
+        return TableSort("waiting", descending=True)
+    return TableSort("created_at", descending=True)
 
 
-def _admin_users_query(current_user_id: str | None, search: str) -> Select[tuple[User]]:
-    """The users whose name or email holds ``search``, without the admin viewing them."""
-    listed = select(User)
-    if current_user_id:
-        listed = listed.where(User.id != UUID(current_user_id))
-    if search:
-        listed = listed.where(contains(User.name, search) | contains(User.email, search))
-    return listed
+def _current_user_uuid(current_user_id: str | None) -> UUID | None:
+    return UUID(current_user_id) if current_user_id else None
 
 
 async def _admin_user_page(
@@ -831,41 +747,337 @@ async def _admin_user_page(
     search: str,
     offset: int,
     limit: int,
+    status: UserFilter = "all",
+    sort: TableSort | None = None,
 ) -> TablePage:
-    """One page of the users table, newest first, without the admin viewing it."""
-    listed = _admin_users_query(current_user_id, search)
+    """One page of the users in ``status`` in the order ``sort``, without the
+    admin viewing it."""
+    sort = sort or _default_user_sort(status)
+    listed = admin_users_query(search, status, exclude=_current_user_uuid(current_user_id))
     total = await count_rows(session, listed)
-    page = await session.execute(
-        listed.order_by(User.created_at.desc(), User.id).offset(offset).limit(limit)
+    page = await session.scalars(
+        ordered_users(listed, sort.column, sort.descending).offset(offset).limit(limit)
     )
-    return TablePage(await _build_admin_user_rows(session, list(page.scalars())), total)
+    rows = await _build_admin_user_rows(session, list(page), datetime.now(UTC))
+    return TablePage(rows, total)
 
 
-async def render_users_panel() -> None:
-    """Render the users management panel."""
+def pending_summary_text(summary: PendingSummary, now: datetime) -> str:
+    """The pending accounts and the recent approval wait, in sentences."""
+    if summary.count == 0 or summary.longest_waiting_since is None:
+        waiting = "No account is waiting for approval."
+    else:
+        accounts = "1 account is" if summary.count == 1 else f"{summary.count} accounts are"
+        longest = describe_wait(now - summary.longest_waiting_since)
+        waiting = f"{accounts} waiting for approval, the longest for {longest}."
+    days = APPROVAL_WINDOW.days
+    if summary.wait.median is None:
+        return (
+            f"{waiting} Too few accounts were approved by an admin in the last {days} days "
+            "to tell the usual wait."
+        )
+    return (
+        f"{waiting} The {summary.wait.approvals} accounts approved by an admin in the last "
+        f"{days} days waited {describe_wait(summary.wait.median)} at the median."
+    )
+
+
+def _open_confirm_dialog(
+    *,
+    title: str,
+    question: str,
+    detail: str,
+    confirm_label: str,
+    run: Callable[[], Awaitable[None]],
+    confirm_props: str = "color=negative",
+) -> None:
+    """Ask before ``run`` changes accounts."""
+
+    async def confirm() -> None:
+        dialog.close()
+        await run()
+
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        ui.label(title).classes("text-lg font-bold mb-2")
+        ui.label(question).classes("mb-2")
+        ui.label(detail).classes("text-sm text-gray-600 mb-4")
+        render_dialog_actions(
+            on_confirm=confirm,
+            on_cancel=dialog.close,
+            confirm_label=confirm_label,
+            confirm_props=confirm_props,
+        )
+    dialog.open()
+
+
+async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable[None]]) -> None:
+    """Delete ``user_ids`` once the caller's admin session survives a re-check,
+    telling the admin how many went and why any stayed."""
+    access = await admin_access()
+    if access is None:
+        return
+    deleted = 0
+    refusals: list[str] = []
+    try:
+        async with access.session() as session:
+            for user_id in user_ids:
+                success, message = await delete_user(session, user_id)
+                if success:
+                    deleted += 1
+                else:
+                    refusals.append(message)
+    except Exception as ex:
+        logger.error("Error deleting users %s: %s", user_ids, ex, exc_info=True)
+        ui.notify("Failed to delete users. Check server logs.", color="negative")
+        if deleted:
+            await on_deleted()
+        return
+    summary = [f"Deleted {account_count(deleted)}"] if deleted else []
+    ui.notify(". ".join(summary + refusals[:1]), color="positive" if deleted else "negative")
+    if deleted:
+        await on_deleted()
+
+
+async def _change_ticked(
+    change: Callable[[UUID, list[UUID]], Awaitable[tuple[bool, str]]],
+    user_ids: list[UUID],
+    on_changed: Callable[[], Awaitable[None]],
+) -> None:
+    """Apply ``change`` to ``user_ids`` on the caller's own session, which Postgres checks."""
+    actor_id = await admin_user_id()
+    if actor_id is None:
+        return
+    try:
+        success, message = await change(actor_id, user_ids)
+    except Exception as ex:
+        logger.error("Error changing the approval of users %s: %s", user_ids, ex, exc_info=True)
+        ui.notify("Failed to change the approval. Check server logs.", color="negative")
+        return
+    ui.notify(message, color="positive" if success else "info")
+    if success:
+        await on_changed()
+
+
+async def _export_users_csv(
+    current_user_id: str | None,
+    status: UserFilter,
+    search: str,
+    sort: TableSort,
+    ticked: list[UUID],
+) -> None:
+    """Download the ticked users, or every user the filter and search show,
+    as CSV in the table's order."""
+    access = await admin_access()
+    if access is None:
+        return
+    if ticked:
+        listed = admin_users_query("", "all").where(User.id.in_(ticked))
+        name = "selected"
+    else:
+        listed = admin_users_query(search, status, exclude=_current_user_uuid(current_user_id))
+        name = status
+    try:
+        async with access.session() as session:
+            text = await users_csv(session, ordered_users(listed, sort.column, sort.descending))
+    except Exception as ex:
+        logger.error("Error exporting users: %s", ex, exc_info=True)
+        ui.notify("Failed to export users. Check server logs.", color="negative")
+        return
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
+    # The byte order mark makes spreadsheets read the names as UTF-8.
+    ui.download.content(
+        text.encode("utf-8-sig"), f"openscientist-users-{name}-{day}.csv", "text/csv"
+    )
+
+
+class _TickedAction:
+    """An icon button acting on the ticked rows, with the number it applies
+    to in a badge and ``tooltip`` naming the action, shown even while disabled."""
+
+    def __init__(
+        self,
+        marker: str,
+        icon: str,
+        color: str,
+        tooltip: str,
+        on_click: Callable[[], Any],
+    ) -> None:
+        self._color = color
+        with ui.element("span").tooltip(tooltip):
+            self.button = ui.button(icon=icon, on_click=on_click).mark(marker)
+            self.button.props(f'unelevated dense aria-label="{tooltip}"').classes("h-10 w-10")
+            with self.button:
+                self.badge = ui.badge(color="grey-9").props("floating").mark(f"{marker}-count")
+
+    def show(self, count: int, *, always_enabled: bool = False) -> None:
+        """Show ``count`` in the badge, enabled when above zero or always."""
+        enabled = always_enabled or count > 0
+        self.badge.set_text(str(count))
+        self.badge.set_visibility(count > 0)
+        self.button.set_enabled(enabled)
+        self.button.props(f"color={self._color if enabled else 'grey'}")
+
+
+async def render_users_panel(
+    show_pending_count: Callable[[int], None] | None = None,
+    *,
+    status: UserFilter = "all",
+) -> None:
+    """Render the users table, opening on ``status``, with approval, removal
+    of approval, rejection and CSV export of the ticked accounts."""
     current_user_id = _get_admin_current_user_id()
+    shown: list[UserFilter] = [status]
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         access = await admin_access()
         if access is None:
             return None
+        now = datetime.now(UTC)
         async with access.session() as session:
-            return await _admin_user_page(
-                session, current_user_id, search=search, offset=offset, limit=limit
+            page = await _admin_user_page(
+                session,
+                current_user_id,
+                search=search,
+                offset=offset,
+                limit=limit,
+                status=shown[0],
+                sort=users.sort,
             )
+            summary = await pending_summary(session, now)
+        summary_label.set_text(pending_summary_text(summary, now))
+        if show_pending_count is not None:
+            show_pending_count(summary.count)
+        return page
+
+    def ticked_rows() -> list[dict[str, object]]:
+        return users.selected
+
+    def ticked_ids(keep: Callable[[dict[str, object]], bool]) -> list[UUID]:
+        return [UUID(str(row["id"])) for row in ticked_rows() if keep(row)]
+
+    def show_ticked() -> None:
+        rows = ticked_rows()
+        approve_button.show(sum(not row["is_approved"] for row in rows))
+        remove_button.show(sum(bool(row["is_approved"]) for row in rows))
+        reject_button.show(sum(not row["is_rejected"] for row in rows))
+        delete_button.show(len(rows))
+        export_button.show(len(rows), always_enabled=True)
+
+    async def changed() -> None:
+        users.clear_selection()
+        show_ticked()
+        await users.reload()
+
+    async def approve_ticked() -> None:
+        await _change_ticked(approve_users, ticked_ids(lambda row: not row["is_approved"]), changed)
+
+    def remove_ticked() -> None:
+        user_ids = ticked_ids(lambda row: bool(row["is_approved"]))
+        _open_confirm_dialog(
+            title="Remove Approval",
+            question=f"Return {account_count(len(user_ids))} to pending?",
+            detail="They can still sign in but cannot start jobs until an admin approves "
+            "them again, and approval by email domain no longer applies to them.",
+            confirm_label=f"Return {account_count(len(user_ids))} to pending",
+            run=partial(_change_ticked, remove_approvals, user_ids, changed),
+        )
+
+    def reject_ticked() -> None:
+        user_ids = ticked_ids(lambda row: not row["is_rejected"])
+        _open_confirm_dialog(
+            title="Reject Accounts",
+            question=f"Reject {account_count(len(user_ids))}?",
+            detail="They are signed out and cannot sign in until an admin approves them "
+            "from the Rejected list. Admins among them lose their admin rights.",
+            confirm_label=f"Reject {account_count(len(user_ids))}",
+            run=partial(_change_ticked, reject_users, user_ids, changed),
+        )
+
+    def delete_ticked() -> None:
+        user_ids = ticked_ids(lambda _row: True)
+        _open_confirm_dialog(
+            title="Delete Users",
+            question=f"Delete {account_count(len(user_ids))}?",
+            detail="This removes the accounts. Their jobs become orphaned.",
+            confirm_label=f"Delete {account_count(len(user_ids))}",
+            run=partial(_delete_users, user_ids, changed),
+        )
+
+    async def export_ticked() -> None:
+        await _export_users_csv(
+            current_user_id,
+            shown[0],
+            users.search_text,
+            users.sort or _default_user_sort(shown[0]),
+            ticked_ids(lambda _row: True),
+        )
+
+    async def show_filter(event: ValueChangeEventArguments) -> None:
+        shown[0] = event.value
+        users.clear_selection()
+        show_ticked()
+        await users.reorder(_default_user_sort(shown[0]))
+
+    def setup(table: ui.table) -> None:
+        _setup_admin_users_table(table, changed)
+        table.on_select(show_ticked)
 
     with ui.column().classes("w-full gap-4"):
-        ui.markdown("## All Users")
-        ui.markdown("View all registered users in the system.")
+        summary_label = ui.label().classes("text-sm text-gray-700")
+        with ui.row().classes("flex-1 items-center justify-between gap-2") as beside_search:
+            ui.toggle(dict(_USER_FILTERS), value=status, on_change=show_filter).props(
+                'dense no-caps unelevated padding="0 12px"'
+            ).classes("h-10 border border-black/25")
+            with ui.row().classes("items-center gap-2"):
+                approve_button = _TickedAction(
+                    "approve-ticked",
+                    "done_all",
+                    "positive",
+                    "Approve the ticked accounts",
+                    approve_ticked,
+                )
+                remove_button = _TickedAction(
+                    "remove-ticked",
+                    "remove_circle",
+                    "warning",
+                    "Return the ticked approved accounts to pending",
+                    remove_ticked,
+                )
+                reject_button = _TickedAction(
+                    "reject-ticked",
+                    "block",
+                    "negative",
+                    "Reject the ticked accounts, which then cannot sign in",
+                    reject_ticked,
+                )
+                delete_button = _TickedAction(
+                    "delete-ticked",
+                    "delete",
+                    "negative",
+                    "Delete the ticked users",
+                    delete_ticked,
+                )
+                export_button = _TickedAction(
+                    "export-csv",
+                    "download",
+                    "primary",
+                    "Download the ticked users, or every user listed, as CSV",
+                    export_ticked,
+                )
         users = PagedTable(
             load_page,
             columns=_admin_users_columns(),
             row_key="id",
-            search_placeholder="Search users by name or email",
-            empty_message="No other users found." if current_user_id else "No users found.",
+            search_placeholder="Search users by name, email or domain",
+            empty_message="No user has this approval status.",
             error_message="Error loading users. Check server logs for details.",
-            setup=lambda table: _setup_admin_users_table(table, users.reload),
+            setup=setup,
+            dense=True,
+            selection="multiple",
+            beside_search=beside_search,
+            sort=_default_user_sort(status),
         )
+    show_ticked()
     await users.reload()
 
 
@@ -1279,7 +1491,6 @@ async def _create_review_token(label: str, expiry_days: int) -> None:
 async def render_review_tokens_panel() -> None:
     """Render the review tokens management panel."""
     with ui.column().classes("w-full gap-4"):
-        ui.markdown("## Review Tokens")
         ui.markdown(
             "Generate magic links for anonymous reviewers. "
             "Each token creates an anonymous account on first use."
