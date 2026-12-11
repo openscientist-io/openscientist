@@ -25,6 +25,7 @@ from openscientist.webapp_components.pages.job_detail.common import (
     _load_knowledge_state,
     _page_snapshot,
     _PageSnapshot,
+    _queue_message,
     _render_access_lost,
 )
 from openscientist.webapp_components.pages.job_detail.feedback import _refresh_feedback_panel
@@ -82,11 +83,6 @@ def _stats_badges(
     badges: list[tuple[str, str | int, str]] = [
         ("Status", latest_job.status.value.replace("_", " "), status_color)
     ]
-    queue_reason = getattr(latest_job, "queue_reason", None)
-    if not show_costs:
-        queue_reason = hide_cost_amounts(queue_reason)
-    if latest_job.status == JobStatus.QUEUED and queue_reason:
-        badges.append(("Waiting on", queue_reason, "orange"))
     stop_note = getattr(latest_job, "stop_note", None)
     if not show_costs:
         stop_note = hide_cost_amounts(stop_note)
@@ -299,23 +295,24 @@ async def _check_and_refresh(
         context.state["status"] = snapshot.job.status
 
     latest_ks, action_counts, _ = await _load_knowledge_state(context.job_id, context.user_id)
-    if latest_ks is None:
-        return
+    previous_queue_message = _queue_message(context.job_info, context.show_costs)
+
+    if latest_ks is not None:
+        context.ks_data = latest_ks
+        context.action_counts = action_counts
 
     iters, findings = _derive_progress_from_ks(
-        latest_ks, snapshot.job.status, snapshot.job.current_iteration
+        context.ks_data, snapshot.job.status, snapshot.job.current_iteration
     )
     latest_job = JobInfo.from_db_model(db_job, iters, findings)
 
     # Update context before calling .refresh() so refreshables read fresh data
-    context.ks_data = latest_ks
-    context.action_counts = action_counts
     context.job_info = latest_job
     context.spend = snapshot.job.spend
 
     stats_model = _stats_model(
         latest_job,
-        latest_ks,
+        context.ks_data,
         context.spend if context.direct_access else None,
         context.show_costs,
     )
@@ -323,8 +320,13 @@ async def _check_and_refresh(
         context.state["stats_model"] = stats_model
         render_job_stats.refresh()
 
-    await timeline.update(old_snapshot, snapshot)
-    context.state["snapshot"] = snapshot
+    if _queue_message(latest_job, context.show_costs) != previous_queue_message:
+        if refresh_notices := context.state.get("refresh_notices"):
+            refresh_notices()
+
+    if latest_ks is not None:
+        await timeline.update(old_snapshot, snapshot)
+        context.state["snapshot"] = snapshot
 
 
 async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]:

@@ -9,10 +9,11 @@ from uuid import UUID
 from nicegui import ui
 from sqlalchemy import select
 
+from openscientist.admin_settings import hide_cost_amounts
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_data_file import JobDataFile
 from openscientist.database.session import thread_safe_user_session
-from openscientist.job.types import JobStatus, completed_iterations
+from openscientist.job.types import JobInfo, JobStatus, completed_iterations
 from openscientist.job_files import list_job_files
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.knowledge_state_db import (
@@ -26,6 +27,13 @@ from openscientist.webapp_components.pages.job_detail.prompt import Attachment, 
 ActionCounts = dict[int, dict[str, int]]
 
 logger = logging.getLogger(__name__)
+
+
+def _queue_message(job_info: JobInfo, show_costs: bool) -> str | None:
+    if job_info.status != JobStatus.QUEUED:
+        return None
+    reason = job_info.queue_reason if show_costs else hide_cost_amounts(job_info.queue_reason)
+    return reason or "This job will start automatically when a worker is available."
 
 
 def _report_tab_tooltip(status: JobStatus) -> str | None:

@@ -110,7 +110,7 @@ async def _submit_job(
             investigation_mode=mode,
             owner_id=current_user_id,
         )
-        ui.notify(f"Job {job_id} created and started!", type="positive")
+        ui.notify("Job submitted.", type="positive")
         clear_uploaded_files(session_id)
         ui.navigate.to(f"/job/{job_id}")
     except (BudgetExceededError, IterationLimitError) as exc:

@@ -4,6 +4,7 @@ import inspect
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import current_thread
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -16,6 +17,7 @@ from nicegui.elements.upload_files import SmallFileUpload
 from nicegui.events import GenericEventArguments, UploadEventArguments, handle_event
 from nicegui.page import page
 from nicegui.slot import Slot
+from nicegui.testing import user_simulation
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -247,6 +249,89 @@ async def test_a_double_click_submits_exactly_one_job(
     assert rows[0].status == JobStatus.PENDING.value
     opened = [data for _target, kind, data in client.outbox.messages if kind == "open"]
     assert opened == [{"path": f"/job/{rows[0].id}", "new_tab": False}]
+
+
+async def test_a_queued_submission_shows_and_updates_its_waiting_notice(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    signed_in_job_user: tuple[User, str],
+    signed_in_page: OpenPage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openscientist import web_app
+    from openscientist.job.repository import set_queue_reason
+    from openscientist.job_manager import JobManager
+    from openscientist.webapp_components.pages.job_detail import job_detail_page
+
+    user, token = signed_in_job_user
+    manager = JobManager(jobs_dir=tmp_path)
+    monkeypatch.setattr(web_app._state, "job_manager", manager)
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        running = Job(owner_id=user.id, research_question="Occupies the slot", status="running")
+        db.add(running)
+        await db.commit()
+    manager._running_jobs[str(running.id)] = current_thread()
+
+    async def submit() -> None:
+        await _submit_job(
+            job_manager=manager,
+            session_id=f"{user.id}:queued-test",
+            research_question=ui.textarea(value="Why do corals bleach?"),
+            max_iterations=ui.number(value=5),
+            use_hypotheses=ui.switch(value=False),
+            coinvestigate_mode=ui.switch(value=False),
+        )
+
+    submitted = await signed_in_page(token, submit)
+    async with AsyncSession(test_engine) as db:
+        queued = (
+            await db.execute(select(Job).where(Job.owner_id == user.id, Job.id != running.id))
+        ).scalar_one()
+    assert queued.status == JobStatus.QUEUED
+    job_id = str(queued.id)
+    assert {"path": f"/job/{job_id}", "new_tab": False} in [
+        data for _target, kind, data in submitted.outbox.messages if kind == "open"
+    ]
+
+    assert any(
+        "Job submitted." in str(data)
+        for _target, kind, data in submitted.outbox.messages
+        if kind == "notify"
+    )
+
+    async def detail() -> None:
+        await job_detail_page(job_id)
+
+    async with user_simulation(root=detail) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        fallback = "This job will start automatically when a worker is available."
+        await browser.should_see("Job queued")
+        await browser.should_see(fallback)
+
+        hold = "Project monthly spend limit of $50.00 reached."
+        await set_queue_reason(job_id, hold)
+        await browser.should_see(hold, retries=50)
+        await browser.should_not_see(fallback)
+
+        await set_admin_settings_row(test_engine, show_job_costs=False)
+        try:
+            await browser.should_see("The project reached its monthly cost limit.", retries=50)
+            await browser.should_not_see(hold)
+        finally:
+            await reset_admin_settings_row(test_engine)
+
+        await set_queue_reason(job_id, None)
+        await browser.should_see(fallback, retries=50)
+
+        async with AsyncSession(test_engine) as db:
+            stored = await db.get(Job, queued.id)
+            assert stored is not None
+            stored.status = JobStatus.RUNNING
+            await db.commit()
+        await browser.should_not_see("Job queued", retries=100)
+        await browser.should_not_see(fallback)
 
 
 async def test_an_upload_over_the_rows_size_limit_is_rejected(

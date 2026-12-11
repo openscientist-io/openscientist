@@ -531,7 +531,7 @@ async def test_removal_uses_file_key_after_upload_completion(
         browser.find(ui.upload).trigger("removed", [{"__key": name}])
         browser.find(ui.textarea).type("Why does the measurement vary?")
         browser.find("Start Discovery").click()
-        await browser.should_see("created and started!", retries=100)
+        await browser.should_see("Job submitted.", retries=100)
         async with AsyncSession(test_engine) as db:
             job = (await db.execute(select(Job).where(Job.owner_id == user.id))).scalar_one()
         data_dir = tmp_path / "jobs" / str(job.id) / "data"
@@ -589,7 +589,7 @@ async def test_removed_upload_is_not_in_the_created_job_and_releases_quota(
         browser.find(ui.upload).trigger("removed", [{"__key": "replacement.csv"}])
         browser.find(ui.textarea).type("Why does the uploaded measurement vary?")
         browser.find("Start Discovery").click()
-        await browser.should_see("created and started!", retries=100)
+        await browser.should_see("Job submitted.", retries=100)
 
         async with AsyncSession(test_engine) as db:
             job = (await db.execute(select(Job).where(Job.owner_id == user.id))).scalar_one()
