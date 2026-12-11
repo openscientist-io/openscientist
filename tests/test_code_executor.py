@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import urllib.request
+import warnings
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -148,6 +149,26 @@ plt.savefig('custom.png')
         assert result["success"] is True
         # savefig should redirect to plots_dir
         assert (plots_dir / "custom.png").exists()
+
+    def test_cjk_labels_are_drawn_after_a_seaborn_theme(self, plots_dir):
+        code = """
+import matplotlib.pyplot as plt
+import seaborn as sns
+sns.set_theme(style="whitegrid")
+fig, ax = plt.subplots()
+ax.plot([1, 2, 3], label="线粒体")
+ax.set_title("细胞代谢研究")
+ax.set_xlabel("ひらがなとカタカナ")
+ax.set_ylabel("세포 대사")
+ax.set_xticks([1, 2, 3], ["一", "二", "三"])
+ax.legend()
+plt.show()
+"""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = execute_code(code, data=None, plots_dir=plots_dir)
+        assert result["success"] is True
+        assert [str(w.message) for w in caught if "missing from font" in str(w.message)] == []
 
     def test_plot_metadata_saved(self, plots_dir):
         code = """

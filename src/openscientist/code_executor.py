@@ -20,6 +20,8 @@ import pandas as pd
 matplotlib.use("Agg")  # Non-interactive backend
 import matplotlib.pyplot as plt
 import seaborn as sns
+from matplotlib.figure import Figure
+from matplotlib.text import Text
 
 from openscientist.exceptions import CodeExecutionTimeoutError, ForbiddenImportError
 from openscientist.file_loader import (
@@ -33,6 +35,18 @@ from openscientist.file_loader import (
 NON_TABULAR_EXTENSIONS = (
     HDF5_EXTENSIONS | STRUCTURE_EXTENSIONS | SEQUENCE_EXTENSIONS | IMAGE_EXTENSIONS
 )
+
+# matplotlib loads only the first face of a TTC collection, so SC and KR are unreachable.
+CJK_FALLBACK_FAMILY = "Noto Sans CJK JP"
+
+
+def _add_cjk_fallback(figure: Figure) -> None:
+    """Give every text in the figure the CJK font for the glyphs its own font lacks."""
+    for text in figure.findobj(Text):
+        families = text.get_fontfamily()
+        if CJK_FALLBACK_FAMILY not in families:
+            text.set_fontfamily([*families, CJK_FALLBACK_FAMILY])
+
 
 # Allowed imports for sandboxed Python execution.
 ALLOWED_IMPORTS = [
@@ -250,6 +264,7 @@ def _install_plot_hooks(
         if not plot_path.is_absolute():
             plot_path = plots_dir / plot_path.name
 
+        _add_cjk_fallback(plt.gcf())
         result = original_savefig(str(plot_path), *args, **kwargs)
 
         metadata_path = plot_path.with_suffix(".json")
