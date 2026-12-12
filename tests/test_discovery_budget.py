@@ -341,7 +341,7 @@ class TestDiscoveryBudgetGate:
     ) -> None:
         """Iteration 1's ledger row spends past the limit, so the iteration-2
         check stops the run."""
-        with patch("openscientist.budget.get_provider", return_value=_billing_zero()):
+        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
             await set_admin_settings_row(run.engine, max_project_spend_month_usd=0.5)
             executor = _executor(run, growing=True)
             result = await _run_discovery(run, executor)
@@ -355,7 +355,7 @@ class TestDiscoveryBudgetGate:
     async def test_a_project_24h_stops_a_later_iteration(
         self, run: _Run, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
-        with patch("openscientist.budget.get_provider", return_value=_billing_zero()):
+        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
             await set_admin_settings_row(run.engine, max_project_spend_24h_usd=0.5)
             executor = _executor(run, growing=True)
             result = await _run_discovery(run, executor)
@@ -370,7 +370,7 @@ class TestDiscoveryBudgetGate:
     ) -> None:
         # The job pauses between iterations for the user's feedback.
         await _set_column(run, "investigation_mode", "coinvestigate")
-        with patch("openscientist.budget.get_provider", return_value=_billing_zero()):
+        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
             executor = _executor(run, growing=True)
             task = asyncio.create_task(_run_discovery(run, executor))
             # The loop pauses after iteration 1, its cost row already written.
@@ -578,7 +578,7 @@ class TestDiscoveryBudgetGate:
     async def test_a_report_refused_by_a_project_limit_fails_with_the_limit(
         self, run: _Run, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
-        with patch("openscientist.budget.get_provider", return_value=_billing_zero()):
+        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
             await set_admin_settings_row(run.engine, max_project_spend_month_usd=0.5)
             result = await _run_discovery(run, _executor(run, growing=True), report_written=False)
         assert result["status"] == "failed"

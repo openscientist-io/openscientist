@@ -22,7 +22,7 @@ from openscientist.providers.base import (
     _listing_live_check,
     env_from_pairs,
 )
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 # A dated version such as 2025-04-01-preview, which the v1 surface refuses.
 _DATED_API_VERSION = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -48,9 +48,6 @@ class AzureOpenAIProvider(CodexCompatible):
                 ("AZURE_OPENAI_STREAM_MAX_RETRIES", str(provider.azure_openai_stream_max_retries)),
             ]
         )
-
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
 
     @classmethod
     def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
@@ -112,10 +109,10 @@ class AzureOpenAIProvider(CodexCompatible):
     def _base_url(self) -> str:
         # Azure serves the Responses API on the OpenAI v1 surface, not under
         # /deployments/<name>/. Codex appends "/responses" to base_url.
-        return f"https://{get_settings().provider.azure_openai_resource}.openai.azure.com/openai/v1"
+        return f"https://{self.settings.azure_openai_resource}.openai.azure.com/openai/v1"
 
     def llm_upstream(self) -> LlmUpstream | None:
-        s = get_settings().provider
+        s = self.settings
         if s.azure_openai_api_key and s.azure_openai_resource:
             return LlmUpstream(
                 self._base_url(),
@@ -124,7 +121,7 @@ class AzureOpenAIProvider(CodexCompatible):
         return None
 
     def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
-        s = get_settings().provider
+        s = self.settings
         if s.azure_openai_api_key and s.azure_openai_resource:
             return {"AZURE_OPENAI_API_KEY": placeholder, LLM_PROXY_URL_ENV: proxy_base_url}
         return {}
@@ -140,7 +137,7 @@ class AzureOpenAIProvider(CodexCompatible):
 
     def codex_config_overrides(self) -> list[str]:
         # api-version is optional on the v1 surface, so pin it only when configured.
-        s = get_settings().provider
+        s = self.settings
         # Codex only supports wire_api = "responses".
         # stream_max_retries makes codex reconnect through Azure's intermittent
         # streaming disconnects (https://github.com/openai/codex/issues/9936).
@@ -159,7 +156,7 @@ class AzureOpenAIProvider(CodexCompatible):
 
     def codex_model_name(self) -> str | None:
         # Azure routes on the deployment name sent as the request-body model.
-        return get_settings().provider.model
+        return self.settings.model
 
     def codex_model_provider_id(self) -> str:
         return "azure-openai"

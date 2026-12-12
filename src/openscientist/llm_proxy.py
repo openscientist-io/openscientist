@@ -52,7 +52,7 @@ from openscientist.llm_reservations import (
     ModelCallReservation,
     reserve_model_call,
 )
-from openscientist.providers import get_provider
+from openscientist.providers import provider_for
 from openscientist.providers.base import LlmUpstream, UpstreamCredentialError
 from openscientist.providers.pricing import estimate_request_usage, has_price
 from openscientist.request_body import read_request_body
@@ -1173,7 +1173,7 @@ _proxy_task: asyncio.Task[None] | None = None
 
 
 def _active_upstream() -> LlmUpstream:
-    upstream = get_provider().llm_upstream()
+    upstream = provider_for(get_settings().provider).llm_upstream()
     if upstream is None:
         raise ValueError("active provider is not proxied")
     return upstream

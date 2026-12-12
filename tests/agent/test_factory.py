@@ -9,14 +9,12 @@ import pytest
 
 from openscientist.agent.base import AgentConfig
 from openscientist.agent.claude_code_agent import ClaudeCodeAgent
-from openscientist.agent.factory import (
-    _instantiate_provider,
-    get_agent,
-)
+from openscientist.agent.factory import get_agent
 from openscientist.providers import provider_class, provider_ids
 from openscientist.providers.anthropic import AnthropicProvider
 from openscientist.providers.base import CostInfo, Provider
 from tests.helpers import StubClaudeProvider as _ClaudeStub
+from tests.helpers import inert_provider_settings
 
 
 class _FamilylessProvider(Provider):
@@ -59,15 +57,15 @@ def test_registry_maps_known_ids() -> None:
     }
 
 
-def test_instantiate_provider_unknown_id_raises() -> None:
+def test_provider_class_unknown_id_raises() -> None:
     with pytest.raises(ValueError, match="Unknown provider 'nope'"):
-        _instantiate_provider("nope")
+        provider_class("nope")
 
 
 def test_get_agent_returns_claude_code_agent(tmp_path: Path) -> None:
     provider = _ClaudeStub()
     config = AgentConfig(job_dir=tmp_path)
-    with patch("openscientist.agent.factory._instantiate_provider", return_value=provider):
+    with patch("openscientist.agent.factory.provider_for", return_value=provider):
         agent = get_agent(config)
 
     assert isinstance(agent, ClaudeCodeAgent)
@@ -81,7 +79,7 @@ def test_get_agent_returns_codex_agent(tmp_path: Path) -> None:
 
     provider = StubCodexProvider()
     config = AgentConfig(job_dir=tmp_path)
-    with patch("openscientist.agent.factory._instantiate_provider", return_value=provider):
+    with patch("openscientist.agent.factory.provider_for", return_value=provider):
         agent = get_agent(config)
 
     assert isinstance(agent, CodexAgent)
@@ -123,8 +121,8 @@ def test_factory_imports_without_codex_sdk() -> None:
 
 def test_get_agent_rejects_provider_without_family(tmp_path: Path) -> None:
     with patch(
-        "openscientist.agent.factory._instantiate_provider",
-        return_value=_FamilylessProvider(),
+        "openscientist.agent.factory.provider_for",
+        return_value=_FamilylessProvider(inert_provider_settings()),
     ):
         with pytest.raises(ValueError, match="compatibility family"):
             get_agent(AgentConfig(job_dir=tmp_path))
@@ -134,10 +132,8 @@ def test_get_agent_omp_harness_drives_claude_provider(tmp_path: Path) -> None:
     from openscientist.agent.omp_agent import OmpAgent
 
     provider = _ClaudeStub()
-    with (
-        patch("openscientist.agent.factory._resolve_harness", return_value="omp"),
-        patch("openscientist.agent.factory._instantiate_provider", return_value=provider),
-    ):
+    provider.settings.harness = "omp"
+    with patch("openscientist.agent.factory.provider_for", return_value=provider):
         agent = get_agent(AgentConfig(job_dir=tmp_path))
     assert isinstance(agent, OmpAgent)
     assert agent.provider is provider
@@ -148,10 +144,8 @@ def test_get_agent_omp_harness_drives_codex_provider(tmp_path: Path) -> None:
     from tests.helpers import StubCodexProvider
 
     provider = StubCodexProvider()
-    with (
-        patch("openscientist.agent.factory._resolve_harness", return_value="omp"),
-        patch("openscientist.agent.factory._instantiate_provider", return_value=provider),
-    ):
+    provider.settings.harness = "omp"
+    with patch("openscientist.agent.factory.provider_for", return_value=provider):
         agent = get_agent(AgentConfig(job_dir=tmp_path))
     assert isinstance(agent, OmpAgent)
 
@@ -159,21 +153,16 @@ def test_get_agent_omp_harness_drives_codex_provider(tmp_path: Path) -> None:
 def test_forced_claude_code_rejects_codex_provider(tmp_path: Path) -> None:
     from tests.helpers import StubCodexProvider
 
-    with (
-        patch("openscientist.agent.factory._resolve_harness", return_value="claude_code"),
-        patch(
-            "openscientist.agent.factory._instantiate_provider",
-            return_value=StubCodexProvider(),
-        ),
-    ):
+    provider = StubCodexProvider()
+    provider.settings.harness = "claude_code"
+    with patch("openscientist.agent.factory.provider_for", return_value=provider):
         with pytest.raises(ValueError, match="requires a Claude-compatible"):
             get_agent(AgentConfig(job_dir=tmp_path))
 
 
 def test_forced_codex_rejects_claude_provider(tmp_path: Path) -> None:
-    with (
-        patch("openscientist.agent.factory._resolve_harness", return_value="codex"),
-        patch("openscientist.agent.factory._instantiate_provider", return_value=_ClaudeStub()),
-    ):
+    provider = _ClaudeStub()
+    provider.settings.harness = "codex"
+    with patch("openscientist.agent.factory.provider_for", return_value=provider):
         with pytest.raises(ValueError, match="requires an OpenAI-compatible"):
             get_agent(AgentConfig(job_dir=tmp_path))

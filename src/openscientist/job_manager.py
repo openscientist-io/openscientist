@@ -63,7 +63,7 @@ from openscientist.ntfy import (
     notify_job_status_change,
 )
 from openscientist.orchestrator import create_job
-from openscientist.providers import get_provider
+from openscientist.providers import provider_for
 from openscientist.settings import ProviderSettings, get_settings
 from openscientist.version import get_version_string
 
@@ -80,7 +80,7 @@ def _effective_model(provider: ProviderSettings) -> str | None:
     if model:
         return str(model)
     try:
-        return get_provider().effective_model_name()
+        return provider_for(provider).effective_model_name()
     except Exception as exc:  # provider misconfigured, unavailable, etc.
         logger.debug("Could not resolve provider model for job: %s", exc)
     return None
@@ -810,7 +810,7 @@ class JobManager:
             status_counts[status.value] = sum(1 for j in jobs if j.status == status)
 
         try:
-            provider = get_provider()
+            provider = provider_for(get_settings().provider)
             cost_info = await asyncio.to_thread(provider.get_cost_info, lookback_hours=24)
         except (ValueError, ProviderError) as e:
             logger.warning("Could not fetch cost info: %s", e)

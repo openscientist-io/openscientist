@@ -51,7 +51,7 @@ def proxied_provider(monkeypatch: pytest.MonkeyPatch) -> None:
         airgap_egress=lambda: SimpleNamespace(mode=AirgapEgress.PROXY),
         llm_upstream=lambda: None,
     )
-    monkeypatch.setattr(llm_proxy, "get_provider", lambda: provider)
+    monkeypatch.setattr(llm_proxy, "provider_for", lambda settings: provider)
 
 
 async def _stop(module: object, server: str, task: str) -> None:

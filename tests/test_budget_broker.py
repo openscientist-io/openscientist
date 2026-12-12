@@ -131,7 +131,7 @@ class TestBudgetRoute:
         async with job_with_costs(test_engine, [(10.0, None)]) as job:
             job_id = str(job.id)
             await set_admin_settings_row(test_engine, max_project_spend_month_usd=1.0)
-            with patch("openscientist.budget.get_provider", return_value=_billing(0.0, 0.0)):
+            with patch("openscientist.budget.provider_for", return_value=_billing(0.0, 0.0)):
                 resp = client.post(
                     "/budget",
                     json={"job_id": job_id, "request_id": "req-3"},
@@ -148,7 +148,7 @@ class TestBudgetRoute:
         async with job_with_costs(test_engine, [(10.0, None)]) as job:
             job_id = str(job.id)
             await set_admin_settings_row(test_engine, max_project_spend_24h_usd=1.0)
-            with patch("openscientist.budget.get_provider", return_value=_billing(0.0, 0.0)):
+            with patch("openscientist.budget.provider_for", return_value=_billing(0.0, 0.0)):
                 resp = client.post(
                     "/budget",
                     json={"job_id": job_id, "request_id": "req-4"},
@@ -184,7 +184,7 @@ class TestBudgetRoute:
                 await session.commit()
             await set_admin_settings_row(test_engine, max_job_cost_usd=5.0)
             with patch(
-                "openscientist.job_manager.get_provider",
+                "openscientist.job_manager.provider_for",
                 return_value=SimpleNamespace(effective_model_name=lambda: MODEL),
             ):
                 resp = client.post(

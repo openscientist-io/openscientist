@@ -128,7 +128,10 @@ def _build_agent_executor(
     written separately into ``.claude/`` by ``prepare_job_workspace``), codex
     returns the full per-job doc delivered via ``AGENTS.md``.
     """
-    agent_cls = agent_class_for_provider_id(get_settings().provider.provider_id)
+    provider_settings = get_settings().provider
+    agent_cls = agent_class_for_provider_id(
+        provider_settings.provider_id, provider_settings.harness
+    )
     system_prompt = agent_cls.discovery_system_prompt(
         use_hypotheses=use_hypotheses,
         phenix_available=get_settings().phenix.is_available,

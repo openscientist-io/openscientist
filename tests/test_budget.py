@@ -315,7 +315,7 @@ class TestProjectSpend:
 
 
 def _billing_patch(fetches: list[object], total: float | None, recent: float | None):
-    return patch.object(budget, "get_provider", return_value=_billing(fetches, total, recent))
+    return patch.object(budget, "provider_for", return_value=_billing(fetches, total, recent))
 
 
 class _Clock:
@@ -355,7 +355,7 @@ class TestBillingFreshness:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
         fetches: list[object] = []
-        with patch.object(budget, "get_provider", return_value=_billing_failing(fetches)):
+        with patch.object(budget, "provider_for", return_value=_billing_failing(fetches)):
             async with job_with_costs(test_engine, [(10.0, None)]):
                 for _ in range(3):
                     verdict = await budget.check_budget(provider_id="bedrock")
@@ -373,7 +373,7 @@ class TestBillingFreshness:
         failing = _billing_failing(fetches)
         with (
             patch.object(budget, "time", SimpleNamespace(monotonic=clock.monotonic)),
-            patch.object(budget, "get_provider", side_effect=[ok, failing, failing]),
+            patch.object(budget, "provider_for", side_effect=[ok, failing, failing]),
         ):
             async with job_with_costs(test_engine, [(10.0, None)]):
                 # The first fetch succeeds and is cached for 10 minutes.

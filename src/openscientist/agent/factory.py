@@ -14,7 +14,7 @@ from typing import Any
 from openscientist.agent.base import AbstractAgent, AgentBackend, AgentConfig
 from openscientist.agent.claude_code_agent import ClaudeCodeAgent
 from openscientist.agent.omp_agent import OmpAgent
-from openscientist.providers import provider_class
+from openscientist.providers import provider_class, provider_for
 from openscientist.providers.base import (
     ClaudeCompatible,
     CodexCompatible,
@@ -24,11 +24,6 @@ from openscientist.providers.base import (
 from openscientist.settings import get_settings
 
 logger = logging.getLogger(__name__)
-
-
-def _instantiate_provider(provider_id: str) -> Provider:
-    """Construct the provider registered under `provider_id` (validates auth)."""
-    return provider_class(provider_id)()
 
 
 def _codex_agent_class() -> type[AbstractAgent[Any]]:
@@ -48,11 +43,6 @@ def agent_class_for_backend(backend: AgentBackend) -> type[AbstractAgent[Any]]:
     if backend is AgentBackend.OMP:
         return OmpAgent
     return _codex_agent_class()
-
-
-def _resolve_harness() -> str:
-    """The configured harness id (``auto``/``claude_code``/``codex``/``omp``)."""
-    return get_settings().provider.harness
 
 
 def _agent_class_for(cls: type[Provider], harness: str) -> type[AbstractAgent[Any]]:
@@ -96,12 +86,12 @@ def _agent_class_for(cls: type[Provider], harness: str) -> type[AbstractAgent[An
 
 
 def agent_class_for_provider(provider: Provider) -> type[AbstractAgent[Any]]:
-    """The agent class that drives a provider instance under the active harness."""
-    return _agent_class_for(type(provider), _resolve_harness())
+    """The agent class that drives a provider instance under its settings' harness."""
+    return _agent_class_for(type(provider), provider.settings.harness)
 
 
-def agent_class_for_provider_id(provider_id: str) -> type[AbstractAgent[Any]]:
-    """Agent class for a provider id without instantiating it (UI/prelaunch).
+def agent_class_for_provider_id(provider_id: str, harness: str) -> type[AbstractAgent[Any]]:
+    """Agent class for a provider id and harness without instantiating it (UI/prelaunch).
 
     An unknown id falls back to the Claude agent for labelling.
     """
@@ -109,7 +99,7 @@ def agent_class_for_provider_id(provider_id: str) -> type[AbstractAgent[Any]]:
         cls = provider_class(provider_id)
     except ValueError:
         return ClaudeCodeAgent
-    return _agent_class_for(cls, _resolve_harness())
+    return _agent_class_for(cls, harness)
 
 
 def build_agent(config: AgentConfig, provider: Provider) -> AbstractAgent[Provider]:
@@ -121,4 +111,4 @@ def build_agent(config: AgentConfig, provider: Provider) -> AbstractAgent[Provid
 
 def get_agent(config: AgentConfig) -> AbstractAgent[Provider]:
     """The agent for the configured provider (provider_id + harness)."""
-    return build_agent(config, _instantiate_provider(get_settings().provider.provider_id))
+    return build_agent(config, provider_for(get_settings().provider))

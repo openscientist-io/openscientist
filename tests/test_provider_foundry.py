@@ -4,7 +4,7 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import azure.identity
 import azure.mgmt.costmanagement
@@ -16,7 +16,7 @@ from azure.mgmt.costmanagement.models import QueryDefinition, QueryResult
 from openscientist.providers import foundry
 from openscientist.providers.base import StaticHeadersSigning, UpstreamCredentialError
 from openscientist.providers.foundry import EntraTokenSigning, FoundryProvider, azure_bill
-from openscientist.settings import clear_settings_cache
+from openscientist.settings import clear_settings_cache, get_settings
 
 
 class FakeAzureCredential:
@@ -75,13 +75,9 @@ def test_without_an_api_key_the_proxy_signs_with_one_cached_entra_credential(
 
     monkeypatch.setattr("azure.identity.DefaultAzureCredential", default_credential)
     monkeypatch.setattr(foundry, "_entra_signing", None)
-    with patch(
-        "openscientist.providers.foundry.get_settings",
-        return_value=_mock_settings(api_key=None),
-    ):
-        # The proxy resolves the upstream for every forwarded request.
-        first = FoundryProvider().llm_upstream()
-        second = FoundryProvider().llm_upstream()
+    # The proxy resolves the upstream for every forwarded request.
+    first = FoundryProvider((_mock_settings(api_key=None)).provider).llm_upstream()
+    second = FoundryProvider((_mock_settings(api_key=None)).provider).llm_upstream()
     assert first is not None and second is not None
     assert first.base_url == "https://my-foundry-res.services.ai.azure.com/anthropic"
     assert _sign(first.signing) == _sign(second.signing) == {"authorization": "Bearer entra-1"}
@@ -89,8 +85,7 @@ def test_without_an_api_key_the_proxy_signs_with_one_cached_entra_credential(
 
 
 def test_with_an_api_key_the_proxy_signs_with_the_key() -> None:
-    with patch("openscientist.providers.foundry.get_settings", return_value=_mock_settings()):
-        upstream = FoundryProvider().llm_upstream()
+    upstream = FoundryProvider((_mock_settings()).provider).llm_upstream()
     assert upstream is not None
     assert upstream.signing == StaticHeadersSigning({"x-api-key": "foundry-key"})
 
@@ -114,12 +109,10 @@ class TestFoundryClaudeCompatible:
     """Tests for the ClaudeCompatible family methods."""
 
     def test_id_is_foundry(self) -> None:
-        with patch("openscientist.providers.foundry.get_settings", return_value=_mock_settings()):
-            assert FoundryProvider().id == "foundry"
+        assert FoundryProvider((_mock_settings()).provider).id == "foundry"
 
     def test_display_name_is_azure_ai_foundry(self) -> None:
-        with patch("openscientist.providers.foundry.get_settings", return_value=_mock_settings()):
-            assert FoundryProvider().display_name == "Azure AI Foundry"
+        assert FoundryProvider((_mock_settings()).provider).display_name == "Azure AI Foundry"
 
     def test_is_claude_compatible_and_provider(self) -> None:
         from openscientist.providers.base import (
@@ -128,8 +121,7 @@ class TestFoundryClaudeCompatible:
             Provider,
         )
 
-        with patch("openscientist.providers.foundry.get_settings", return_value=_mock_settings()):
-            provider = FoundryProvider()
+        provider = FoundryProvider((_mock_settings()).provider)
         assert isinstance(provider, Provider)
         assert isinstance(provider, ClaudeCompatible)
         assert not isinstance(provider, CodexCompatible)
@@ -144,8 +136,7 @@ class TestFoundryClaudeCompatible:
 
     def test_claude_sdk_env_resource_mode(self) -> None:
         settings = _mock_settings(resource="res-a", base_url=None, api_key="k1")
-        with patch("openscientist.providers.foundry.get_settings", return_value=settings):
-            env = FoundryProvider().claude_sdk_env()
+        env = FoundryProvider((settings).provider).claude_sdk_env()
         assert env == {
             "CLAUDE_CODE_USE_FOUNDRY": "1",
             "ANTHROPIC_FOUNDRY_RESOURCE": "res-a",
@@ -156,8 +147,7 @@ class TestFoundryClaudeCompatible:
         settings = _mock_settings(
             resource=None, base_url="https://x.services.ai.azure.com/anthropic", api_key="k2"
         )
-        with patch("openscientist.providers.foundry.get_settings", return_value=settings):
-            env = FoundryProvider().claude_sdk_env()
+        env = FoundryProvider((settings).provider).claude_sdk_env()
         assert env == {
             "CLAUDE_CODE_USE_FOUNDRY": "1",
             "ANTHROPIC_FOUNDRY_BASE_URL": "https://x.services.ai.azure.com/anthropic",
@@ -168,13 +158,10 @@ class TestFoundryClaudeCompatible:
         settings = _mock_settings(
             resource="res-b", base_url="https://ignored.example.com", api_key="k3"
         )
-        with (
-            patch("openscientist.providers.foundry.get_settings", return_value=settings),
-            pytest.raises(
-                ValueError, match="ANTHROPIC_FOUNDRY_RESOURCE and ANTHROPIC_FOUNDRY_BASE_URL"
-            ),
+        with pytest.raises(
+            ValueError, match="ANTHROPIC_FOUNDRY_RESOURCE and ANTHROPIC_FOUNDRY_BASE_URL"
         ):
-            FoundryProvider()
+            FoundryProvider((settings).provider)
         # Claude Code refuses both, so the container env never carries the two together.
         env = FoundryProvider.container_env(settings.provider)
         assert env["ANTHROPIC_FOUNDRY_RESOURCE"] == "res-b"
@@ -182,11 +169,7 @@ class TestFoundryClaudeCompatible:
 
     def test_claude_model_name_uses_configured_model(self) -> None:
         settings = _mock_settings(model="foundry-custom")
-        with (
-            patch("openscientist.providers.foundry.get_settings", return_value=settings),
-            patch("openscientist.providers.base.get_settings", return_value=settings),
-        ):
-            assert FoundryProvider().claude_model_name() == "foundry-custom"
+        assert FoundryProvider((settings).provider).claude_model_name() == "foundry-custom"
 
 
 def test_airgap_posture_is_unsupported_without_credentials() -> None:
@@ -241,7 +224,7 @@ def test_without_the_azure_login_the_bill_is_not_read_and_the_note_names_the_mis
 ) -> None:
     foundry_env.setenv("AZURE_SUBSCRIPTION_ID", "subscription")
     clear_settings_cache()
-    info = FoundryProvider().get_cost_info()
+    info = FoundryProvider(get_settings().provider).get_cost_info()
     assert info.month_spend_usd is None
     assert info.recent_spend_usd is None
     assert info.data_lag_note == azure_bill({"AZURE_SUBSCRIPTION_ID": "subscription"}).message
@@ -280,7 +263,7 @@ def test_with_all_four_keys_the_bill_is_read_for_the_subscription_or_resource_gr
         lambda _credential: SimpleNamespace(query=query),
     )
 
-    info = FoundryProvider().get_cost_info(lookback_hours=24)
+    info = FoundryProvider(get_settings().provider).get_cost_info(lookback_hours=24)
 
     assert logins == [("tenant", "client", "secret")]
     assert (info.month_spend_usd, info.recent_spend_usd) == (42.5, 3.25)

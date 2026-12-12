@@ -19,9 +19,10 @@ from openscientist.admin_settings import current_admin_settings
 from openscientist.database.models import CostRecord, Job
 from openscientist.database.session import get_admin_session
 from openscientist.job.types import JobStatus
-from openscientist.providers import get_provider
+from openscientist.providers import provider_for
 from openscientist.providers.base import CostInfo, month_start
 from openscientist.providers.pricing import has_price
+from openscientist.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +97,7 @@ async def _provider_billing() -> CostInfo | None:
     if _billed is not None and now - _billed_at < BILLING_TTL_SECONDS:
         return _billed
     try:
-        info = await asyncio.to_thread(get_provider().get_cost_info)
+        info = await asyncio.to_thread(provider_for(get_settings().provider).get_cost_info)
     except Exception as e:
         logger.warning(
             "Could not fetch the provider's billed spend, counting the ledger only: %s", e

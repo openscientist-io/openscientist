@@ -158,11 +158,8 @@ def _settings(context_tokens: int | None) -> SimpleNamespace:
 
 def test_provider_profile_reads_the_window_from_the_litellm_database():
     catalog: dict[str, Any] = {"claude-new-9": {"max_input_tokens": 750_000}}
-    with (
-        patch("openscientist.providers.base.get_settings", return_value=_settings(None)),
-        patch("openscientist.providers.pricing._get_litellm_pricing", return_value=catalog),
-    ):
-        profile = _FakeProvider().model_profile()
+    with patch("openscientist.providers.pricing._get_litellm_pricing", return_value=catalog):
+        profile = _FakeProvider((_settings(None)).provider).model_profile()
     assert profile.id == "claude-new-9"
     assert profile.context_window_tokens == 750_000
 
@@ -180,8 +177,7 @@ def test_provider_profile_uses_the_table_when_the_database_is_unreachable(
     monkeypatch.setattr(pricing, "_cache_fetched_at", 0.0)
     monkeypatch.setattr(pricing.requests, "get", unreachable)
     monkeypatch.setattr(_FakeProvider, "effective_model_name", lambda self: "claude-opus-5")
-    with patch("openscientist.providers.base.get_settings", return_value=_settings(None)):
-        profile = _FakeProvider().model_profile()
+    profile = _FakeProvider((_settings(None)).provider).model_profile()
     assert profile.context_window_tokens == 1_000_000
 
 
@@ -189,11 +185,10 @@ def test_provider_profile_with_an_override_never_fetches_the_database():
     def must_not_fetch() -> dict[str, Any]:
         raise AssertionError("the litellm database was fetched although the window is pinned")
 
-    with (
-        patch("openscientist.providers.base.get_settings", return_value=_settings(4096)),
-        patch("openscientist.providers.pricing._get_litellm_pricing", side_effect=must_not_fetch),
-    ):
-        assert _FakeProvider().model_profile().context_window_tokens == 4096
+    with patch("openscientist.providers.pricing._get_litellm_pricing", side_effect=must_not_fetch):
+        assert (
+            _FakeProvider((_settings(4096)).provider).model_profile().context_window_tokens == 4096
+        )
 
 
 @pytest.mark.network
