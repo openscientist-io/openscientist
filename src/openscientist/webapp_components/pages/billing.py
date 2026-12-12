@@ -7,6 +7,7 @@ from nicegui import ui
 from sqlalchemy import Select, Text, func, select
 
 from openscientist.admin_settings import current_admin_settings
+from openscientist.billed_spend import Billing
 from openscientist.budget import (
     ProfileLimits,
     ProfileSpend,
@@ -19,7 +20,6 @@ from openscientist.budget import (
 from openscientist.database.models import CostRecord, ModelProfileChoice, User
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
-from openscientist.providers import provider_for
 from openscientist.settings import get_settings
 from openscientist.webapp_components.components.common import (
     render_empty_state,
@@ -255,12 +255,13 @@ async def _render_project_budget_section() -> None:
         ui.label("Project Budget").classes("text-h6 mb-2")
 
         try:
-            provider = provider_for(get_settings().provider)
             # The spend figures and the verdict the enforcement uses, from the
             # same check_budget the moments of spend call.
             spend = await project_spend()
             verdict = await check_budget(
-                profile_id=None, provider_id=provider.id, include_unpriced=False
+                profile_id=None,
+                provider_id=get_settings().provider.provider_id,
+                include_unpriced=False,
             )
             admin = await current_admin_settings()
 
@@ -275,17 +276,7 @@ async def _render_project_budget_section() -> None:
                     ui.label(f"${spend.last_24h:.2f}").classes("text-2xl")
                     ui.label("Last 24 Hours").classes("text-subtitle2 text-grey")
 
-            # Provider info
-            with ui.card().classes("w-full bg-gray-50 os-density-card"):
-                ui.label("Provider Information").classes("text-subtitle2 font-bold mb-2")
-                provider_name = (
-                    spend.billed.provider_name
-                    if spend.billed is not None
-                    else provider.display_name
-                )
-                ui.label(f"Provider: {provider_name}").classes("text-sm")
-                if spend.billed is not None and spend.billed.data_lag_note:
-                    ui.label(spend.billed.data_lag_note).classes("text-sm text-grey-6")
+            _render_billed_accounts(spend.billing)
 
             if not verdict.ok:
                 with ui.card().classes("w-full bg-red-50 border border-red-300 mt-4 p-4"):
@@ -316,6 +307,36 @@ async def _render_project_budget_section() -> None:
                     "text-subtitle2 font-bold text-yellow-800 mb-2"
                 )
                 ui.label("Check provider configuration in .env").classes("text-sm text-gray-600")
+
+
+def _render_billed_accounts(billing: Billing) -> None:
+    """One card per billing account with the profiles it bills, and one per
+    profile no bill reports on."""
+    for account in billing.accounts:
+        with ui.card().classes("w-full bg-gray-50 os-density-card"):
+            ui.label(f"{account.provider_name} account").classes("text-subtitle2 font-bold")
+            ui.label(f"Model profiles: {', '.join(account.profile_ids)}").classes("text-sm")
+            if account.billed is None:
+                ui.label(
+                    f"The bill could not be read, so the ledger counts. {account.error}"
+                ).classes("text-sm text-grey-6")
+                continue
+            ui.label(
+                f"Billed {_billed_figure(account.billed.month_spend_usd)} this month, "
+                f"{_billed_figure(account.billed.recent_spend_usd)} in the last 24 hours"
+            ).classes("text-sm")
+            if account.billed.data_lag_note:
+                ui.label(account.billed.data_lag_note).classes("text-sm text-grey-6")
+    for profile in billing.unbilled:
+        with ui.card().classes("w-full bg-gray-50 os-density-card"):
+            ui.label(f"{profile.provider_name}, model profile {profile.profile_id}").classes(
+                "text-subtitle2 font-bold"
+            )
+            ui.label(profile.reason).classes("text-sm text-grey-6")
+
+
+def _billed_figure(spend_usd: float | None) -> str:
+    return "unknown" if spend_usd is None else f"${spend_usd:.2f}"
 
 
 def _limit_figure(name: str, spent: float, limit: float | None) -> str:
@@ -359,6 +380,8 @@ async def _render_profile_budget_section(access: AdminAccess) -> None:
                 ui.label(
                     "Job cap none" if limits.job_cost is None else f"Job cap ${limits.job_cost:.2f}"
                 ).classes("text-sm")
+                if spend.shared_account:
+                    ui.label("Ledger only, the account is shared").classes("text-sm text-grey-6")
             if verdict := profile_limit_verdict(spend, limits):
                 reached.append(verdict.message or f"Model profile {profile_id} limit reached")
             elif limits.warn_24h is not None and warning_limit_reached(

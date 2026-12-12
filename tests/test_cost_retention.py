@@ -18,6 +18,7 @@ from openscientist.database.models import CostRecord, Job, User
 from openscientist.job.repository import delete_job
 from openscientist.llm_metering import TokenUsage, record_model_call
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.test_budget import billing_patch
 
 
 @pytest.mark.asyncio
@@ -55,7 +56,7 @@ async def test_deleting_charged_job_preserves_spend_and_exhausted_budget(
                 .values(created_at=datetime.now(UTC) - timedelta(days=2))
             )
             await db.commit()
-        with patch("openscientist.budget._provider_billing", return_value=None):
+        with billing_patch(total=None, recent=None):
             before = await budget.project_spend()
             setting = (
                 "max_project_spend_month_usd"
@@ -86,8 +87,8 @@ async def test_deleting_charged_job_preserves_spend_and_exhausted_budget(
                         await db.delete(loaded)
                     await db.commit()
             after = await budget.project_spend()
-            assert after.ledger_month == before.ledger_month
-            assert after.ledger_24h == before.ledger_24h
+            assert after.settled_month == before.settled_month
+            assert after.settled_24h == before.settled_24h
             assert (
                 await budget.check_budget(profile_id=None, provider_id="anthropic")
             ).limit == limit

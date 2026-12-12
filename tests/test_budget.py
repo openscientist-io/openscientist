@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import pytest
@@ -15,8 +14,8 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from openscientist import budget
+from openscientist.billed_spend import AccountBill, Billing, UnbilledProfile
 from openscientist.database.models import CostRecord, Job
-from openscientist.exceptions import ProviderError
 from openscientist.providers.base import CostInfo
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 
@@ -32,16 +31,6 @@ async def admin_settings_row(test_engine: AsyncEngine):
         yield
     finally:
         await reset_admin_settings_row(test_engine)
-
-
-@pytest.fixture(autouse=True)
-def fresh_billing_cache():
-    """The per-process billing cache starts empty, as a fresh web process would."""
-    budget._billed = None
-    budget._billed_at = 0.0
-    yield
-    budget._billed = None
-    budget._billed_at = 0.0
 
 
 @asynccontextmanager
@@ -103,28 +92,25 @@ async def job_with_costs(
             await session.commit()
 
 
-def _billing(fetches: list[object], total: float | None, recent: float | None) -> SimpleNamespace:
-    """The provider billing boundary: a provider whose get_cost_info counts its calls."""
-    info = CostInfo(
+def _bill(month: float | None, recent: float | None) -> CostInfo:
+    return CostInfo(
         provider_name="stub",
-        month_spend_usd=total,
+        month_spend_usd=month,
         recent_spend_usd=recent,
         recent_period_hours=24,
     )
 
-    def get_cost_info(lookback_hours: int = 24) -> CostInfo:
-        fetches.append(lookback_hours)
-        return info
 
-    return SimpleNamespace(id="anthropic", get_cost_info=get_cost_info)
+def billing_patch(total: float | None, recent: float | None):
+    """The default profile alone on an account billed ``total`` this month and
+    ``recent`` over the last 24 hours, or unreadable for None."""
+    billed = None if total is None and recent is None else _bill(total, recent)
+    billing = Billing((AccountBill(("stub", "1"), "stub", ("default",), billed),))
+    return patch.object(budget, "read_billing", AsyncMock(return_value=billing))
 
 
-def _billing_failing(fetches: list[object]) -> SimpleNamespace:
-    def get_cost_info(lookback_hours: int = 24) -> CostInfo:
-        fetches.append(None)
-        raise ProviderError("the billing API is down")
-
-    return SimpleNamespace(id="anthropic", get_cost_info=get_cost_info)
+async def default_month() -> float:
+    return (await budget._profile_ledger("default")).get("default", (0.0, 0.0))[0]
 
 
 class TestUnpricedModel:
@@ -237,8 +223,7 @@ class TestProjectSpend:
     ) -> None:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
-        fetches: list[object] = []
-        with _billing_patch(fetches, total=baseline + 500.0, recent=50.0):
+        with billing_patch(total=await default_month() + 500.0, recent=50.0):
             async with job_with_costs(test_engine, [(10.0, None)]):
                 verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
         assert verdict.ok is False
@@ -250,8 +235,7 @@ class TestProjectSpend:
     ) -> None:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
-        fetches: list[object] = []
-        with _billing_patch(fetches, total=baseline + 10.0, recent=1.0):
+        with billing_patch(total=await default_month() + 10.0, recent=1.0):
             async with job_with_costs(test_engine, [(500.0, None)]):
                 verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
         assert verdict.ok is False
@@ -261,8 +245,7 @@ class TestProjectSpend:
     async def test_no_billed_total_counts_the_ledger_only(self, test_engine: AsyncEngine) -> None:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
-        fetches: list[object] = []
-        with _billing_patch(fetches, total=None, recent=None):
+        with billing_patch(total=None, recent=None):
             async with job_with_costs(test_engine, [(10.0, None)]):
                 verdict = await budget.check_budget(profile_id=None, provider_id="anthropic")
         assert verdict.ok is True
@@ -282,8 +265,7 @@ class TestProjectSpend:
     ) -> None:
         _, _, baseline = await budget._ledger_totals()
         old = datetime.now(UTC) - timedelta(hours=25)
-        fetches: list[object] = []
-        with _billing_patch(fetches, total=0.0, recent=0.0):
+        with billing_patch(total=0.0, recent=0.0):
             async with job_with_costs(test_engine, [(500.0, old), (10.0, None)]):
                 await set_admin_settings_row(test_engine, max_project_spend_24h_usd=baseline + 50.0)
                 # The 25-hour-old row is outside the window.
@@ -303,8 +285,7 @@ class TestProjectSpend:
     async def test_the_ledger_is_read_live_at_each_check(self, test_engine: AsyncEngine) -> None:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
-        fetches: list[object] = []
-        with _billing_patch(fetches, total=10.0, recent=1.0):
+        with billing_patch(total=10.0, recent=1.0):
             async with committed(test_engine) as session:
                 job = await _job(session)
                 try:
@@ -319,82 +300,36 @@ class TestProjectSpend:
                     await session.commit()
         assert verdict.ok is False
         assert verdict.limit == "project_month"
-        assert fetches == [24]  # the second check reuses the cached fetch
 
 
-def _billing_patch(fetches: list[object], total: float | None, recent: float | None):
-    return patch.object(budget, "provider_for", return_value=_billing(fetches, total, recent))
+class TestBillingAccounts:
+    def test_each_account_counts_once_at_the_higher_of_its_ledger_and_its_bill(self) -> None:
+        ledger = {"a": (5.0, 1.0), "b": (7.0, 2.0), "c": (30.0, 3.0), "d": (4.0, 4.0)}
+        billing = Billing(
+            (
+                AccountBill(("x",), "stub", ("a", "b"), _bill(20.0, 1.0)),
+                AccountBill(("y",), "stub", ("c",), _bill(10.0, 10.0)),
+            ),
+            (UnbilledProfile("d", "stub", "no bill"),),
+        )
+        # Account x counts 20 and 3, y counts 30 and 10, d counts its ledger rows.
+        assert budget._settled(ledger, billing) == (54.0, 17.0)
 
+    def test_an_unreadable_bill_counts_its_profiles_ledger(self) -> None:
+        billing = Billing((AccountBill(("x",), "stub", ("a", "b"), None, "down"),))
+        assert budget._settled({"a": (5.0, 1.0), "b": (7.0, 2.0)}, billing) == (12.0, 3.0)
 
-class _Clock:
-    def __init__(self, start: float = 0.0) -> None:
-        self.now = start
+    def test_a_profile_alone_on_its_account_counts_the_bill_when_higher(self) -> None:
+        billing = Billing((AccountBill(("x",), "stub", ("a",), _bill(40.0, 0.5)),))
+        spend = budget._profile_spend("a", {"a": (5.0, 1.0)}, 0.0, billing)
+        assert (spend.settled_month, spend.settled_24h) == (40.0, 1.0)
+        assert spend.shared_account is False
 
-    def monotonic(self) -> float:
-        return self.now
-
-
-class TestBillingFreshness:
-    async def test_the_billed_total_is_reused_within_10_minutes(
-        self, test_engine: AsyncEngine
-    ) -> None:
-        _, baseline, _ = await budget._ledger_totals()
-        await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100000.0)
-        clock = _Clock()
-        fetches: list[object] = []
-        with (
-            patch.object(budget, "time", SimpleNamespace(monotonic=clock.monotonic)),
-            _billing_patch(fetches, total=10.0, recent=1.0),
-        ):
-            for _ in range(2):
-                await budget.check_budget(profile_id=None, provider_id="bedrock")
-            assert fetches == [24]
-            clock.now += 599
-            await budget.check_budget(profile_id=None, provider_id="bedrock")
-            assert fetches == [24]
-            clock.now += 2
-            await budget.check_budget(profile_id=None, provider_id="bedrock")
-            assert fetches == [24, 24]
-
-    async def test_a_failed_fetch_is_retried_on_the_next_check(
-        self, test_engine: AsyncEngine
-    ) -> None:
-        """A failure is not cached for 10 minutes: every check fetches again."""
-        _, baseline, _ = await budget._ledger_totals()
-        await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
-        fetches: list[object] = []
-        with patch.object(budget, "provider_for", return_value=_billing_failing(fetches)):
-            async with job_with_costs(test_engine, [(10.0, None)]):
-                for _ in range(3):
-                    verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
-                    assert verdict.ok is True
-        assert fetches == [None, None, None]
-
-    async def test_a_failed_refresh_falls_back_to_the_ledger(
-        self, test_engine: AsyncEngine
-    ) -> None:
-        _, baseline, _ = await budget._ledger_totals()
-        await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
-        clock = _Clock()
-        fetches: list[object] = []
-        ok = _billing(fetches, total=10.0, recent=1.0)
-        failing = _billing_failing(fetches)
-        with (
-            patch.object(budget, "time", SimpleNamespace(monotonic=clock.monotonic)),
-            patch.object(budget, "provider_for", side_effect=[ok, failing, failing]),
-        ):
-            async with job_with_costs(test_engine, [(10.0, None)]):
-                # The first fetch succeeds and is cached for 10 minutes.
-                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
-                assert verdict.ok is True
-                assert fetches == [24]
-                # Past the 10 minutes the refresh fails, so the check counts
-                # the ledger only, and the next check refreshes again.
-                clock.now += 601
-                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
-                assert verdict.ok is True
-                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
-                assert fetches == [24, None, None]
+    def test_a_profile_sharing_its_account_counts_its_ledger_alone(self) -> None:
+        billing = Billing((AccountBill(("x",), "stub", ("a", "b"), _bill(40.0, 9.0)),))
+        spend = budget._profile_spend("a", {"a": (5.0, 1.0)}, 0.0, billing)
+        assert (spend.settled_month, spend.settled_24h) == (5.0, 1.0)
+        assert spend.shared_account is True
 
 
 async def test_the_spend_formatter_shows_cents_and_marks_sub_cent_spend() -> None:

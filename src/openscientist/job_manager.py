@@ -23,6 +23,7 @@ from openscientist.admin_settings import (
     current_admin_settings_sync,
 )
 from openscientist.async_tasks import run_sync, thread_loop
+from openscientist.billed_spend import read_billing
 from openscientist.budget import check_budget
 from openscientist.container_manager import get_container_manager
 from openscientist.database.models.finding import Finding
@@ -38,7 +39,6 @@ from openscientist.exceptions import (
     BudgetExceededError,
     IterationLimitError,
     ModelProfileUnavailableError,
-    ProviderError,
 )
 from openscientist.job.agent_error import take_agent_error
 from openscientist.job.repository import (
@@ -875,24 +875,30 @@ class JobManager:
         return len(self._running_jobs)
 
     async def get_job_summary(self) -> dict[str, Any]:
-        """Get a summary of all jobs, without user filtering."""
+        """Get a summary of all jobs, without user filtering, and each billing
+        account's bill with the model profiles on it."""
         jobs = await self.list_jobs()
 
         status_counts = {}
         for status in JobStatus:
             status_counts[status.value] = sum(1 for j in jobs if j.status == status)
 
-        try:
-            provider = provider_for(get_settings().provider)
-            cost_info = await asyncio.to_thread(provider.get_cost_info, lookback_hours=24)
-        except (ValueError, ProviderError) as e:
-            logger.warning("Could not fetch cost info: %s", e)
-            cost_info = None
-
+        billing = await read_billing()
         return {
             "total_jobs": len(jobs),
             "status_counts": status_counts,
-            "cost_info": cost_info,
+            "billed_accounts": [
+                {
+                    "provider": account.provider_name,
+                    "profiles": list(account.profile_ids),
+                    "month_spend_usd": account.billed and account.billed.month_spend_usd,
+                    "last_24h_spend_usd": account.billed and account.billed.recent_spend_usd,
+                    "note": account.error
+                    if account.billed is None
+                    else account.billed.data_lag_note,
+                }
+                for account in billing.accounts
+            ],
         }
 
     def _list_operational_jobs(

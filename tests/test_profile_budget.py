@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import budget
 from openscientist.agent.base import TokenUsage
+from openscientist.billed_spend import Billing
 from openscientist.database.models import CostRecord, Job
 from openscientist.llm_reservations import ModelCallReservation, reserve_model_call
 from tests.admin_row import (
@@ -36,7 +37,7 @@ async def settings(test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch):
         "openscientist.providers.pricing._get_litellm_pricing",
         lambda: {MODEL: {"input_cost_per_token": 0.001, "output_cost_per_token": 0.002}},
     )
-    monkeypatch.setattr(budget, "_provider_billing", AsyncMock(return_value=None))
+    monkeypatch.setattr(budget, "read_billing", AsyncMock(return_value=Billing()))
     yield
     await reset_admin_settings_row(test_engine)
 

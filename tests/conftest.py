@@ -234,6 +234,15 @@ def isolated_model_call_reservations(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def isolated_billing_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own billing account and bill caches."""
+    from openscientist import billed_spend
+
+    monkeypatch.setattr(billed_spend, "_accounts", {})
+    monkeypatch.setattr(billed_spend, "_bills", {})
+
+
+@pytest.fixture(autouse=True)
 def discovery_budget_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The loop's budget check allows by default. The budget tests override it."""
 
