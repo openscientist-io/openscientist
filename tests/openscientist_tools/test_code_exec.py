@@ -34,6 +34,7 @@ from openscientist.settings import clear_settings_cache
 from openscientist_tools import code_exec as code_exec_module
 from openscientist_tools.code_exec import execute_code
 from openscientist_tools.state import STATE
+from tests.helpers import DEFAULT_JOB_PROFILE
 from tests.launcher import (
     EXECUTOR_IMAGE,
     Launcher,
@@ -119,7 +120,7 @@ def _broker_env(job_id: UUID, broker_url: str) -> dict[str, str]:
     return {
         "OPENSCIENTIST_EXEC_BROKER_URL": broker_url,
         "OPENSCIENTIST_EXEC_TOKEN": issue_run_credentials(
-            str(job_id), role, "discovery", airgapped=False
+            str(job_id), role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
         ).exec_token,
     }
 

@@ -72,7 +72,7 @@ from openscientist.providers import provider_for
 from openscientist.settings import (
     DEFAULT_MODEL_PROFILE_ID,
     MODEL_ROLE_FIELDS,
-    ModelProfile,
+    JobProfile,
     ProviderSettings,
     get_settings,
 )
@@ -104,11 +104,6 @@ def _recorded_llm_config(provider: ProviderSettings, model: str | None) -> dict[
     agent_cls = agent_class_for_provider_id(provider.provider_id, provider.harness)
     roles = {field: getattr(provider, field) for field in MODEL_ROLE_FIELDS[1:]}
     return {"model": model, **roles, "harness": agent_cls.backend.value}
-
-
-def registered_model_profile(profile_id: str) -> ModelProfile | None:
-    """The registry's profile ``profile_id``, None once the registry no longer holds it."""
-    return next((p for p in get_settings().model_profiles if p.id == profile_id), None)
 
 
 async def _load_progress(
@@ -427,13 +422,12 @@ class JobManager:
                 raise ValueError(f"Job {job_id} is already running")
             if self._get_active_job_count() >= (await current_admin_settings()).max_concurrent_jobs:
                 raise ValueError("Cannot regenerate report: maximum concurrent jobs reached")
-            if registered_model_profile(job_info.model_profile_id) is None:
-                raise ModelProfileUnavailableError(job_info.model_profile_id)
+            provider = job_info.profile.settings()
 
             verdict = await check_budget(
                 job_id=UUID(job_id),
                 provider_id=job_info.llm_provider or "",
-                model=job_info.llm_model or _effective_model(get_settings().provider),
+                model=job_info.llm_model or _effective_model(provider),
                 include_unpriced=True,
             )
             if not verdict.ok:
@@ -470,6 +464,7 @@ class JobManager:
         runner = JobContainerRunner()
         report_only = run_mode == "report_only"
         failure_phase = FailedPhase.REPORT if report_only else None
+        before: JobInfo | None = None
         # A completed job keeps its report when regenerating it fails, so it
         # returns to completed and its owner is not told about the failure.
         keeps_report = False
@@ -497,7 +492,10 @@ class JobManager:
                         "Job %s asked for %d iterations and runs the cap of %d", job_id, asked, cap
                     )
             take_agent_error(job_dir)  # an earlier run's, which this run must not report
-            runner.launch(job_id, job_dir, run_mode=run_mode)
+            job_info = before if report_only else self._load_job_info(job_id)
+            if job_info is None:
+                raise ValueError(f"Job {job_id} not found")
+            runner.launch(job_id, job_dir, profile=job_info.profile, run_mode=run_mode)
             logger.info("Agent container launched for job %s (mode=%s)", job_id, run_mode)
 
             # Poll until the agent writes a terminal status or the container crashed without one.
@@ -635,8 +633,12 @@ class JobManager:
                         # pick takes the next queued job.
                         self._repick_delays = None
                         return False
-                    if registered_model_profile(job.model_profile_id) is None:
-                        reason = str(ModelProfileUnavailableError(job.model_profile_id))
+                    try:
+                        provider = JobProfile(
+                            profile_id=job.model_profile_id, recorded=job.llm_config or {}
+                        ).settings()
+                    except ModelProfileUnavailableError as unavailable_error:
+                        reason = str(unavailable_error)
                         run_sync(set_queue_reason(job_id, reason))
                         logger.info("Job %s held: %s", job_id, reason)
                         unavailable.add(job_id)
@@ -645,8 +647,7 @@ class JobManager:
                         check_budget(
                             job_id=UUID(job_id),
                             provider_id=job.llm_provider,
-                            model=(job.llm_config or {}).get("model")
-                            or _effective_model(get_settings().provider),
+                            model=(job.llm_config or {}).get("model") or _effective_model(provider),
                             include_unpriced=True,
                         )
                     )

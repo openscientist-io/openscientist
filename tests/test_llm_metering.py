@@ -18,6 +18,7 @@ from collections.abc import (
     Mapping,
 )
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -30,7 +31,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
-from starlette.testclient import TestClient
+from starlette.testclient import TestClient, WebSocketDenialResponse
 from uvicorn.config import Config
 from websockets.asyncio.client import connect as ws_connect
 from websockets.asyncio.server import serve
@@ -43,9 +44,12 @@ from openscientist.job_container.secrets import (
     issue_run_credentials,
     revoke_run_credentials,
 )
-from openscientist.llm_proxy import _NoSignalServer, create_llm_proxy_app
+from openscientist.llm_proxy import _NoSignalServer, _run_upstream, create_llm_proxy_app
 from openscientist.providers.base import LlmUpstream, StaticHeadersSigning
+from openscientist.settings import PROVIDER_VARIABLES, JobProfile, get_settings
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.helpers import DEFAULT_JOB_PROFILE
+from tests.omp_vault import make_vault
 
 _PROVIDER = "anthropic"
 _PRICED_MODEL = "stub-sonnet"
@@ -143,7 +147,9 @@ def run_for() -> Iterator[Callable[[str, RunKind], RunCredentials]]:
     def issue(job_id: str, kind: RunKind) -> RunCredentials:
         role = f"agent_{uuid4().hex}"
         issued.append(role)
-        return issue_run_credentials(job_id, role, kind, airgapped=False)
+        return issue_run_credentials(
+            job_id, role, kind, airgapped=False, profile=DEFAULT_JOB_PROFILE
+        )
 
     yield issue
     for role in issued:
@@ -325,12 +331,12 @@ def _upstream_client(plans: dict[str, _Plan]) -> httpx.AsyncClient:
 
 def _proxy_app(upstream_client: httpx.AsyncClient) -> Starlette:
     return create_llm_proxy_app(
-        upstream=lambda: LlmUpstream(
+        upstream=lambda _run: LlmUpstream(
             "https://upstream.test",
             StaticHeadersSigning({"x-api-key": "REAL-KEY"}),
         ),
         client=upstream_client,
-        provider_id=lambda: _PROVIDER,
+        provider_id=lambda _run: _PROVIDER,
     )
 
 
@@ -1060,12 +1066,12 @@ class TestResponsesWebsocket:
     async def live_proxy(self, stub_upstream):
         client = httpx.AsyncClient(timeout=httpx.Timeout(None))
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 f"http://127.0.0.1:{stub_upstream.port}",
                 StaticHeadersSigning({"authorization": "Bearer REAL-TOK"}),
             ),
             client=client,
-            provider_id=lambda: _PROVIDER,
+            provider_id=lambda _run: _PROVIDER,
         )
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -1406,3 +1412,160 @@ class TestUnreservedMetering:
         assert saved is False
         assert "job id is not a UUID" in caplog.text
         assert await _rows(test_engine, job) == []
+
+
+class TestRunProfile:
+    """Each run is signed and metered on the model profile its job runs on,
+    whatever profile the other live runs are on."""
+
+    @pytest.fixture
+    def profiles(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+        monkeypatch.chdir(tmp_path)
+        for name in PROVIDER_VARIABLES:
+            monkeypatch.delenv(name, raising=False)
+        path = tmp_path / "profiles.toml"
+        make_vault(tmp_path / "empty-vault", {})
+        path.write_text(
+            f"""
+            [profiles.hosted]
+            OPENSCIENTIST_PROVIDER = "anthropic"
+            ANTHROPIC_API_KEY = "sk-ant-test"
+            models = ["claude-sonnet-4-6"]
+
+            [profiles.gateway]
+            OPENSCIENTIST_PROVIDER = "cborg"
+            ANTHROPIC_AUTH_TOKEN = "cborg-test"
+            models = ["claude-sonnet-4-6"]
+
+            [profiles.keyless]
+            OPENSCIENTIST_PROVIDER = "anthropic"
+            OMP_AUTH_HOST_PATH = "{tmp_path / "empty-vault"}"
+            models = ["claude-sonnet-4-6"]
+            """,
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("OPENSCIENTIST_MODEL_PROFILES_FILE", str(path))
+        get_settings.cache_clear()
+        yield
+        get_settings.cache_clear()
+
+    @staticmethod
+    def _app(
+        upstream: Callable[[RunCredentials], LlmUpstream] = lambda _run: LlmUpstream(
+            "https://upstream.test", StaticHeadersSigning({})
+        ),
+    ) -> Starlette:
+        plan = _Plan(chunks=[json.dumps({"usage": _anthropic_usage()}).encode()])
+        return create_llm_proxy_app(
+            upstream=upstream, client=_upstream_client({"/v1/messages": plan})
+        )
+
+    @pytest.mark.asyncio
+    async def test_each_run_is_metered_on_its_own_profile(
+        self, test_engine: AsyncEngine, job: UUID, profiles: None
+    ) -> None:
+        """A body naming no model is metered on the model the run's job recorded."""
+        roles = [f"agent_{uuid4().hex}" for _ in range(2)]
+        hosted = issue_run_credentials(
+            str(job),
+            roles[0],
+            "discovery",
+            airgapped=False,
+            profile=JobProfile(profile_id="hosted", recorded={}),
+        )
+        gateway = issue_run_credentials(
+            str(job),
+            roles[1],
+            "discovery",
+            airgapped=False,
+            profile=JobProfile(profile_id="gateway", recorded={"model": _PRICED_MODEL}),
+        )
+        try:
+            app = self._app()
+            _post(app, "/v1/messages", hosted.llm_placeholder, {"model": _PRICED_MODEL})
+            _post(app, "/v1/messages", gateway.llm_placeholder, {"messages": []})
+        finally:
+            for role in roles:
+                revoke_run_credentials(role)
+
+        assert [(row[2], row[3]) for row in await _rows(test_engine, job)] == [
+            ("anthropic", _PRICED_MODEL),
+            ("cborg", _PRICED_MODEL),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_profile_was_removed_is_refused(
+        self, test_engine: AsyncEngine, job: UUID, profiles: None
+    ) -> None:
+        role = f"agent_{uuid4().hex}"
+        run = issue_run_credentials(
+            str(job),
+            role,
+            "discovery",
+            airgapped=False,
+            profile=JobProfile(profile_id="removed", recorded={}),
+        )
+        try:
+            with TestClient(self._app()) as client:
+                response = client.post(
+                    "/v1/messages",
+                    headers={"x-api-key": run.llm_placeholder},
+                    content=json.dumps({"model": _PRICED_MODEL}).encode(),
+                )
+        finally:
+            revoke_run_credentials(role)
+
+        assert response.status_code == 503
+        assert await _rows(test_engine, job) == []
+
+    def test_a_websocket_run_whose_profile_was_removed_is_refused(self, profiles: None) -> None:
+        role = f"agent_{uuid4().hex}"
+        run = issue_run_credentials(
+            str(uuid4()),
+            role,
+            "discovery",
+            airgapped=False,
+            profile=JobProfile(profile_id="removed", recorded={}),
+        )
+        try:
+            with (
+                TestClient(self._app()) as client,
+                pytest.raises(WebSocketDenialResponse) as refused,
+            ):
+                with client.websocket_connect(
+                    "/responses", headers={"authorization": f"Bearer {run.llm_placeholder}"}
+                ):
+                    pass
+        finally:
+            revoke_run_credentials(role)
+
+        assert refused.value.status_code == 503
+
+    def test_a_run_whose_provider_has_no_credential_to_sign_with_is_refused(
+        self, profiles: None
+    ) -> None:
+        role = f"agent_{uuid4().hex}"
+        run = issue_run_credentials(
+            str(uuid4()),
+            role,
+            "discovery",
+            airgapped=False,
+            profile=JobProfile(profile_id="keyless", recorded={}),
+        )
+        try:
+            with TestClient(self._app(_run_upstream)) as client:
+                response = client.post(
+                    "/v1/messages",
+                    headers={"x-api-key": run.llm_placeholder},
+                    content=json.dumps({"model": _PRICED_MODEL}).encode(),
+                )
+                with pytest.raises(WebSocketDenialResponse) as refused:
+                    with client.websocket_connect(
+                        "/responses", headers={"authorization": f"Bearer {run.llm_placeholder}"}
+                    ):
+                        pass
+        finally:
+            revoke_run_credentials(role)
+
+        assert response.status_code == 502
+        assert refused.value.status_code == 502

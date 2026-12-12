@@ -18,7 +18,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.providers.base import ClaudeCompatible, CodexCompatible, CostInfo
-from openscientist.settings import ProviderSettings
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID, JobProfile, ProviderSettings
+
+#: The env's profile, with nothing recorded over it.
+DEFAULT_JOB_PROFILE = JobProfile(profile_id=DEFAULT_MODEL_PROFILE_ID, recorded={})
 
 
 def inert_provider_settings() -> ProviderSettings:

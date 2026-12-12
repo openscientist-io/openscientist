@@ -30,6 +30,7 @@ from openscientist.exec_broker_client import (
 from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
 from openscientist.settings import get_settings
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.helpers import DEFAULT_JOB_PROFILE
 
 _HOST_PROJECT = "/host/proj"
 
@@ -67,7 +68,9 @@ def token_for() -> Iterator[Callable[[str], str]]:
     def issue(job_id: str) -> str:
         role = f"agent_{uuid4().hex}"
         roles.append(role)
-        return issue_run_credentials(job_id, role, "discovery", airgapped=False).exec_token
+        return issue_run_credentials(
+            job_id, role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+        ).exec_token
 
     yield issue
     for role in roles:
@@ -186,7 +189,9 @@ class TestExecBrokerServer:
     def test_refuses_a_run_that_has_ended(self) -> None:
         manager = _manager({})
         role = f"agent_{uuid4().hex}"
-        token = issue_run_credentials("job-1", role, "discovery", airgapped=False).exec_token
+        token = issue_run_credentials(
+            "job-1", role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+        ).exec_token
         revoke_run_credentials(role)
         resp = _client(manager).post("/execute", json=_body(), headers={EXEC_TOKEN_HEADER: token})
         assert resp.status_code == 401

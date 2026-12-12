@@ -5,13 +5,19 @@ import pytest
 
 from openscientist.database.models import Job
 from openscientist.job.types import JobInfo
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID
 from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
 from openscientist.webapp_components.pages.jobs_list import _owned_rows
 
 
 @pytest.mark.parametrize("status,field", [("queued", "queue_reason"), ("completed", "stop_note")])
 def test_hidden_cost_badges_remove_amounts(status: str, field: str) -> None:
-    job = Job(owner_id=uuid4(), research_question="Question", status=status)
+    job = Job(
+        owner_id=uuid4(),
+        research_question="Question",
+        status=status,
+        model_profile_id=DEFAULT_MODEL_PROFILE_ID,
+    )
     job.id = uuid4()
     job.current_iteration = 0
     job.max_iterations = 5

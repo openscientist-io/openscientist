@@ -32,7 +32,8 @@ from websockets.exceptions import ConnectionClosed
 from openscientist.admin_settings import costs_visible, hide_cost_amounts
 from openscientist.agent.base import TokenUsage
 from openscientist.budget import check_budget, unpriced_model_violation
-from openscientist.job_container.secrets import RunKind, proxy_run
+from openscientist.exceptions import ModelProfileUnavailableError
+from openscientist.job_container.secrets import RunCredentials, RunKind, proxy_run
 from openscientist.listener import bind_listener
 from openscientist.llm_airgap import airgap_refusal, http_airgap_refusal
 from openscientist.llm_metering import (
@@ -235,7 +236,13 @@ async def _budget_refusal_body(message: str | None) -> bytes:
 
 
 def _endpoint_allowed(
-    provider_id: str, method: str, path: str, raw_path: bytes, *, websocket: bool = False
+    provider_id: str,
+    method: str,
+    path: str,
+    raw_path: bytes,
+    *,
+    vertex_project: str | None,
+    websocket: bool = False,
 ) -> bool:
     """Allow only the provider's harness inference and discovery endpoints."""
     if "\\" in path or "%" in path or any(segment in {".", ".."} for segment in path.split("/")):
@@ -287,7 +294,7 @@ def _endpoint_allowed(
         return (method, path) in {("POST", "/chat/completions"), ("GET", "/models")}
     if provider_id == "vertex":
         # https://platform.claude.com/docs/en/build-with-claude/claude-on-vertex-ai
-        project = get_settings().provider.anthropic_vertex_project_id
+        project = vertex_project
         return (
             bool(project)
             and method == "POST"
@@ -531,18 +538,19 @@ class _MeteredStreamResponse(Response):
 
 def create_llm_proxy_app(
     *,
-    upstream: Callable[[], LlmUpstream],
+    upstream: Callable[[RunCredentials], LlmUpstream],
     client: httpx.AsyncClient,
-    provider_id: Callable[[], str] | None = None,
+    provider_id: Callable[[RunCredentials], str] | None = None,
 ) -> Starlette:
-    """Build the proxy ASGI app. The callables are resolved per request, and only
-    a live run's credential is accepted. ``provider_id`` resolves the active
-    provider's id, which every metered row is attributed to."""
+    """Build the proxy ASGI app. The callables are resolved per request for
+    the request's run, and only a live run's credential is accepted.
+    ``provider_id`` resolves the id of the run's provider, which every metered
+    row is attributed to."""
 
-    # The configured id, read from settings: building the provider to ask it
-    # for the id would validate its credentials, which a metered row must not
-    # depend on.
-    provider = provider_id or (lambda: get_settings().provider.provider_id)
+    # The configured id, read from the run's settings: building the provider
+    # to ask it for the id would validate its credentials, which a metered row
+    # must not depend on.
+    provider = provider_id or (lambda run: run.profile.settings().provider_id)
     admissions = _Admissions()
     logging.getLogger("uvicorn.error").addFilter(_upstream_stream_log_filter)
 
@@ -554,13 +562,23 @@ def create_llm_proxy_app(
         if run is None:
             return Response("unauthorized", status_code=401)
         try:
-            target = upstream()
+            run_settings = run.profile.settings()
+        except ModelProfileUnavailableError:
+            logger.warning("LLM proxy: run %s has no available model profile", run.job_id)
+            return Response("model profile unavailable", status_code=503)
+        active_provider = provider(run)
+        try:
+            target = upstream(run)
         except ValueError:
-            logger.warning("LLM proxy: active provider is not supported")
+            logger.warning("LLM proxy: the run's provider is not supported")
             return Response("provider not supported", status_code=502)
 
         if not _endpoint_allowed(
-            provider(), request.method, request.url.path, request.scope.get("raw_path", b"")
+            active_provider,
+            request.method,
+            request.url.path,
+            request.scope.get("raw_path", b""),
+            vertex_project=run_settings.anthropic_vertex_project_id,
         ):
             logger.warning(
                 "LLM endpoint refused for run %s (%s) at %s",
@@ -592,7 +610,7 @@ def create_llm_proxy_app(
                 return Response(str(exc.detail), status_code=exc.status_code)
             if run.airgapped:
                 refusal = http_airgap_refusal(
-                    provider(),
+                    active_provider,
                     request.method,
                     request.headers.get("content-encoding", ""),
                     body,
@@ -611,8 +629,8 @@ def create_llm_proxy_app(
             ):
                 model = _model_from_body(body) or _model_from_path(request.url.path)
                 if model == "unknown":
-                    model = get_settings().provider.model or "unknown"
-                violation = await unpriced_model_violation(provider_id=provider(), model=model)
+                    model = run_settings.model or "unknown"
+                violation = await unpriced_model_violation(provider_id=active_provider, model=model)
                 if violation is not None:
                     return Response(violation.message, status_code=403)
                 try:
@@ -626,7 +644,7 @@ def create_llm_proxy_app(
                 result = await reserve_model_call(
                     job_id=run.job_id,
                     kind=run.kind,
-                    provider_id=provider(),
+                    provider_id=active_provider,
                     model=model,
                     buckets=buckets,
                 )
@@ -652,7 +670,7 @@ def create_llm_proxy_app(
             headers["accept-encoding"] = "identity"
             path = (
                 request.scope.get("raw_path", request.url.path.encode()).decode("ascii")
-                if provider() == "bedrock"
+                if active_provider == "bedrock"
                 else request.url.path
             )
             try:
@@ -721,7 +739,7 @@ def create_llm_proxy_app(
                 job_id=run.job_id,
                 kind=run.kind,
                 decoder=decoder,
-                provider_id=provider(),
+                provider_id=active_provider,
                 status_code=upstream_resp.status_code,
                 reservation=admission.reservation,
                 clock=clock,
@@ -800,9 +818,9 @@ class _ResponsesWebsocketTerminator:
     def __init__(
         self,
         *,
-        upstream: Callable[[], LlmUpstream],
+        upstream: Callable[[RunCredentials], LlmUpstream],
         client: httpx.AsyncClient,
-        provider_id: Callable[[], str],
+        provider_id: Callable[[RunCredentials], str],
         admissions: _Admissions,
     ) -> None:
         self._upstream = upstream
@@ -827,16 +845,28 @@ class _ResponsesWebsocketTerminator:
             await _refuse_websocket(send, 401, "unauthorized")
             return
         try:
-            target = self._upstream()
+            run_settings = run.profile.settings()
+        except ModelProfileUnavailableError:
+            logger.warning("LLM proxy: run %s has no available model profile", run.job_id)
+            await _refuse_websocket(send, 503, "model profile unavailable")
+            return
+        provider_id = self._provider_id(run)
+        try:
+            target = self._upstream(run)
         except ValueError:
-            logger.warning("LLM proxy: active provider is not supported")
+            logger.warning("LLM proxy: the run's provider is not supported")
             await _refuse_websocket(send, 502, "provider not supported")
             return
         if target is None:
             await _refuse_websocket(send, 502, "provider not proxied")
             return
         if not _endpoint_allowed(
-            self._provider_id(), "GET", scope["path"], scope.get("raw_path", b""), websocket=True
+            provider_id,
+            "GET",
+            scope["path"],
+            scope.get("raw_path", b""),
+            vertex_project=run_settings.anthropic_vertex_project_id,
+            websocket=True,
         ):
             logger.warning(
                 "LLM endpoint refused for run %s (%s) at %s",
@@ -846,7 +876,7 @@ class _ResponsesWebsocketTerminator:
             )
             await _refuse_websocket(send, 403, "LLM endpoint not allowed")
             return
-        verdict = await check_budget(job_id=UUID(run.job_id), provider_id=self._provider_id())
+        verdict = await check_budget(job_id=UUID(run.job_id), provider_id=provider_id)
         if not verdict.ok:
             logger.warning("LLM proxy refused run %s with %s", run.job_id, verdict.message)
             await _refuse_websocket(
@@ -854,9 +884,7 @@ class _ResponsesWebsocketTerminator:
             )
             return
         query = scope.get("query_string", b"").decode()
-        default_model = parse_qs(query).get("model", [get_settings().provider.model or "unknown"])[
-            0
-        ]
+        default_model = parse_qs(query).get("model", [run_settings.model or "unknown"])[0]
         try:
             signing_headers = target.signing.credential_headers(
                 method="GET", path=scope["path"], query=query, body=b""
@@ -905,6 +933,7 @@ class _ResponsesWebsocketTerminator:
                         run.kind,
                         default_model,
                         active,
+                        provider_id=provider_id,
                         airgapped=run.airgapped,
                         received_ids=received_ids,
                     )
@@ -917,6 +946,7 @@ class _ResponsesWebsocketTerminator:
                         run.job_id,
                         run.kind,
                         active,
+                        provider_id=provider_id,
                         received_ids=received_ids,
                     )
                 ),
@@ -953,6 +983,7 @@ class _ResponsesWebsocketTerminator:
         default_model: str,
         active: dict[str, _ReservedCall],
         *,
+        provider_id: str,
         airgapped: bool,
         received_ids: set[str],
     ) -> None:
@@ -986,14 +1017,16 @@ class _ResponsesWebsocketTerminator:
                     )
                 return
             reason = (
-                airgap_refusal(self._provider_id(), payload, previous_response_ids=received_ids)
+                airgap_refusal(provider_id, payload, previous_response_ids=received_ids)
                 if airgapped
                 else None
             )
             refusal = (
                 (403, reason)
                 if reason is not None
-                else await self._call_refusal(payload, job_id, kind, default_model, active)
+                else await self._call_refusal(
+                    payload, job_id, kind, default_model, active, provider_id=provider_id
+                )
             )
             if refusal is not None:
                 status, detail = refusal
@@ -1019,6 +1052,8 @@ class _ResponsesWebsocketTerminator:
         kind: RunKind,
         default_model: str,
         active: dict[str, _ReservedCall],
+        *,
+        provider_id: str,
     ) -> tuple[int, str] | None:
         """Reserve admission before checking each response creation frame."""
         try:
@@ -1038,7 +1073,7 @@ class _ResponsesWebsocketTerminator:
             model = frame.get("model") or default_model
             if not isinstance(model, str):
                 return 400, "Invalid response model"
-            violation = await unpriced_model_violation(provider_id=self._provider_id(), model=model)
+            violation = await unpriced_model_violation(provider_id=provider_id, model=model)
             if violation is not None:
                 return 403, violation.message or "Model has no known price"
             try:
@@ -1056,7 +1091,7 @@ class _ResponsesWebsocketTerminator:
             result = await reserve_model_call(
                 job_id=job_id,
                 kind=kind,
-                provider_id=self._provider_id(),
+                provider_id=provider_id,
                 model=model,
                 buckets=buckets,
             )
@@ -1087,6 +1122,7 @@ class _ResponsesWebsocketTerminator:
         kind: RunKind,
         active: dict[str, _ReservedCall],
         *,
+        provider_id: str,
         received_ids: set[str],
     ) -> None:
         while True:
@@ -1143,18 +1179,26 @@ class _ResponsesWebsocketTerminator:
                     call.admission, call.reservation.settle(calls, complete=complete)
                 )
             else:
-                await self._record_calls(calls, terminal=terminal, job_id=job_id, kind=kind)
+                await self._record_calls(
+                    calls, terminal=terminal, job_id=job_id, kind=kind, provider_id=provider_id
+                )
             await send({"type": "websocket.send", key: message})
 
     async def _record_calls(
-        self, calls: list[_ObservedCall], *, terminal: bool, job_id: str, kind: RunKind
+        self,
+        calls: list[_ObservedCall],
+        *,
+        terminal: bool,
+        job_id: str,
+        kind: RunKind,
+        provider_id: str,
     ) -> None:
         for call in calls:
             await record_model_call(
                 job_id=job_id,
                 kind=kind,
                 model=call.model,
-                provider_id=self._provider_id(),
+                provider_id=provider_id,
                 buckets=call.buckets,
             )
         if terminal and not calls:
@@ -1172,16 +1216,11 @@ _proxy_server: uvicorn.Server | None = None
 _proxy_task: asyncio.Task[None] | None = None
 
 
-def _active_upstream() -> LlmUpstream:
-    upstream = provider_for(get_settings().provider).llm_upstream()
+def _run_upstream(run: RunCredentials) -> LlmUpstream:
+    upstream = provider_for(run.profile.settings()).llm_upstream()
     if upstream is None:
-        raise ValueError("active provider is not proxied")
+        raise ValueError("the run's provider is not proxied")
     return upstream
-
-
-def _active_provider_id() -> str:
-    """The id of the active provider, which every metered row is attributed to."""
-    return get_settings().provider.provider_id
 
 
 async def start_llm_proxy() -> None:
@@ -1200,9 +1239,7 @@ async def start_llm_proxy() -> None:
     port = get_settings().container.llm_proxy_port
     sock = bind_listener(port, name="LLM proxy", setting="OPENSCIENTIST_LLM_PROXY_PORT")
     client = httpx.AsyncClient(timeout=httpx.Timeout(None))
-    app = create_llm_proxy_app(
-        upstream=_active_upstream, client=client, provider_id=_active_provider_id
-    )
+    app = create_llm_proxy_app(upstream=_run_upstream, client=client)
     config = uvicorn.Config(
         app, log_level="warning", ws_max_size=_MAX_REQUEST_BYTES, ws_max_queue=1
     )

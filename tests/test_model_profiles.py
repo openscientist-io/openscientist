@@ -1,12 +1,13 @@
 """The model profiles a deployment declares, in the env or in a TOML file."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from openscientist.settings import ProviderSettings, Settings
+from openscientist.exceptions import ModelProfileUnavailableError
+from openscientist.settings import JobProfile, ProviderSettings, Settings, get_settings
 
 PROFILES_FILE = "OPENSCIENTIST_MODEL_PROFILES_FILE"
 PROVIDER_VARIABLES = tuple(
@@ -102,6 +103,47 @@ def test_the_main_model_starts_as_the_first_declared_one(
     assert chosen.settings.model == "qwen3-small"
     assert chosen.settings.anthropic_chat_model == "qwen3-coder"
     assert chosen.settings.harness == "omp"
+
+
+@pytest.fixture
+def registry(profiles_file: Callable[[str], Path]) -> Iterator[None]:
+    """A live registry holding one profile, ``local``."""
+    profiles_file(
+        """
+        [profiles.local]
+        OPENSCIENTIST_PROVIDER = "vllm"
+        VLLM_BASE_URL = "http://gpu:8000/v1"
+        OPENSCIENTIST_MODEL = "qwen3-coder"
+        ANTHROPIC_CHAT_MODEL = "qwen3-small"
+        models = ["qwen3-coder", "qwen3-small"]
+        """
+    )
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def test_a_job_runs_on_the_models_and_harness_it_recorded(registry: None) -> None:
+    recorded = {"model": "qwen3-small", "anthropic_chat_model": None, "harness": "omp"}
+
+    settings = JobProfile(profile_id="local", recorded=recorded).settings()
+
+    assert settings.vllm_base_url == "http://gpu:8000/v1"
+    assert settings.model == "qwen3-small"
+    assert settings.anthropic_chat_model is None
+    assert settings.harness == "omp"
+
+
+def test_a_job_from_before_the_record_takes_the_profile(registry: None) -> None:
+    settings = JobProfile(profile_id="local", recorded={}).settings()
+
+    assert settings.model == "qwen3-coder"
+    assert settings.anthropic_chat_model == "qwen3-small"
+
+
+def test_a_job_on_a_removed_profile_cannot_run(registry: None) -> None:
+    with pytest.raises(ModelProfileUnavailableError):
+        JobProfile(profile_id="retired", recorded={}).settings()
 
 
 def test_a_profile_reads_nothing_beyond_its_table(

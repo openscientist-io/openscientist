@@ -160,6 +160,7 @@ def _mock_settings(
     region: str | None = "us-east-1",
     access_key: str | None = "AKIATEST",
     secret: str | None = "secret-key",
+    token: str | None = None,
     profile: str | None = None,
     bearer: str | None = None,
     model: str | None = "claude-sonnet-4-6",
@@ -168,6 +169,7 @@ def _mock_settings(
     mock_settings.provider.aws_region = region
     mock_settings.provider.aws_access_key_id = access_key
     mock_settings.provider.aws_secret_access_key = secret
+    mock_settings.provider.aws_session_token = token
     mock_settings.provider.aws_profile = profile
     mock_settings.provider.aws_bearer_token_bedrock = bearer
     mock_settings.provider.model = model
@@ -441,9 +443,88 @@ class TestSigV4Refresh:
             region="us-east-1",
         )
 
-    def test_sigv4_signing_for_caches_per_region(self) -> None:
-        assert sigv4_signing_for("us-east-1") is sigv4_signing_for("us-east-1")
-        assert sigv4_signing_for("us-east-1") is not sigv4_signing_for("eu-west-1")
+    def test_sigv4_signing_for_caches_per_region_and_credential(self) -> None:
+        first = _mock_settings(access_key="AK-ONE", secret="SK-ONE").provider
+        again = _mock_settings(access_key="AK-ONE", secret="SK-ONE").provider
+        other_key = _mock_settings(access_key="AK-TWO", secret="SK-TWO").provider
+        signing = sigv4_signing_for("us-east-1", first)
+        assert signing is sigv4_signing_for("us-east-1", again)
+        assert signing is not sigv4_signing_for("us-east-1", other_key)
+        assert signing is not sigv4_signing_for("eu-west-1", first)
+
+
+def _signed_with(signing: object, *, access_key: str, secret: str, region: str) -> None:
+    """Check that a request ``signing`` signs verifies against the given key."""
+    path = "/model/m/invoke"
+    headers = signing.credential_headers(  # type: ignore[attr-defined]
+        method="POST", path=path, query="", body=b"{}"
+    )
+    verify_sigv4(
+        {
+            "method": "POST",
+            "host": f"bedrock-runtime.{region}.amazonaws.com",
+            "path": path,
+            "query": "",
+            "headers": {
+                "authorization": headers["authorization"],
+                "x-amz-date": headers["x-amz-date"],
+            },
+            "body": b"{}",
+        },
+        access_key=access_key,
+        secret=secret,
+        region=region,
+    )
+
+
+class TestProfileCredentials:
+    """Each profile signs with the AWS credentials it holds, whatever the web
+    process's own environment holds."""
+
+    @pytest.fixture(autouse=True)
+    def _ambient_keys(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AMBIENTAK")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "AMBIENTSK")
+        monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+        monkeypatch.delenv("AWS_PROFILE", raising=False)
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+        credentials = tmp_path / "credentials"
+        credentials.write_text(
+            "[named]\naws_access_key_id = NAMEDAK\naws_secret_access_key = NAMEDSK\n"
+        )
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
+
+    def test_a_profile_holding_keys_signs_with_them(self) -> None:
+        settings = _mock_settings(region="eu-west-1", access_key="PROFILEAK", secret="PROFILESK")
+        upstream = BedrockProvider(settings.provider).llm_upstream()
+        assert upstream is not None
+        _signed_with(
+            upstream.signing, access_key="PROFILEAK", secret="PROFILESK", region="eu-west-1"
+        )
+
+    def test_two_profiles_in_one_region_sign_with_their_own_keys(self) -> None:
+        for access_key, secret in (("FIRSTAK", "FIRSTSK"), ("SECONDAK", "SECONDSK")):
+            settings = _mock_settings(region="us-east-1", access_key=access_key, secret=secret)
+            upstream = BedrockProvider(settings.provider).llm_upstream()
+            assert upstream is not None
+            _signed_with(upstream.signing, access_key=access_key, secret=secret, region="us-east-1")
+
+    def test_a_profile_naming_an_aws_profile_signs_with_that_profile(self) -> None:
+        settings = _mock_settings(region="us-east-1", access_key=None, secret=None, profile="named")
+        upstream = BedrockProvider(settings.provider).llm_upstream()
+        assert upstream is not None
+        _signed_with(upstream.signing, access_key="NAMEDAK", secret="NAMEDSK", region="us-east-1")
+
+    def test_the_profile_session_token_is_signed(self) -> None:
+        settings = _mock_settings(
+            region="us-east-1", access_key="PROFILEAK", secret="PROFILESK", token="profile-token"
+        )
+        upstream = BedrockProvider(settings.provider).llm_upstream()
+        assert upstream is not None
+        headers = upstream.signing.credential_headers(
+            method="POST", path="/model/m/invoke", query="", body=b"{}"
+        )
+        assert headers["x-amz-security-token"] == "profile-token"
 
 
 class TestBedrockUpstream:
