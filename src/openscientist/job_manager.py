@@ -34,7 +34,12 @@ from openscientist.database.retry import (
     retry_sync,
 )
 from openscientist.database.session import thread_safe_admin_session
-from openscientist.exceptions import BudgetExceededError, IterationLimitError, ProviderError
+from openscientist.exceptions import (
+    BudgetExceededError,
+    IterationLimitError,
+    ModelProfileUnavailableError,
+    ProviderError,
+)
 from openscientist.job.agent_error import take_agent_error
 from openscientist.job.repository import (
     any_queued_job_held,
@@ -67,6 +72,7 @@ from openscientist.providers import provider_for
 from openscientist.settings import (
     DEFAULT_MODEL_PROFILE_ID,
     MODEL_ROLE_FIELDS,
+    ModelProfile,
     ProviderSettings,
     get_settings,
 )
@@ -98,6 +104,11 @@ def _recorded_llm_config(provider: ProviderSettings, model: str | None) -> dict[
     agent_cls = agent_class_for_provider_id(provider.provider_id, provider.harness)
     roles = {field: getattr(provider, field) for field in MODEL_ROLE_FIELDS[1:]}
     return {"model": model, **roles, "harness": agent_cls.backend.value}
+
+
+def registered_model_profile(profile_id: str) -> ModelProfile | None:
+    """The registry's profile ``profile_id``, None once the registry no longer holds it."""
+    return next((p for p in get_settings().model_profiles if p.id == profile_id), None)
 
 
 async def _load_progress(
@@ -416,6 +427,8 @@ class JobManager:
                 raise ValueError(f"Job {job_id} is already running")
             if self._get_active_job_count() >= (await current_admin_settings()).max_concurrent_jobs:
                 raise ValueError("Cannot regenerate report: maximum concurrent jobs reached")
+            if registered_model_profile(job_info.model_profile_id) is None:
+                raise ModelProfileUnavailableError(job_info.model_profile_id)
 
             verdict = await check_budget(
                 job_id=UUID(job_id),
@@ -585,9 +598,10 @@ class JobManager:
     def _start_next_queued_job(self) -> bool:
         """Start the queued job the balancing order picks, if a slot is free.
 
-        A project limit keeps the job queued with the reason it waits on, and
-        an unpriced model ends it failed before the container starts, after
-        which the pick goes on to the next queued job.
+        A project limit keeps the job queued with the reason it waits on. A
+        job whose model profile is unavailable stays queued with the profile
+        named, and an unpriced model ends it failed before the container
+        starts. After either the pick goes on to the next queued job.
         """
         with self._lock:
             try:
@@ -600,6 +614,7 @@ class JobManager:
                     logger.exception("Failed to read the admin settings for the next pick")
                 return False
 
+            unavailable: set[str] = set()
             while True:
                 if self._get_active_job_count() >= admin.max_concurrent_jobs:
                     return False
@@ -608,7 +623,7 @@ class JobManager:
                     job_id = run_sync(
                         next_queued_job(
                             timedelta(hours=admin.scheduler_window_hours),
-                            set(self._running_jobs),
+                            set(self._running_jobs) | unavailable,
                         )
                     )
                     if job_id is None:
@@ -620,6 +635,12 @@ class JobManager:
                         # pick takes the next queued job.
                         self._repick_delays = None
                         return False
+                    if registered_model_profile(job.model_profile_id) is None:
+                        reason = str(ModelProfileUnavailableError(job.model_profile_id))
+                        run_sync(set_queue_reason(job_id, reason))
+                        logger.info("Job %s held: %s", job_id, reason)
+                        unavailable.add(job_id)
+                        continue
                     verdict = run_sync(
                         check_budget(
                             job_id=UUID(job_id),

@@ -289,19 +289,23 @@ async def send_chat_message(
         LLM's response text
 
     Raises:
+        ModelProfileUnavailableError: The job's model profile is gone from the
+            registry, before the container starts
         BudgetExceededError: A budget limit refuses the turn, before the
             container starts
         ValueError: If the job does not exist
         Exception: If executor call fails
     """
     from openscientist.budget import check_budget
-    from openscientist.exceptions import BudgetExceededError
-    from openscientist.job_manager import _effective_model
+    from openscientist.exceptions import BudgetExceededError, ModelProfileUnavailableError
+    from openscientist.job_manager import _effective_model, registered_model_profile
     from openscientist.settings import get_settings
 
     job = await session.get(Job, job_id)
     if job is None:
         raise ValueError(f"Job {job_id} not found")
+    if registered_model_profile(job.model_profile_id) is None:
+        raise ModelProfileUnavailableError(job.model_profile_id)
     verdict = await check_budget(
         job_id=job_id,
         provider_id=job.llm_provider,

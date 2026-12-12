@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any
 
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID
+
 
 class JobStatus(StrEnum):
     """Job status enum matching database schema."""
@@ -85,6 +87,7 @@ class JobInfo:
     short_title: str | None = None
     llm_provider: str | None = None
     llm_model: str | None = None
+    model_profile_id: str = DEFAULT_MODEL_PROFILE_ID
     is_public: bool = False
     #: The environment the run recorded (``jobs.version_info``): build, harness, container.
     version_info: dict[str, str] | None = None
@@ -140,6 +143,7 @@ class JobInfo:
             llm_provider=getattr(job, "llm_provider", None),
             llm_model=(job.llm_config or {}).get("model") if hasattr(job, "llm_config") else None,
             version_info=getattr(job, "version_info", None),
+            model_profile_id=getattr(job, "model_profile_id", DEFAULT_MODEL_PROFILE_ID),
             queue_reason=getattr(job, "queue_reason", None),
             stop_note=getattr(job, "stop_note", None),
             failed_phase=(
