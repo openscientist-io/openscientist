@@ -26,6 +26,7 @@ from openscientist.settings import (
     PhenixSettings,
     ProviderSettings,
     Settings,
+    SkillSyncSettings,
 )
 
 #: Every settings class the wizard takes defaults and help from.
@@ -43,6 +44,7 @@ SETTINGS_CLASSES: tuple[type[BaseSettings], ...] = (
     BerkeleyLabSettings,
     AgentSettings,
     AirgapSettings,
+    SkillSyncSettings,
 )
 
 

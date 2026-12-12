@@ -487,7 +487,6 @@ class TestProviderContainerEnvVars:
             ANTHROPIC_BASE_URL="https://api.example.com",
             OPENSCIENTIST_MODEL="claude-sonnet-test",
             ANTHROPIC_SMALL_FAST_MODEL="model-b",
-            GITHUB_TOKEN="ghp_example",
         )
 
         env = settings.get_container_env_vars()
@@ -499,8 +498,6 @@ class TestProviderContainerEnvVars:
         assert env["ANTHROPIC_BASE_URL"] == "https://api.example.com"
         assert env["OPENSCIENTIST_MODEL"] == "claude-sonnet-test"
         assert env["ANTHROPIC_SMALL_FAST_MODEL"] == "model-b"
-        # GITHUB_TOKEN is web-side only (skill sync), never handed to the container.
-        assert "GITHUB_TOKEN" not in env
 
     def test_foundry_resource_still_exports_api_key(self):
         settings = ProviderSettings(

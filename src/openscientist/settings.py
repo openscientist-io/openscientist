@@ -6,16 +6,47 @@ import ipaddress
 import logging
 import os
 import re
+import tomllib
 from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from dotenv import dotenv_values
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 from sqlalchemy.engine import make_url
 
 logger = logging.getLogger(__name__)
 _SIMPLE_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
 _VALID_HARNESSES = ("auto", "claude_code", "codex", "omp")
+_MODEL_PROFILES_FILE = "OPENSCIENTIST_MODEL_PROFILES_FILE"
+DEFAULT_MODEL_PROFILE_ID = "default"
+_PROFILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+_PROFILE_KEYS = frozenset({"label", "models"})
+#: The fields naming a model for one role, the main model first.
+_MODEL_ROLE_FIELDS = (
+    "model",
+    "anthropic_chat_model",
+    "anthropic_small_fast_model",
+    "anthropic_default_sonnet_model",
+    "anthropic_default_haiku_model",
+    "anthropic_default_opus_model",
+)
 #: The value .env.example ships, so a deployment still holding it runs on a published secret.
 _SECRET_KEY_PLACEHOLDER = "your-64-char-hex-master-secret-here"
 #: The length the setup wizard generates with secrets.token_hex(32), 32 bytes of entropy.
@@ -83,13 +114,6 @@ class ProviderSettings(BaseSettings):
                 "Choose one of: auto, claude_code, codex, omp."
             )
         return normalized
-
-    # GitHub token for skill syncing
-    github_token: str | None = Field(
-        default=None,
-        alias="GITHUB_TOKEN",
-        description="GitHub token used to sync skills from private repos.",
-    )
 
     anthropic_api_key: str | None = Field(
         default=None,
@@ -436,6 +460,139 @@ class ProviderSettings(BaseSettings):
             return env_vars
         env_vars.update(provider_cls.container_env(self))
         return env_vars
+
+
+#: Every env variable a profile declares, which the env must not set next to a profiles file.
+_PROVIDER_VARIABLES = frozenset(
+    info.alias for info in ProviderSettings.model_fields.values() if info.alias
+)
+
+
+class _DeclaredProviderSettings(ProviderSettings):
+    """Provider settings read from a profile's values alone, never from the env or .env."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings,)
+
+
+class ModelProfile(BaseModel):
+    """A provider with its credentials and endpoints, and the models it may run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    label: str
+    models: tuple[str, ...]
+    settings: ProviderSettings
+
+
+def _env_model_profile() -> ModelProfile:
+    """The one profile the provider variables in the env declare."""
+    settings = ProviderSettings()
+    models = (getattr(settings, field) for field in _MODEL_ROLE_FIELDS)
+    return ModelProfile(
+        id=DEFAULT_MODEL_PROFILE_ID,
+        label=DEFAULT_MODEL_PROFILE_ID,
+        models=tuple(dict.fromkeys(model for model in models if model)),
+        settings=settings,
+    )
+
+
+def _provider_variables_set() -> list[str]:
+    """The provider variables the env or the provider env file sets to a value."""
+    env_file = ProviderSettings.model_config.get("env_file")
+    dotenv = dotenv_values(env_file) if isinstance(env_file, str | Path) else {}
+    return sorted(
+        {
+            name
+            for source in (os.environ, dotenv)
+            for name, value in source.items()
+            if value and name.upper() in _PROVIDER_VARIABLES
+        }
+    )
+
+
+def _file_model_profiles(path: Path) -> tuple[ModelProfile, ...]:
+    """The profiles a TOML file declares, one ``[profiles.<id>]`` table each."""
+    if found := _provider_variables_set():
+        raise ValueError(
+            f"{_MODEL_PROFILES_FILE} declares the providers, so the env must not set "
+            f"{', '.join(found)}. Move them into a profile in {path}, or unset them."
+        )
+    try:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(
+            f"{_MODEL_PROFILES_FILE}={path} cannot be read: {error.strerror}"
+        ) from None
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(f"{_MODEL_PROFILES_FILE}={path} is not valid TOML: {error}") from None
+    if unknown := sorted(document.keys() - {"profiles"}):
+        raise ValueError(f"{path} has unknown top-level key {', '.join(unknown)}")
+    tables = document.get("profiles")
+    if not isinstance(tables, dict) or not tables:
+        raise ValueError(f"{path} declares no [profiles.<id>] table")
+    return tuple(
+        _file_model_profile(path, profile_id, table) for profile_id, table in tables.items()
+    )
+
+
+def _file_model_profile(path: Path, profile_id: str, table: object) -> ModelProfile:
+    """One profile table, validated through the provider variables' own names."""
+    where = f"{path}: profile {profile_id}"
+    if not isinstance(table, dict):
+        raise ValueError(f"{where} is not a table")
+    if not _PROFILE_ID_RE.fullmatch(profile_id):
+        raise ValueError(
+            f"{path}: profile id {profile_id!r} may hold only letters, digits, - and _"
+        )
+    if unknown := sorted(table.keys() - _PROFILE_KEYS - _PROVIDER_VARIABLES):
+        raise ValueError(f"{where} has unknown keys {', '.join(unknown)}")
+    label = table.get("label", profile_id)
+    if not isinstance(label, str) or not label:
+        raise ValueError(f"{where} needs a label that is a non-empty string")
+    models = table.get("models")
+    if not isinstance(models, list) or not models:
+        raise ValueError(f"{where} declares no models")
+    if not all(isinstance(model, str) and model for model in models):
+        raise ValueError(f"{where} declares a model that is not a non-empty string")
+    for index, model in enumerate(models):
+        if model in models[:index]:
+            raise ValueError(f"{where} declares {model} twice")
+    values = {key: value for key, value in table.items() if key not in _PROFILE_KEYS}
+    values.setdefault("OPENSCIENTIST_MODEL", models[0])
+    for field in _MODEL_ROLE_FIELDS:
+        alias = ProviderSettings.model_fields[field].alias
+        if alias in values and values[alias] not in models:
+            raise ValueError(
+                f"{where} sets {alias} to {values[alias]}, which is not one of its models"
+            )
+    try:
+        settings = _DeclaredProviderSettings(**values)
+    except ValidationError as error:
+        reasons = (
+            ": ".join([*map(str, detail["loc"]), detail["msg"].removeprefix("Value error, ")])
+            for detail in error.errors()
+        )
+        raise ValueError(f"{where}: {'; '.join(reasons)}") from None
+    from openscientist.providers import provider_class
+
+    try:
+        provider_cls = provider_class(settings.provider_id)
+    except ValueError as error:
+        raise ValueError(f"{where}: {error}") from None
+    for model in models:
+        if model_error := provider_cls.validate_model_format(model):
+            raise ValueError(f"{where}: {model_error}")
+    return ModelProfile(id=profile_id, label=label, models=tuple(models), settings=settings)
 
 
 class DatabaseSettings(BaseSettings):
@@ -1055,6 +1212,28 @@ class AirgapSettings(BaseSettings):
     )
 
 
+class SkillSyncSettings(BaseSettings):
+    """Skill syncing configuration."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    github_token: str | None = Field(
+        default=None,
+        alias="GITHUB_TOKEN",
+        description="GitHub token used to sync skills from private repos.",
+    )
+
+
+def _starting_provider(data: dict[str, Any]) -> ProviderSettings:
+    """The provider settings of the first declared profile."""
+    profiles: tuple[ModelProfile, ...] = data["model_profiles"]
+    return profiles[0].settings
+
+
 class Settings(BaseSettings):
     """Root settings class with all configuration sections."""
 
@@ -1132,8 +1311,17 @@ class Settings(BaseSettings):
         ),
     )
 
+    model_profiles: Annotated[tuple[ModelProfile, ...], NoDecode] = Field(
+        default=(),
+        validate_default=True,
+        alias="OPENSCIENTIST_MODEL_PROFILES_FILE",
+        description=(
+            "TOML file declaring the model profiles, one [profiles.<id>] table each. "
+            "Unset, the provider variables in the env declare one profile named default."
+        ),
+    )
     dev: DevSettings = Field(default_factory=DevSettings)
-    provider: ProviderSettings = Field(default_factory=ProviderSettings)
+    provider: ProviderSettings = Field(default_factory=_starting_provider)
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
     budget: BudgetSettings = Field(default_factory=BudgetSettings)
@@ -1144,6 +1332,14 @@ class Settings(BaseSettings):
     berkeley_lab: BerkeleyLabSettings = Field(default_factory=BerkeleyLabSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
     airgap: AirgapSettings = Field(default_factory=AirgapSettings)
+    skill_sync: SkillSyncSettings = Field(default_factory=SkillSyncSettings)
+
+    @field_validator("model_profiles", mode="plain")
+    @classmethod
+    def _load_model_profiles(cls, value: object) -> tuple[ModelProfile, ...]:
+        if not value:
+            return (_env_model_profile(),)
+        return _file_model_profiles(Path(str(value)))
 
     @field_validator("bind_address", mode="before")
     @classmethod
