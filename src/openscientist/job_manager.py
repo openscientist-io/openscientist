@@ -899,14 +899,6 @@ class JobManager:
                 }
                 for account in billing.accounts
             ],
-            "unbilled_profiles": [
-                {
-                    "profile": profile.profile_id,
-                    "provider": profile.provider_name,
-                    "note": profile.reason,
-                }
-                for profile in billing.unbilled
-            ],
         }
 
     def _list_operational_jobs(

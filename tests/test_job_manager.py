@@ -891,26 +891,27 @@ class TestJobManagerSummary:
         assert summary["total_jobs"] == 2
         assert summary["status_counts"]["completed"] == 1
         assert summary["status_counts"]["running"] == 1
-        # The CLI prints the summary as JSON.
-        assert json.loads(json.dumps(summary))["billed_accounts"] == [
-            {
-                "provider": "AWS Bedrock",
-                "profiles": ["a", "b"],
-                "month_spend_usd": 12.5,
-                "last_24h_spend_usd": 1.5,
-                "note": "AWS billing data has 24-48 hour lag",
-            },
-            {
-                "provider": "Google Vertex AI",
-                "profiles": ["c"],
-                "month_spend_usd": None,
-                "last_24h_spend_usd": None,
-                "note": "denied",
-            },
-        ]
-        assert summary["unbilled_profiles"] == [
-            {"profile": "d", "provider": "Anthropic", "note": "No bill is read for it."}
-        ]
+        # The CLI prints the summary as JSON, and a profile without a bill is left out.
+        assert json.loads(json.dumps(summary)) == {
+            "total_jobs": 2,
+            "status_counts": summary["status_counts"],
+            "billed_accounts": [
+                {
+                    "provider": "AWS Bedrock",
+                    "profiles": ["a", "b"],
+                    "month_spend_usd": 12.5,
+                    "last_24h_spend_usd": 1.5,
+                    "note": "AWS billing data has 24-48 hour lag",
+                },
+                {
+                    "provider": "Google Vertex AI",
+                    "profiles": ["c"],
+                    "month_spend_usd": None,
+                    "last_24h_spend_usd": None,
+                    "note": "denied",
+                },
+            ],
+        }
 
 
 class TestJobManagerCLI:
@@ -978,7 +979,6 @@ class TestJobManagerCLI:
             "total_jobs": 3,
             "status_counts": {"running": 1},
             "billed_accounts": [],
-            "unbilled_profiles": [],
         }
         fake = MagicMock()
         fake.get_job_summary = AsyncMock(return_value=summary)
