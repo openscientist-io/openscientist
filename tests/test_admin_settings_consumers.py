@@ -359,25 +359,25 @@ async def test_a_budget_check_honours_the_rows_limits(
             max_project_spend_24h_usd=100.0,
             warn_project_spend_24h_usd=90.0,
         )
-        verdict = await check_budget(provider_id="stub")
+        verdict = await check_budget(profile_id=None, provider_id="stub")
         assert verdict.ok is False
         assert verdict.limit == "project_month"
 
         # The 24 h figure is under its hard limit but at the warning.
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=None)
-        verdict = await check_budget(provider_id="stub")
+        verdict = await check_budget(profile_id=None, provider_id="stub")
         assert verdict.ok is True
         assert warning_limit_reached(95.0, 90.0, 100.0) is True
 
         await set_admin_settings_row(test_engine, max_project_spend_24h_usd=90.0)
-        verdict = await check_budget(provider_id="stub")
+        verdict = await check_budget(profile_id=None, provider_id="stub")
         assert verdict.ok is False
         assert verdict.limit == "project_24h"
 
         await set_admin_settings_row(
             test_engine, max_project_spend_month_usd=None, max_project_spend_24h_usd=None
         )
-        verdict = await check_budget(provider_id="stub")
+        verdict = await check_budget(profile_id=None, provider_id="stub")
         assert verdict.ok is True
         assert verdict.limit is None
 

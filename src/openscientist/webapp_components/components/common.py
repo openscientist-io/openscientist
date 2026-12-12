@@ -205,6 +205,27 @@ def render_field_row() -> ui.row:
     return ui.row().classes("os-field-row w-full gap-4")
 
 
+def render_limit_input(label: str, value: float | None) -> tuple[ui.number, ui.checkbox]:
+    """A spend limit input, outlined and dense, and its No limit checkbox below,
+    ticked for None. ``limit_input_value`` reads the pair back."""
+    number = ui.number(label=label, value=value, min=0).props("outlined dense")
+    no_limit = ui.checkbox("No limit", value=value is None).props("dense").classes("mt-1")
+    return number, no_limit
+
+
+def limit_input_value(label: str, number: ui.number, no_limit: ui.checkbox) -> float | None:
+    """The limit a ``render_limit_input`` pair holds, None for No limit.
+
+    Raises:
+        ValueError: neither a value nor No limit is given, naming ``label``.
+    """
+    if no_limit.value:
+        return None
+    if number.value is None:
+        raise ValueError(f"Enter a value for {label} or tick No limit.")
+    return float(number.value)
+
+
 def render_permission_badge_slot() -> str:
     """Quasar slot template rendering the permission level as a colored badge."""
     return r"""

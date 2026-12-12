@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from openscientist.admin_settings import AdminSettingsValues
+from openscientist.database.models.admin_settings import PROFILE_LIMIT_FIELDS
 from openscientist.settings import DEFAULT_MODEL_PROFILE_ID, MODEL_ROLE_FIELDS
 
 _ROW_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -67,11 +68,13 @@ _CHOICE_INSERT = """
     INSERT INTO model_profile_choices (
         profile_id, enabled, model, anthropic_chat_model, anthropic_small_fast_model,
         anthropic_default_sonnet_model, anthropic_default_haiku_model,
-        anthropic_default_opus_model, harness
+        anthropic_default_opus_model, harness, max_job_cost_usd, max_spend_month_usd,
+        max_spend_24h_usd, warn_spend_24h_usd
     ) VALUES (
         :profile_id, :enabled, :model, :anthropic_chat_model, :anthropic_small_fast_model,
         :anthropic_default_sonnet_model, :anthropic_default_haiku_model,
-        :anthropic_default_opus_model, :harness
+        :anthropic_default_opus_model, :harness, :max_job_cost_usd, :max_spend_month_usd,
+        :max_spend_24h_usd, :warn_spend_24h_usd
     )
     ON CONFLICT (profile_id) DO UPDATE SET
         enabled = EXCLUDED.enabled, model = EXCLUDED.model,
@@ -80,13 +83,24 @@ _CHOICE_INSERT = """
         anthropic_default_sonnet_model = EXCLUDED.anthropic_default_sonnet_model,
         anthropic_default_haiku_model = EXCLUDED.anthropic_default_haiku_model,
         anthropic_default_opus_model = EXCLUDED.anthropic_default_opus_model,
-        harness = EXCLUDED.harness
+        harness = EXCLUDED.harness, max_job_cost_usd = EXCLUDED.max_job_cost_usd,
+        max_spend_month_usd = EXCLUDED.max_spend_month_usd,
+        max_spend_24h_usd = EXCLUDED.max_spend_24h_usd,
+        warn_spend_24h_usd = EXCLUDED.warn_spend_24h_usd
 """
 
 
 def _choice_values(profile_id: str, **overrides: object) -> dict[str, object]:
     roles = dict.fromkeys(MODEL_ROLE_FIELDS)
-    return {"profile_id": profile_id, "enabled": True, **roles, "harness": "auto", **overrides}
+    limits = dict.fromkeys(PROFILE_LIMIT_FIELDS)
+    return {
+        "profile_id": profile_id,
+        "enabled": True,
+        **roles,
+        "harness": "auto",
+        **limits,
+        **overrides,
+    }
 
 
 async def reset_admin_settings_row(engine: AsyncEngine) -> None:

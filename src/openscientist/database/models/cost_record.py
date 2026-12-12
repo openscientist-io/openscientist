@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import Float, ForeignKey, Integer, String
+from sqlalchemy import Float, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -32,6 +32,12 @@ class CostRecord(UUIDv7Mixin, Base):
         nullable=True,
         index=True,
         comment="Job owner when the cost was recorded",
+    )
+
+    model_profile_id: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        comment="Model profile the call ran on, kept when its job is deleted",
     )
 
     iteration: Mapped[int | None] = mapped_column(

@@ -97,7 +97,7 @@ async def test_cost_migration_backfills_owners_and_preserves_deleted_job_spend(
                 )
                 cost_id = connection.scalar(
                     text(
-                        "INSERT INTO cost_records (job_id, operation_type, provider, model, input_tokens, output_tokens, cost_usd) VALUES (:job, 'chat', 'anthropic', 'claude-sonnet-4-6', 1000, 0, 3) RETURNING id"
+                        "INSERT INTO cost_records (job_id, model_profile_id, operation_type, provider, model, input_tokens, output_tokens, cost_usd) VALUES (:job, 'default', 'chat', 'anthropic', 'claude-sonnet-4-6', 1000, 0, 3) RETURNING id"
                     ),
                     {"job": job_id},
                 )

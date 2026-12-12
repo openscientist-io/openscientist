@@ -33,7 +33,7 @@ from openscientist.settings import (
     FileSettings,
     Settings,
 )
-from openscientist.webapp_components.components import paged_table
+from openscientist.webapp_components.components import common, paged_table
 from openscientist.webapp_components.pages import models_section, settings_panel
 from openscientist.webapp_components.utils import permissions
 from openscientist.webapp_components.utils.permissions import AdminAccess
@@ -450,6 +450,7 @@ async def test_the_airgap_switch_is_disabled_exactly_when_the_floor_locks_it(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
@@ -481,6 +482,7 @@ async def test_each_field_shows_the_description_from_settings(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
@@ -611,6 +613,7 @@ async def test_a_load_failure_shows_an_error_banner_instead_of_the_form(
     banner = MagicMock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
@@ -642,6 +645,7 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
@@ -650,9 +654,9 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
     ):
         await settings_panel.render_settings_panel()
         on_click = mock_ui.button.call_args.kwargs["on_click"]
-        # The form holds the numbers behind each element's .classes() return.
-        mock_ui.number.return_value.classes.return_value.value = 5
-        mock_ui.checkbox.return_value.value = True
+        # The form holds each input behind its .props().classes() return.
+        mock_ui.number.return_value.props.return_value.classes.return_value.value = 5
+        mock_ui.checkbox.return_value.props.return_value.classes.return_value.value = True
         mock_ui.switch.return_value.value = True
         await on_click()
 
@@ -684,6 +688,7 @@ async def test_a_missing_value_changes_nothing(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
@@ -692,8 +697,8 @@ async def test_a_missing_value_changes_nothing(
     ):
         await settings_panel.render_settings_panel()
         on_click = mock_ui.button.call_args.kwargs["on_click"]
-        mock_ui.number.return_value.classes.return_value.value = None
-        mock_ui.checkbox.return_value.value = False
+        mock_ui.number.return_value.props.return_value.classes.return_value.value = None
+        mock_ui.checkbox.return_value.props.return_value.classes.return_value.value = False
         mock_ui.switch.return_value.value = False
         await on_click()
 
@@ -719,6 +724,7 @@ async def test_a_rejected_save_changes_nothing(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
@@ -728,8 +734,8 @@ async def test_a_rejected_save_changes_nothing(
         await settings_panel.render_settings_panel()
         on_click = mock_ui.button.call_args.kwargs["on_click"]
         # Every field at 0 passes the form, which the CHECK constraints refuse.
-        mock_ui.number.return_value.classes.return_value.value = 0
-        mock_ui.checkbox.return_value.value = True
+        mock_ui.number.return_value.props.return_value.classes.return_value.value = 0
+        mock_ui.checkbox.return_value.props.return_value.classes.return_value.value = True
         mock_ui.switch.return_value.value = True
         await on_click()
 
@@ -778,6 +784,7 @@ async def test_the_change_history_lists_each_change_with_its_changer(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
@@ -807,6 +814,7 @@ async def test_an_empty_history_shows_the_empty_state(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),

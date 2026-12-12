@@ -109,6 +109,7 @@ async def test_the_review_token_search_matches_the_label(db_session: AsyncSessio
 
 def _cost(**fields: Any) -> CostRecord:
     defaults: dict[str, Any] = {
+        "model_profile_id": "default",
         "operation_type": "discovery",
         "provider": "anthropic",
         "model": "claude-opus-4-6",

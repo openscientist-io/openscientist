@@ -83,6 +83,7 @@ async def jobs(test_engine: AsyncEngine) -> AsyncGenerator[_Jobs, None]:
         session.add(
             CostRecord(
                 job_id=other.id,
+                model_profile_id="default",
                 operation_type="discovery",
                 provider="vllm",
                 model="m",

@@ -38,6 +38,7 @@ from tests.webapp.conftest import ServedPage, WireMessage, drain_outbox
 def _cost(job_id: UUID, cost_usd: float) -> CostRecord:
     return CostRecord(
         job_id=job_id,
+        model_profile_id="default",
         operation_type="analysis",
         provider="anthropic",
         model="claude-sonnet-4-6",

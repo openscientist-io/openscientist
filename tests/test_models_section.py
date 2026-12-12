@@ -227,6 +227,57 @@ async def test_enabling_a_profile_picks_the_queue_again(
 
 
 @pytest.mark.asyncio
+async def test_limits_are_stored_with_one_history_row_per_changed_limit(
+    db_session: AsyncSession, admin: User
+) -> None:
+    manager = MagicMock()
+
+    with patch("openscientist.web_app.get_job_manager", return_value=manager):
+        success, _ = await save_model_profile_choice(
+            AdminAccess(),
+            "keyed",
+            {"max_job_cost_usd": 2.5, "max_spend_24h_usd": 10.0, "warn_spend_24h_usd": 8.0},
+        )
+
+    assert success is True
+    choice = await _choice(db_session, "keyed")
+    assert (
+        choice.max_job_cost_usd,
+        choice.max_spend_month_usd,
+        choice.max_spend_24h_usd,
+        choice.warn_spend_24h_usd,
+    ) == (2.5, None, 10.0, 8.0)
+    assert await _history(db_session) == [
+        ("model_profile.keyed.max_job_cost_usd", "no limit", "2.5"),
+        ("model_profile.keyed.max_spend_24h_usd", "no limit", "10.0"),
+        ("model_profile.keyed.warn_spend_24h_usd", "no limit", "8.0"),
+    ]
+    # A changed limit may release jobs held on it.
+    manager._start_next_queued_job.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("values", "refusal"),
+    [
+        ({"max_spend_month_usd": 0.0}, "Profile spend (month) must be above 0"),
+        (
+            {"max_spend_24h_usd": 5.0, "warn_spend_24h_usd": 5.0},
+            "The 24-hour warning of model profile keyed must sit below its 24-hour limit",
+        ),
+    ],
+)
+async def test_a_limit_out_of_range_is_refused_and_nothing_is_stored(
+    db_session: AsyncSession, admin: User, values: dict[str, object], refusal: str
+) -> None:
+    success, message = await save_model_profile_choice(AdminAccess(), "keyed", values)
+
+    assert (success, message) == (False, f"{refusal}.")
+    assert await _history(db_session) == []
+    assert (await _choice(db_session, "keyed")).max_spend_24h_usd is None
+
+
+@pytest.mark.asyncio
 async def test_the_default_moves_to_an_enabled_profile_with_a_history_row(
     db_session: AsyncSession, admin: User
 ) -> None:

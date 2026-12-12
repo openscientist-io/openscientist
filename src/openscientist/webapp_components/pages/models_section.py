@@ -8,6 +8,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
+from typing import cast
 from uuid import UUID
 
 from nicegui import background_tasks, ui
@@ -16,6 +17,7 @@ from sqlalchemy import select
 from openscientist.admin_settings import AdminSettingsValues
 from openscientist.auth import get_current_user_id, is_current_user_admin
 from openscientist.database.models import AdminSettingChange, AdminSettings, ModelProfileChoice
+from openscientist.database.models.admin_settings import PROFILE_LIMIT_FIELDS
 from openscientist.model_profile_choices import (
     accepted_harnesses,
     cannot_be_airgapped,
@@ -27,6 +29,10 @@ from openscientist.model_profile_choices import (
 from openscientist.providers import provider_class
 from openscientist.providers.base import ServedModelsError
 from openscientist.settings import MODEL_ROLE_FIELDS, ModelProfile, get_settings, model_profile
+from openscientist.webapp_components.components.common import (
+    limit_input_value,
+    render_limit_input,
+)
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
 logger = logging.getLogger(__name__)
@@ -38,6 +44,12 @@ _ROLE_LABELS = {
     "anthropic_default_sonnet_model": "Sonnet model",
     "anthropic_default_haiku_model": "Haiku model",
     "anthropic_default_opus_model": "Opus model",
+}
+_LIMIT_LABELS = {
+    "max_job_cost_usd": "Job cost limit",
+    "max_spend_month_usd": "Profile spend (month)",
+    "max_spend_24h_usd": "Profile spend (24 h)",
+    "warn_spend_24h_usd": "Profile spend warning (24 h)",
 }
 _CHOICE_FIELDS = (*MODEL_ROLE_FIELDS, "harness")
 #: The select key standing for an unset role, which leaves it to the provider.
@@ -103,10 +115,10 @@ async def _mark_unserved(
         )
 
 
-def _choice_text(value: object) -> str:
+def _choice_text(field: str, value: object) -> str:
     """A choice as the history shows it."""
     if value is None:
-        return "provider default"
+        return "no limit" if field in PROFILE_LIMIT_FIELDS else "provider default"
     if isinstance(value, bool):
         return "on" if value else "off"
     return str(value)
@@ -125,8 +137,8 @@ def _airgapped(row: AdminSettings) -> bool:
 async def save_model_profile_choice(
     access: AdminAccess, profile_id: str, values: Mapping[str, object]
 ) -> tuple[bool, str]:
-    """Store a profile's enabled state, models and harness, one history row per
-    changed field, once the changed choice passes the profile's checks."""
+    """Store a profile's enabled state, models, harness and limits, one history
+    row per changed field, once the changed choice passes the profile's checks."""
     if not is_current_user_admin():
         logger.warning("Non-admin attempt to save model profile choices blocked")
         return False, "You are not authorized to save settings."
@@ -156,7 +168,11 @@ async def save_model_profile_choice(
                 f"Model profile {profile_id} has no choices. The web seeds them at startup.",
             )
 
-        old: dict[str, object] = {**choice_values(choice), "enabled": choice.enabled}
+        old: dict[str, object] = {
+            **choice_values(choice),
+            "enabled": choice.enabled,
+            **{field: getattr(choice, field) for field in PROFILE_LIMIT_FIELDS},
+        }
         new = {field: values.get(field, previous) for field, previous in old.items()}
         changed = [field for field in old if new[field] != old[field]]
         if not changed:
@@ -174,6 +190,10 @@ async def save_model_profile_choice(
                 profile, chosen, enabled=enabled, airgapped=_airgapped(admin_row)
             ):
                 return False, refusal
+        limits = {field: _limit_or_none(new[field]) for field in PROFILE_LIMIT_FIELDS}
+        limits_changed = any(field in PROFILE_LIMIT_FIELDS for field in changed)
+        if limits_changed and (refusal := _limit_refusal(profile_id, limits)):
+            return False, refusal
 
         for field in changed:
             setattr(choice, field, new[field])
@@ -181,27 +201,46 @@ async def save_model_profile_choice(
                 AdminSettingChange(
                     changed_by=changed_by,
                     setting=f"model_profile.{profile_id}.{field}",
-                    old_value=_choice_text(old[field]),
-                    new_value=_choice_text(new[field]),
+                    old_value=_choice_text(field, old[field]),
+                    new_value=_choice_text(field, new[field]),
                 )
             )
         choice.updated_at = datetime.now(UTC)
         choice.updated_by = changed_by
         await session.commit()
 
-    if enabling:
+    if enabling or limits_changed:
         # Jobs held on this profile may start now.
         from openscientist.web_app import get_job_manager
 
         try:
             await asyncio.to_thread(get_job_manager()._start_next_queued_job)
         except Exception as e:
-            logger.warning("Could not re-pick the queue after enabling a profile: %s", e)
+            logger.warning("Could not re-pick the queue after saving a profile: %s", e)
     return True, f"Model profile {profile_id} saved."
 
 
 def _model_or_none(value: object) -> str | None:
     return None if value is None else str(value)
+
+
+def _limit_or_none(value: object) -> float | None:
+    return None if value is None else float(cast("float", value))
+
+
+def _limit_refusal(profile_id: str, limits: Mapping[str, float | None]) -> str | None:
+    """Why the admin may not store ``limits``, None when each is above 0 and the
+    24-hour warning sits below the 24-hour limit."""
+    for field in PROFILE_LIMIT_FIELDS:
+        limit = limits[field]
+        if limit is not None and limit <= 0:
+            return f"{_LIMIT_LABELS[field]} must be above 0."
+    warn, hard = limits["warn_spend_24h_usd"], limits["max_spend_24h_usd"]
+    if warn is not None and hard is not None and warn >= hard:
+        return (
+            f"The 24-hour warning of model profile {profile_id} must sit below its 24-hour limit."
+        )
+    return None
 
 
 async def save_default_model_profile(access: AdminAccess, profile_id: str) -> tuple[bool, str]:
@@ -409,6 +448,23 @@ def _render_profile(
             _mark_unserved(profile, model_selects, served_notes),
             name=f"served models of {profile.id}",
         )
+        ui.label(
+            "Limits on this profile's own spend. The deployment limits on this form "
+            "still apply to every profile's spend together, and a job stops at the lower "
+            "job cost limit."
+        ).classes("text-xs text-gray-500")
+        limits: dict[str, tuple[ui.number, ui.checkbox]] = {}
+        with (
+            ui.element("div")
+            .classes("w-full gap-x-6 gap-y-3")
+            .style("display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr))")
+        ):
+            for field in PROFILE_LIMIT_FIELDS:
+                with ui.column().classes("min-w-0 gap-0"):
+                    number, no_limit = render_limit_input(
+                        f"{_LIMIT_LABELS[field]} (USD)", getattr(choice, field)
+                    )
+                    limits[field] = (number.classes("w-full"), no_limit)
 
         async def save() -> None:
             access = await admin_access()
@@ -417,6 +473,12 @@ def _render_profile(
             values: dict[str, object] = {"enabled": bool(enabled.value)}
             for field, select_field in selects.items():
                 values[field] = select_field.value or None
+            try:
+                for field, (number, no_limit) in limits.items():
+                    values[field] = limit_input_value(_LIMIT_LABELS[field], number, no_limit)
+            except ValueError as error:
+                ui.notify(str(error), type="negative")
+                return
             success, message = await save_model_profile_choice(access, profile.id, values)
             ui.notify(message, type="positive" if success else "negative")
             if success:

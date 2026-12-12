@@ -36,6 +36,7 @@ async def job_dir(test_engine: AsyncEngine, tmp_path: Path) -> AsyncIterator[Pat
             session.add(
                 CostRecord(
                     job_id=job.id,
+                    model_profile_id="default",
                     operation_type=operation,
                     provider="foundry",
                     model="claude-opus-5",

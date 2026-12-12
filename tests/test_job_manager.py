@@ -1120,6 +1120,7 @@ class TestQueuedJobBudgetHold:
                 session.add(
                     CostRecord(
                         job_id=job.id,
+                        model_profile_id="default",
                         operation_type="discovery",
                         provider="bedrock",
                         model="claude-sonnet-4-6",
@@ -1253,6 +1254,47 @@ class TestQueuedJobBudgetHold:
                 assert row["status"] == "queued"
                 assert row["queue_reason"] == reason
                 assert send.call_count == 0
+            finally:
+                await self._cleanup(test_engine, owner, held)
+                await self._cleanup(test_engine, owner, behind)
+
+    async def test_a_job_held_by_its_profile_limit_lets_other_profiles_start(
+        self, tmp_path, test_engine: AsyncEngine
+    ):
+        manager = _new_manager(tmp_path)
+        await set_model_profile_choice(test_engine, "lab", max_spend_month_usd=5.0)
+        with (
+            patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send,
+            patch.object(manager, "_run_job"),
+            _registry(_KEYED_DEFAULT, _anthropic_profile("lab")),
+        ):
+            async with self._committed(test_engine) as session:
+                owner = await self._owner(session)
+                held = await self._job(session, owner, "claude-sonnet-4-6", model_profile_id="lab")
+                behind = await self._job(session, owner, "claude-sonnet-4-6", clear=False)
+                session.add(
+                    CostRecord(
+                        job_id=held.id,
+                        model_profile_id="lab",
+                        operation_type="discovery",
+                        provider="anthropic",
+                        model="claude-sonnet-4-6",
+                        input_tokens=1,
+                        output_tokens=1,
+                        cost_usd=5.0,
+                    )
+                )
+                await session.commit()
+            try:
+                assert await self._pick(manager) is True
+                assert str(held.id) not in manager._running_jobs
+                assert str(behind.id) in manager._running_jobs
+                row = await self._row(test_engine, held.id)
+                assert row["status"] == "queued"
+                assert row["queue_reason"].startswith(
+                    "Model profile lab monthly spend limit of $5.00 reached"
+                )
+                assert send.call_count == 1
             finally:
                 await self._cleanup(test_engine, owner, held)
                 await self._cleanup(test_engine, owner, behind)

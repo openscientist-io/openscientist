@@ -1245,6 +1245,7 @@ async def test_send_chat_message_refused_at_the_job_cap(
         session.add(
             CostRecord(
                 job_id=job.id,
+                model_profile_id="default",
                 operation_type="chat",
                 provider="bedrock",
                 model="claude-sonnet-4-6",

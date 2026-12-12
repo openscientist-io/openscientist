@@ -7,8 +7,16 @@ from nicegui import ui
 from sqlalchemy import Select, Text, func, select
 
 from openscientist.admin_settings import current_admin_settings
-from openscientist.budget import check_budget, project_spend, warning_limit_reached
-from openscientist.database.models import CostRecord, User
+from openscientist.budget import (
+    ProfileLimits,
+    ProfileSpend,
+    check_budget,
+    profile_limit_verdict,
+    profile_spends,
+    project_spend,
+    warning_limit_reached,
+)
+from openscientist.database.models import CostRecord, ModelProfileChoice, User
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
 from openscientist.providers import provider_for
@@ -32,6 +40,7 @@ async def render_billing_panel() -> None:
         await _render_db_cost_section(access)
         await _render_user_cost_section(access)
         await _render_project_budget_section()
+        await _render_profile_budget_section(access)
 
 
 def _iteration_label(record: CostRecord) -> str:
@@ -250,7 +259,9 @@ async def _render_project_budget_section() -> None:
             # The spend figures and the verdict the enforcement uses, from the
             # same check_budget the moments of spend call.
             spend = await project_spend()
-            verdict = await check_budget(provider_id=provider.id, include_unpriced=False)
+            verdict = await check_budget(
+                profile_id=None, provider_id=provider.id, include_unpriced=False
+            )
             admin = await current_admin_settings()
 
             with ui.row().classes("w-full gap-4 mb-2 flex-wrap"):
@@ -305,3 +316,66 @@ async def _render_project_budget_section() -> None:
                     "text-subtitle2 font-bold text-yellow-800 mb-2"
                 )
                 ui.label("Check provider configuration in .env").classes("text-sm text-gray-600")
+
+
+def _limit_figure(name: str, spent: float, limit: float | None) -> str:
+    if limit is None:
+        return f"{name} ${spent:.2f}, no limit"
+    return f"{name} ${spent:.2f} of ${limit:.2f}"
+
+
+async def _render_profile_budget_section(access: AdminAccess) -> None:
+    """Each model profile's ledger spend against its own limits, with a card for
+    each profile past a limit or past its warning."""
+    with ui.card().classes("w-full max-w-4xl os-density-card"):
+        ui.label("Model Profile Budgets").classes("text-h6 mb-2")
+        try:
+            spends = await profile_spends()
+            async with access.session() as session:
+                choices = {
+                    choice.profile_id: choice
+                    for choice in (await session.execute(select(ModelProfileChoice))).scalars()
+                }
+        except Exception as e:
+            logger.warning("Model profile spend unavailable: %s", e)
+            ui.label("Could not read the model profile spend. Check server logs.").classes(
+                "text-sm text-gray-600"
+            )
+            return
+
+        names = {profile.id: profile.label for profile in get_settings().model_profiles}
+        profile_ids = [*names, *sorted((choices.keys() | spends.keys()) - names.keys())]
+        reached: list[str] = []
+        warnings: list[str] = []
+        for profile_id in profile_ids:
+            spend = spends.get(profile_id) or ProfileSpend(profile_id)
+            limits = ProfileLimits.of(choices.get(profile_id))
+            with ui.row().classes("w-full items-center gap-4 flex-wrap"):
+                ui.label(names.get(profile_id, f"{profile_id} (not in the registry)")).classes(
+                    "text-subtitle2 font-bold min-w-40"
+                )
+                ui.label(_limit_figure("Month", spend.month, limits.month)).classes("text-sm")
+                ui.label(_limit_figure("24 h", spend.last_24h, limits.last_24h)).classes("text-sm")
+                ui.label(
+                    "Job cap none" if limits.job_cost is None else f"Job cap ${limits.job_cost:.2f}"
+                ).classes("text-sm")
+            if verdict := profile_limit_verdict(spend, limits):
+                reached.append(verdict.message or f"Model profile {profile_id} limit reached")
+            elif limits.warn_24h is not None and warning_limit_reached(
+                spend.last_24h, limits.warn_24h, limits.last_24h
+            ):
+                warnings.append(
+                    f"Model profile {profile_id}: last 24 h spend ${spend.last_24h:.2f} is at "
+                    f"or above the warning threshold ${limits.warn_24h:.2f}"
+                )
+
+        for message in reached:
+            with ui.card().classes("w-full bg-red-50 border border-red-300 mt-4 p-4"):
+                ui.label("Budget Limit Reached").classes(
+                    "text-subtitle2 font-bold text-red-800 mb-2"
+                )
+                ui.label(f"⚠️ {message}").classes("text-sm text-red-600")
+        for message in warnings:
+            with ui.card().classes("w-full bg-yellow-50 border border-yellow-300 mt-4 p-4"):
+                ui.label("Budget Warning").classes("text-subtitle2 font-bold text-yellow-800 mb-2")
+                ui.label(f"⚠️ {message}").classes("text-sm text-yellow-600")

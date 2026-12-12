@@ -24,6 +24,13 @@ _BUDGET_COLUMNS = (
     "max_project_spend_24h_usd",
     "warn_project_spend_24h_usd",
 )
+#: A model profile's own spend limits, each NULL for none.
+PROFILE_LIMIT_FIELDS = (
+    "max_job_cost_usd",
+    "max_spend_month_usd",
+    "max_spend_24h_usd",
+    "warn_spend_24h_usd",
+)
 
 
 class AdminSettings(Base):
@@ -93,11 +100,23 @@ class AdminSettings(Base):
 
 
 class ModelProfileChoice(Base):
-    """Whether new jobs may run on one model profile, and its models and harness.
+    """Whether new jobs may run on one model profile, its models and harness, and
+    its own spend limits.
 
-    A NULL model leaves that role to the provider's default."""
+    A NULL model leaves that role to the provider's default, a NULL limit is no limit."""
 
     __tablename__ = "model_profile_choices"
+
+    __table_args__ = (
+        *[
+            CheckConstraint(f"{column} > 0", name=f"ck_model_profile_choices_{column}")
+            for column in PROFILE_LIMIT_FIELDS
+        ],
+        CheckConstraint(
+            "warn_spend_24h_usd < max_spend_24h_usd",
+            name="ck_model_profile_choices_warn_below_24h",
+        ),
+    )
 
     profile_id: Mapped[str] = mapped_column(Text, primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
@@ -108,6 +127,10 @@ class ModelProfileChoice(Base):
     anthropic_default_haiku_model: Mapped[str | None] = mapped_column(Text, nullable=True)
     anthropic_default_opus_model: Mapped[str | None] = mapped_column(Text, nullable=True)
     harness: Mapped[str] = mapped_column(Text, nullable=False)
+    max_job_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_spend_month_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_spend_24h_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    warn_spend_24h_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
     )

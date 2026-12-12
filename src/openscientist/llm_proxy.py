@@ -325,6 +325,7 @@ def _meter(
     kind: RunKind,
     decoder,
     provider_id: str,
+    profile_id: str,
     status_code: int,
     reservation: ModelCallReservation | None = None,
     clock: _CallClock | None = None,
@@ -355,6 +356,7 @@ def _meter(
                     kind=kind,
                     model=call.model,
                     provider_id=provider_id,
+                    profile_id=profile_id,
                     buckets=call.buckets,
                 )
         if reason and outcome != "upstream_failed":
@@ -630,7 +632,9 @@ def create_llm_proxy_app(
                 model = _model_from_body(body) or _model_from_path(request.url.path)
                 if model == "unknown":
                     model = run_settings.model or "unknown"
-                violation = await unpriced_model_violation(provider_id=active_provider, model=model)
+                violation = await unpriced_model_violation(
+                    provider_id=active_provider, model=model, profile_id=run.profile.profile_id
+                )
                 if violation is not None:
                     return Response(violation.message, status_code=403)
                 try:
@@ -645,6 +649,7 @@ def create_llm_proxy_app(
                     job_id=run.job_id,
                     kind=run.kind,
                     provider_id=active_provider,
+                    profile_id=run.profile.profile_id,
                     model=model,
                     buckets=buckets,
                 )
@@ -740,6 +745,7 @@ def create_llm_proxy_app(
                 kind=run.kind,
                 decoder=decoder,
                 provider_id=active_provider,
+                profile_id=run.profile.profile_id,
                 status_code=upstream_resp.status_code,
                 reservation=admission.reservation,
                 clock=clock,
@@ -876,7 +882,9 @@ class _ResponsesWebsocketTerminator:
             )
             await _refuse_websocket(send, 403, "LLM endpoint not allowed")
             return
-        verdict = await check_budget(job_id=UUID(run.job_id), provider_id=provider_id)
+        verdict = await check_budget(
+            job_id=UUID(run.job_id), profile_id=run.profile.profile_id, provider_id=provider_id
+        )
         if not verdict.ok:
             logger.warning("LLM proxy refused run %s with %s", run.job_id, verdict.message)
             await _refuse_websocket(
@@ -934,6 +942,7 @@ class _ResponsesWebsocketTerminator:
                         default_model,
                         active,
                         provider_id=provider_id,
+                        profile_id=run.profile.profile_id,
                         airgapped=run.airgapped,
                         received_ids=received_ids,
                     )
@@ -947,6 +956,7 @@ class _ResponsesWebsocketTerminator:
                         run.kind,
                         active,
                         provider_id=provider_id,
+                        profile_id=run.profile.profile_id,
                         received_ids=received_ids,
                     )
                 ),
@@ -984,6 +994,7 @@ class _ResponsesWebsocketTerminator:
         active: dict[str, _ReservedCall],
         *,
         provider_id: str,
+        profile_id: str,
         airgapped: bool,
         received_ids: set[str],
     ) -> None:
@@ -1025,7 +1036,13 @@ class _ResponsesWebsocketTerminator:
                 (403, reason)
                 if reason is not None
                 else await self._call_refusal(
-                    payload, job_id, kind, default_model, active, provider_id=provider_id
+                    payload,
+                    job_id,
+                    kind,
+                    default_model,
+                    active,
+                    provider_id=provider_id,
+                    profile_id=profile_id,
                 )
             )
             if refusal is not None:
@@ -1054,6 +1071,7 @@ class _ResponsesWebsocketTerminator:
         active: dict[str, _ReservedCall],
         *,
         provider_id: str,
+        profile_id: str,
     ) -> tuple[int, str] | None:
         """Reserve admission before checking each response creation frame."""
         try:
@@ -1073,7 +1091,9 @@ class _ResponsesWebsocketTerminator:
             model = frame.get("model") or default_model
             if not isinstance(model, str):
                 return 400, "Invalid response model"
-            violation = await unpriced_model_violation(provider_id=provider_id, model=model)
+            violation = await unpriced_model_violation(
+                provider_id=provider_id, model=model, profile_id=profile_id
+            )
             if violation is not None:
                 return 403, violation.message or "Model has no known price"
             try:
@@ -1092,6 +1112,7 @@ class _ResponsesWebsocketTerminator:
                 job_id=job_id,
                 kind=kind,
                 provider_id=provider_id,
+                profile_id=profile_id,
                 model=model,
                 buckets=buckets,
             )
@@ -1123,6 +1144,7 @@ class _ResponsesWebsocketTerminator:
         active: dict[str, _ReservedCall],
         *,
         provider_id: str,
+        profile_id: str,
         received_ids: set[str],
     ) -> None:
         while True:
@@ -1180,7 +1202,12 @@ class _ResponsesWebsocketTerminator:
                 )
             else:
                 await self._record_calls(
-                    calls, terminal=terminal, job_id=job_id, kind=kind, provider_id=provider_id
+                    calls,
+                    terminal=terminal,
+                    job_id=job_id,
+                    kind=kind,
+                    provider_id=provider_id,
+                    profile_id=profile_id,
                 )
             await send({"type": "websocket.send", key: message})
 
@@ -1192,6 +1219,7 @@ class _ResponsesWebsocketTerminator:
         job_id: str,
         kind: RunKind,
         provider_id: str,
+        profile_id: str,
     ) -> None:
         for call in calls:
             await record_model_call(
@@ -1199,6 +1227,7 @@ class _ResponsesWebsocketTerminator:
                 kind=kind,
                 model=call.model,
                 provider_id=provider_id,
+                profile_id=profile_id,
                 buckets=call.buckets,
             )
         if terminal and not calls:
