@@ -102,6 +102,16 @@ def test_is_configured(checkout: Path):
     assert not envfiles.is_configured(checkout)
 
 
+def test_a_profiles_file_configures_in_place_of_a_provider(checkout: Path):
+    envfiles.write_env_files(
+        checkout,
+        {"env": {"OPENSCIENTIST_PROVIDER": "", "MODEL_PROFILES_FILE": "/srv/profiles.toml"}},
+    )
+    assert envfiles.is_configured(checkout)
+    envfiles.set_file_value(checkout, "env", "MODEL_PROFILES_FILE", "")
+    assert not envfiles.is_configured(checkout)
+
+
 def test_set_value_replaces_uncommented_line_in_place():
     lines = ["A=1", "# A=2", "B=3"]
     assert envfiles.set_value(lines, "A", "9") == ["A=9", "# A=2", "B=3"]
