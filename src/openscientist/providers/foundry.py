@@ -13,6 +13,7 @@ from openscientist.providers.base import (
     AirgapEgress,
     AirgapPosture,
     Alternatives,
+    BillingAccount,
     ClaudeCompatible,
     CostInfo,
     LiveCheckResult,
@@ -412,6 +413,25 @@ class FoundryProvider(ClaudeCompatible):
         raise ValueError(
             "Azure Foundry endpoint not configured. Set ANTHROPIC_FOUNDRY_BASE_URL "
             "or ANTHROPIC_FOUNDRY_RESOURCE."
+        )
+
+    def billing_account(self) -> BillingAccount | None:
+        """The Azure subscription, or the resource group the profile scopes its
+        bill to, held inside its subscription's account."""
+        p = self.settings
+        if not (
+            p.azure_subscription_id
+            and p.azure_tenant_id
+            and p.azure_client_id
+            and p.azure_client_secret
+        ):
+            return None
+        key = ("foundry", p.azure_subscription_id)
+        if not p.azure_resource_group:
+            return BillingAccount(key, self)
+        subscription = type(self)(p.model_copy(update={"azure_resource_group": None}))
+        return BillingAccount(
+            (*key, p.azure_resource_group), self, BillingAccount(key, subscription)
         )
 
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:

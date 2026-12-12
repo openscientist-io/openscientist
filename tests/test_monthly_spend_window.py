@@ -24,6 +24,7 @@ from openscientist.providers.cborg import CborgProvider
 from openscientist.providers.vertex import VertexProvider
 from openscientist.settings import clear_settings_cache, get_settings
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.test_budget import billing_patch
 
 PRICED_MODEL = "claude-sonnet-4-6"
 
@@ -70,26 +71,16 @@ async def _cost(engine: AsyncEngine, job_id: UUID, cost: float, when: datetime) 
         await session.commit()
 
 
-def _no_billing() -> SimpleNamespace:
-    return SimpleNamespace(
-        id="anthropic",
-        get_cost_info=lambda lookback_hours=24: budget.CostInfo.unavailable(
-            "stub", "no billing", lookback_hours
-        ),
-    )
-
-
 @pytest.mark.asyncio
 async def test_last_months_spend_does_not_count_toward_this_months_limit(
     test_engine: AsyncEngine, job_id: UUID
 ) -> None:
-    budget._billed = None
     _, month_before, _ = await budget._ledger_totals()
     this_month = month_start(datetime.now(UTC))
     await _cost(test_engine, job_id, 100.0, this_month - timedelta(hours=1))
     await _cost(test_engine, job_id, 3.0, this_month + timedelta(minutes=1))
 
-    with patch.object(budget, "provider_for", return_value=_no_billing()):
+    with billing_patch(total=None, recent=None):
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=month_before + 50.0)
         allowed = await budget.check_budget(profile_id=None, provider_id="anthropic")
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=month_before + 2.0)
@@ -148,7 +139,7 @@ def test_bedrock_bills_from_the_start_of_the_month(
     client, periods = _bedrock_cost_explorer(now)
     with (
         patch("openscientist.providers.bedrock.datetime", _FrozenDatetime),
-        patch("boto3.client", return_value=client),
+        patch("boto3.Session", return_value=MagicMock(client=MagicMock(return_value=client))),
     ):
         info = BedrockProvider(get_settings().provider).get_cost_info(lookback_hours=24)
     clear_settings_cache()

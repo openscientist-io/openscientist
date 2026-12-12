@@ -12,6 +12,7 @@ from openscientist.providers.base import (
     LLM_PROXY_URL_ENV,
     AirgapEgress,
     AirgapPosture,
+    BillingAccount,
     ClaudeCompatible,
     CostInfo,
     HostMount,
@@ -324,6 +325,19 @@ class VertexProvider(ClaudeCompatible):
         """Vertex AI environment should be configured via .env and docker-compose.yml."""
         super().setup_environment()
         logger.info("Vertex AI provider initialized (configuration from environment)")
+
+    def billing_account(self) -> BillingAccount | None:
+        """The GCP billing account and project the billing export query filters by."""
+        p = self.settings
+        if not (
+            p.gcp_billing_account_id
+            and p.anthropic_vertex_project_id
+            and p.google_application_credentials
+        ):
+            return None
+        return BillingAccount(
+            ("vertex", p.gcp_billing_account_id, p.anthropic_vertex_project_id), self
+        )
 
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
         """Get Vertex AI cost information from the Cloud Billing API.

@@ -1,6 +1,7 @@
 """Tests for job_manager module."""
 
 import asyncio
+import json
 import threading
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractContextManager, asynccontextmanager
@@ -15,7 +16,7 @@ import pytest_asyncio
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-import openscientist.budget as budget_mod
+from openscientist.billed_spend import AccountBill, Billing, UnbilledProfile
 from openscientist.budget import BudgetVerdict
 from openscientist.database.models import CostRecord, Job, User
 from openscientist.exceptions import BudgetExceededError, ModelProfileUnavailableError
@@ -34,6 +35,7 @@ from tests.admin_row import (
     set_admin_settings_row,
     set_model_profile_choice,
 )
+from tests.test_budget import billing_patch
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -668,16 +670,7 @@ class TestJobManagerCreationSafety:
         verdict message."""
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
-        info = CostInfo(
-            provider_name="stub",
-            month_spend_usd=500.0,
-            recent_spend_usd=50.0,
-            recent_period_hours=24,
-        )
-        provider = SimpleNamespace(id="anthropic", get_cost_info=lambda lookback_hours=24: info)
-        budget_mod._billed = None
-        budget_mod._billed_at = 0.0
-        with patch("openscientist.budget.provider_for", return_value=provider):
+        with billing_patch(total=500.0, recent=50.0):
             await set_admin_settings_row(test_engine, max_project_spend_month_usd=100.0)
             with pytest.raises(
                 BudgetExceededError, match=r"Project monthly spend limit of \$100\.00"
@@ -692,8 +685,6 @@ class TestJobManagerCreationSafety:
         from openscientist.job_manager import get_job
 
         assert await get_job(job_id) is None
-        budget_mod._billed = None
-        budget_mod._billed_at = 0.0
 
     async def test_create_job_refused_when_the_default_model_has_no_price(
         self, tmp_path, test_engine: AsyncEngine
@@ -861,24 +852,25 @@ class TestJobManagerCreationSafety:
 class TestJobManagerSummary:
     """Tests for the job summary."""
 
-    async def test_get_job_summary_counts_statuses_and_pulls_cost_off_the_loop(self, tmp_path):
+    async def test_get_job_summary_counts_statuses_and_lists_each_account(self, tmp_path):
         manager = _new_manager(tmp_path)
         db_jobs = [
             _make_db_job("completed", "2026-02-01T00:00:00"),
             _make_db_job("running", "2026-02-02T00:00:00"),
         ]
-        loop_thread = threading.get_ident()
-        cost_threads: list[int] = []
-        seen_lookbacks: list[int] = []
-
-        def fake_get_cost_info(lookback_hours: int = 24):
-            seen_lookbacks.append(lookback_hours)
-            cost_threads.append(threading.get_ident())
-            return SimpleNamespace(month_spend_usd=12.5)
-
-        fake_provider = SimpleNamespace(
-            get_cost_info=fake_get_cost_info,
-            evaluate_budget=lambda info: {"errors": [], "warnings": []},
+        bill = CostInfo(
+            provider_name="AWS Bedrock",
+            month_spend_usd=12.5,
+            recent_spend_usd=1.5,
+            recent_period_hours=24,
+            data_lag_note="AWS billing data has 24-48 hour lag",
+        )
+        billing = Billing(
+            (
+                AccountBill(("bedrock", "1"), "AWS Bedrock", ("a", "b"), bill),
+                AccountBill(("vertex", "x", "p"), "Google Vertex AI", ("c",), None, "denied"),
+            ),
+            (UnbilledProfile("d", "Anthropic", "No bill is read for it."),),
         )
 
         with (
@@ -892,17 +884,33 @@ class TestJobManagerSummary:
                 new_callable=AsyncMock,
                 return_value=(0, 0),
             ),
-            patch("openscientist.job_manager.provider_for", return_value=fake_provider),
+            patch("openscientist.job_manager.read_billing", AsyncMock(return_value=billing)),
         ):
             summary = await manager.get_job_summary()
 
         assert summary["total_jobs"] == 2
         assert summary["status_counts"]["completed"] == 1
         assert summary["status_counts"]["running"] == 1
-        assert summary["cost_info"].month_spend_usd == 12.5
-        # The provider's blocking cost call runs on a worker thread, with the 24h window.
-        assert seen_lookbacks == [24]
-        assert cost_threads and cost_threads[0] != loop_thread
+        # The CLI prints the summary as JSON.
+        assert json.loads(json.dumps(summary))["billed_accounts"] == [
+            {
+                "provider": "AWS Bedrock",
+                "profiles": ["a", "b"],
+                "month_spend_usd": 12.5,
+                "last_24h_spend_usd": 1.5,
+                "note": "AWS billing data has 24-48 hour lag",
+            },
+            {
+                "provider": "Google Vertex AI",
+                "profiles": ["c"],
+                "month_spend_usd": None,
+                "last_24h_spend_usd": None,
+                "note": "denied",
+            },
+        ]
+        assert summary["unbilled_profiles"] == [
+            {"profile": "d", "provider": "Anthropic", "note": "No bill is read for it."}
+        ]
 
 
 class TestJobManagerCLI:
@@ -969,7 +977,8 @@ class TestJobManagerCLI:
         summary = {
             "total_jobs": 3,
             "status_counts": {"running": 1},
-            "cost_info": None,
+            "billed_accounts": [],
+            "unbilled_profiles": [],
         }
         fake = MagicMock()
         fake.get_job_summary = AsyncMock(return_value=summary)
@@ -1099,17 +1108,8 @@ class TestQueuedJobBudgetHold:
         self, tmp_path, test_engine: AsyncEngine
     ):
         manager = _new_manager(tmp_path)
-        info = CostInfo(
-            provider_name="stub",
-            month_spend_usd=500.0,
-            recent_spend_usd=50.0,
-            recent_period_hours=24,
-        )
-        provider = SimpleNamespace(id="bedrock", get_cost_info=lambda lookback_hours=24: info)
-        budget_mod._billed = None
-        budget_mod._billed_at = 0.0
         with (
-            patch("openscientist.budget.provider_for", return_value=provider),
+            billing_patch(total=500.0, recent=50.0),
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send,
             patch.object(manager, "_run_job"),
         ):
@@ -1155,15 +1155,11 @@ class TestQueuedJobBudgetHold:
                 assert row["error_message"] is None
             finally:
                 await self._cleanup(test_engine, owner, job)
-                budget_mod._billed = None
-        budget_mod._billed_at = 0.0
 
     async def test_a_picked_job_on_an_unpriced_model_ends_failed_and_is_notified(
         self, tmp_path, test_engine: AsyncEngine
     ):
         manager = _new_manager(tmp_path)
-        budget_mod._billed = None
-        budget_mod._billed_at = 0.0
         with patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send:
             async with self._committed(test_engine) as session:
                 owner = await self._owner(session)
@@ -1181,8 +1177,6 @@ class TestQueuedJobBudgetHold:
                 assert send.call_count == 1
             finally:
                 await self._cleanup(test_engine, owner, job)
-                budget_mod._billed = None
-        budget_mod._billed_at = 0.0
 
     async def test_failing_an_unpriced_job_picks_on_to_the_next_queued_job(
         self, tmp_path, test_engine: AsyncEngine
@@ -1190,8 +1184,6 @@ class TestQueuedJobBudgetHold:
         """Failing an unpriced job does not stop the pick: the next queued job
         starts in the same call."""
         manager = _new_manager(tmp_path)
-        budget_mod._billed = None
-        budget_mod._billed_at = 0.0
         with (
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock),
             patch.object(manager, "_run_job"),
@@ -1211,8 +1203,6 @@ class TestQueuedJobBudgetHold:
             finally:
                 await self._cleanup(test_engine, owner, first)
                 await self._cleanup(test_engine, owner, second)
-                budget_mod._billed = None
-        budget_mod._billed_at = 0.0
 
     @pytest.mark.parametrize(
         ("profile_id", "choices", "airgapped", "reason"),
@@ -1324,17 +1314,8 @@ class TestQueuedJobBudgetHold:
         self, tmp_path, test_engine: AsyncEngine
     ):
         manager = _new_manager(tmp_path)
-        info = CostInfo(
-            provider_name="stub",
-            month_spend_usd=500.0,
-            recent_spend_usd=50.0,
-            recent_period_hours=24,
-        )
-        provider = SimpleNamespace(id="bedrock", get_cost_info=lambda lookback_hours=24: info)
-        budget_mod._billed = None
-        budget_mod._billed_at = 0.0
         with (
-            patch("openscientist.budget.provider_for", return_value=provider),
+            billing_patch(total=500.0, recent=50.0),
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock),
         ):
             async with self._committed(test_engine) as session:
@@ -1352,24 +1333,13 @@ class TestQueuedJobBudgetHold:
                 assert row["queue_reason"] is None
             finally:
                 await self._cleanup(test_engine, owner, job)
-                budget_mod._billed = None
-        budget_mod._billed_at = 0.0
 
     async def test_the_recheck_picks_a_job_once_its_limit_releases(
         self, tmp_path, test_engine: AsyncEngine
     ):
         manager = _new_manager(tmp_path)
-        info = CostInfo(
-            provider_name="stub",
-            month_spend_usd=500.0,
-            recent_spend_usd=50.0,
-            recent_period_hours=24,
-        )
-        provider = SimpleNamespace(id="bedrock", get_cost_info=lambda lookback_hours=24: info)
-        budget_mod._billed = None
-        budget_mod._billed_at = 0.0
         with (
-            patch("openscientist.budget.provider_for", return_value=provider),
+            billing_patch(total=500.0, recent=50.0),
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock),
             patch.object(manager, "_run_job"),
         ):
@@ -1397,5 +1367,3 @@ class TestQueuedJobBudgetHold:
                     task.cancel()
             finally:
                 await self._cleanup(test_engine, owner, job)
-                budget_mod._billed = None
-        budget_mod._billed_at = 0.0

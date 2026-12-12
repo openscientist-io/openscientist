@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -21,6 +20,7 @@ from nicegui.page import page
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from openscientist.billed_spend import AccountBill, Billing, UnbilledProfile
 from openscientist.database.models import CostRecord
 from openscientist.providers.base import CostInfo
 from openscientist.webapp_components.pages import billing
@@ -201,17 +201,18 @@ def _panel_ui_mock() -> MagicMock:
     return mock
 
 
-def _fake_provider(total: float | None, recent: float | None) -> SimpleNamespace:
-    """The provider billing boundary the page reads its figures from."""
+def _account(profile_ids: tuple[str, ...], total: float, recent: float) -> Billing:
+    """One Fake account billing ``profile_ids``, the billing boundary the page reads."""
     info = CostInfo(
         provider_name="Fake",
         month_spend_usd=total,
         recent_spend_usd=recent,
         recent_period_hours=24,
     )
-    return SimpleNamespace(
-        id="fake", display_name="Fake", get_cost_info=lambda lookback_hours=24: info
-    )
+    return Billing((AccountBill(("fake", "1"), "Fake", profile_ids, info),))
+
+
+_UNBILLED = Billing(unbilled=(UnbilledProfile("default", "Fake", "No bill is read for it."),))
 
 
 async def _ledger_job(engine: AsyncEngine, cost: float, profile_id: str = "default") -> UUID:
@@ -248,9 +249,7 @@ async def _delete_job(engine: AsyncEngine, job_id: UUID) -> None:
         await session.commit()
 
 
-async def _render_panel_labels(
-    provider: SimpleNamespace,
-) -> list[str]:
+async def _render_panel_labels(billing_state: Billing) -> list[str]:
     """Render the real panel and collect the labels it builds."""
     from openscientist import budget
 
@@ -259,8 +258,7 @@ async def _render_panel_labels(
         patch.object(permissions, "revalidate_admin_session", AsyncMock(return_value=True)),
         patch.object(billing, "render_stat_badges", MagicMock()),
         patch.object(billing, "render_empty_state", MagicMock()),
-        patch.object(billing, "provider_for", return_value=provider),
-        patch.object(budget, "provider_for", return_value=provider),
+        patch.object(budget, "read_billing", AsyncMock(return_value=billing_state)),
         patch.object(billing, "ui", mock_ui),
         patch.object(billing, "PagedTable", MagicMock(return_value=MagicMock(reload=AsyncMock()))),
     ):
@@ -273,22 +271,21 @@ async def test_project_section_shows_the_enforcement_figures_and_verdict(
 ) -> None:
     """The page shows the higher of the ledger and the billed spend, and the
     verdict the enforcement acts on."""
-    from openscientist import budget
     from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 
-    budget._billed = None
     job_id = None
     try:
         job_id = await _ledger_job(test_engine, 10.0)
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=100.0)
-        labels = await _render_panel_labels(_fake_provider(total=500.0, recent=50.0))
+        labels = await _render_panel_labels(_account(("default",), total=500.0, recent=50.0))
         assert "$500.00" in labels
         assert "$50.00" in labels
         assert "Budget Limit Reached" in labels
         assert any("Project monthly spend limit of $100.00" in label for label in labels)
-        assert "Provider: Fake" in labels
+        assert "Fake account" in labels
+        assert "Model profiles: default" in labels
+        assert "Billed $500.00 this month, $50.00 in the last 24 hours" in labels
     finally:
-        budget._billed = None
         await reset_admin_settings_row(test_engine)
         if job_id is not None:
             await _delete_job(test_engine, job_id)
@@ -297,44 +294,40 @@ async def test_project_section_shows_the_enforcement_figures_and_verdict(
 async def test_project_section_shows_the_24h_warning_card(test_engine: AsyncEngine) -> None:
     """At or above the warning threshold and below the hard 24 h limit, the
     page warns without refusing."""
-    from openscientist import budget
     from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 
-    budget._billed = None
     job_id = None
     try:
         job_id = await _ledger_job(test_engine, 10.0)
         await set_admin_settings_row(
             test_engine, max_project_spend_24h_usd=100.0, warn_project_spend_24h_usd=40.0
         )
-        labels = await _render_panel_labels(_fake_provider(total=60.0, recent=50.0))
+        labels = await _render_panel_labels(_account(("default",), total=60.0, recent=50.0))
         assert "Budget Warning" in labels
         assert any("warning threshold $40.00" in label for label in labels)
         assert "Budget Limit Reached" not in labels
     finally:
-        budget._billed = None
         await reset_admin_settings_row(test_engine)
         if job_id is not None:
             await _delete_job(test_engine, job_id)
 
 
-async def test_project_section_counts_the_ledger_when_the_billing_reports_none(
+async def test_project_section_counts_the_ledger_of_a_profile_no_bill_reports_on(
     test_engine: AsyncEngine,
 ) -> None:
-    from openscientist import budget
     from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 
-    budget._billed = None
     job_id = None
     try:
         job_id = await _ledger_job(test_engine, 10.0)
         await set_admin_settings_row(test_engine)
-        labels = await _render_panel_labels(_fake_provider(total=None, recent=None))
+        labels = await _render_panel_labels(_UNBILLED)
         assert "$10.00" in labels
+        assert "Fake, model profile default" in labels
+        assert "No bill is read for it." in labels
         assert "Budget Limit Reached" not in labels
         assert "Budget Warning" not in labels
     finally:
-        budget._billed = None
         await reset_admin_settings_row(test_engine)
         if job_id is not None:
             await _delete_job(test_engine, job_id)
@@ -344,11 +337,10 @@ async def test_profile_section_shows_each_profiles_spend_and_cards(
     test_engine: AsyncEngine,
 ) -> None:
     """Each profile's spend against its own limits, a warning card for the
-    profile past its warning and a limit card for the profile past a limit."""
-    from openscientist import budget
+    profile past its warning and a limit card for the profile past a limit.
+    Profiles sharing one account count their own ledger rows, not its bill."""
     from tests.admin_row import reset_admin_settings_row, set_model_profile_choice
 
-    budget._billed = None
     job_ids: list[UUID] = []
     try:
         job_ids.append(await _ledger_job(test_engine, 10.0, "default"))
@@ -359,7 +351,9 @@ async def test_profile_section_shows_each_profiles_spend_and_cards(
         await set_model_profile_choice(
             test_engine, "capped", max_spend_month_usd=25.0, max_job_cost_usd=40.0
         )
-        labels = await _render_panel_labels(_fake_provider(total=None, recent=None))
+        labels = await _render_panel_labels(
+            _account(("default", "capped"), total=999.0, recent=999.0)
+        )
         assert "Model Profile Budgets" in labels
         assert "Month $30.00 of $25.00" in labels
         assert "24 h $10.00 of $20.00" in labels
@@ -372,8 +366,8 @@ async def test_profile_section_shows_each_profiles_spend_and_cards(
             label.startswith("⚠️ Model profile capped monthly spend limit of $25.00 reached")
             for label in labels
         )
+        assert labels.count("Ledger only, the account is shared") == 2
     finally:
-        budget._billed = None
         await reset_admin_settings_row(test_engine)
         for job_id in job_ids:
             await _delete_job(test_engine, job_id)

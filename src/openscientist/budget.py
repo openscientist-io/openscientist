@@ -1,11 +1,9 @@
 """The web's budget enforcement: a verdict against the cost ledger and the
-provider's billed spend, read at each moment a new unit of work is allowed."""
+providers' billed spend, read at each moment a new unit of work is allowed."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,10 +14,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin_settings import current_admin_settings
+from openscientist.billed_spend import Billing, read_billing
 from openscientist.database.models import CostRecord, Job, ModelProfileChoice
 from openscientist.database.session import get_admin_session
 from openscientist.job.types import JobStatus
-from openscientist.providers import provider_for
 from openscientist.providers.base import CostInfo, month_start
 from openscientist.providers.pricing import has_price
 from openscientist.settings import get_settings
@@ -29,9 +27,6 @@ logger = logging.getLogger(__name__)
 #: The providers a job may run on without the deployment's limits being able to
 #: see its spend, exempt from the unpriced-model refusal.
 SELF_HOSTED_PROVIDER_IDS = frozenset({"ollama", "vllm", "llamacpp"})
-
-#: A provider's billed spend stays fresh for this long; the ledger is read live.
-BILLING_TTL_SECONDS = 600
 
 _limit = Literal[
     "job_cap",
@@ -43,9 +38,6 @@ _limit = Literal[
     "unpriced_model",
 ]
 JOB_COST_LIMIT_REACHED = "Job cost limit of $"
-
-_billed: CostInfo | None = None
-_billed_at: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -61,29 +53,17 @@ class BudgetVerdict:
 class ProjectSpend:
     """The project spend the enforcement compares against the project limits.
 
-    Each settled figure is the higher of the ledger's and the provider's billed
-    value over the same window, the calendar month (UTC) or the last 24 hours.
-    None on the billing side means the provider reports no spend, so only the
-    ledger counts. The reserved figures are model calls still in flight.
+    Each settled figure sums, for every billing account, the higher of its
+    profiles' ledger rows and its bill over the same window, the calendar
+    month (UTC) or the last 24 hours, plus the ledger rows of every profile no
+    bill reports on. The reserved figures are model calls still in flight.
     """
 
-    ledger_month: float
-    ledger_24h: float
-    billed: CostInfo | None
+    settled_month: float
+    settled_24h: float
+    billing: Billing
     reserved_month: float = 0.0
     reserved_24h: float = 0.0
-
-    @property
-    def settled_month(self) -> float:
-        if self.billed is None or self.billed.month_spend_usd is None:
-            return self.ledger_month
-        return max(self.ledger_month, self.billed.month_spend_usd)
-
-    @property
-    def settled_24h(self) -> float:
-        if self.billed is None or self.billed.recent_spend_usd is None:
-            return self.ledger_24h
-        return max(self.ledger_24h, self.billed.recent_spend_usd)
 
     @property
     def month(self) -> float:
@@ -92,6 +72,29 @@ class ProjectSpend:
     @property
     def last_24h(self) -> float:
         return self.settled_24h + self.reserved_24h
+
+
+def _higher(ledger: float, billed: float | None) -> float:
+    return ledger if billed is None else max(ledger, billed)
+
+
+def _settled(ledger: dict[str, tuple[float, float]], billing: Billing) -> tuple[float, float]:
+    """The month's and the last 24 hours' spend over every profile, each
+    account counted once at the higher of its profiles' ledger rows and its
+    bill, and every profile on no account at its ledger rows."""
+    month = recent = 0.0
+    billed_profiles: set[str] = set()
+    for account in billing.accounts:
+        billed_profiles.update(account.profile_ids)
+        rows = [ledger.get(profile_id, (0.0, 0.0)) for profile_id in account.profile_ids]
+        bill = account.billed
+        month += _higher(sum(row[0] for row in rows), bill.month_spend_usd if bill else None)
+        recent += _higher(sum(row[1] for row in rows), bill.recent_spend_usd if bill else None)
+    for profile_id, (profile_month, profile_recent) in ledger.items():
+        if profile_id not in billed_profiles:
+            month += profile_month
+            recent += profile_recent
+    return month, recent
 
 
 @dataclass(frozen=True)
@@ -124,21 +127,48 @@ class ProfileLimits:
 
 @dataclass(frozen=True)
 class ProfileSpend:
-    """A model profile's ledger spend over the calendar month (UTC) and the last
-    24 hours, and its model calls still in flight."""
+    """A model profile's spend over the calendar month (UTC) and the last 24
+    hours, and its model calls still in flight. ``billed`` is its account's
+    bill while it is the only profile on that account, which then counts the
+    higher of its ledger rows and the bill. A profile sharing its account
+    counts its ledger rows alone."""
 
     profile_id: str
     ledger_month: float = 0.0
     ledger_24h: float = 0.0
     reserved: float = 0.0
+    billed: CostInfo | None = None
+    shared_account: bool = False
+
+    @property
+    def settled_month(self) -> float:
+        return _higher(self.ledger_month, self.billed.month_spend_usd if self.billed else None)
+
+    @property
+    def settled_24h(self) -> float:
+        return _higher(self.ledger_24h, self.billed.recent_spend_usd if self.billed else None)
 
     @property
     def month(self) -> float:
-        return self.ledger_month + self.reserved
+        return self.settled_month + self.reserved
 
     @property
     def last_24h(self) -> float:
-        return self.ledger_24h + self.reserved
+        return self.settled_24h + self.reserved
+
+
+def _profile_spend(
+    profile_id: str, ledger: dict[str, tuple[float, float]], reserved: float, billing: Billing
+) -> ProfileSpend:
+    account = billing.account_of(profile_id)
+    shared = account is not None and account.shared
+    return ProfileSpend(
+        profile_id,
+        *ledger.get(profile_id, (0.0, 0.0)),
+        reserved=reserved,
+        billed=None if account is None or shared else account.billed,
+        shared_account=shared,
+    )
 
 
 def profile_limit_verdict(spend: ProfileSpend, limits: ProfileLimits) -> BudgetVerdict | None:
@@ -149,7 +179,7 @@ def profile_limit_verdict(spend: ProfileSpend, limits: ProfileLimits) -> BudgetV
             False,
             "profile_month",
             f"Model profile {spend.profile_id} monthly spend limit of ${limits.month:.2f} "
-            f"reached: the profile has spent {_spent(spend.ledger_month, spend.reserved)} "
+            f"reached: the profile has spent {_spent(spend.settled_month, spend.reserved)} "
             "this calendar month (UTC).",
         )
     if limits.last_24h is not None and spend.last_24h >= limits.last_24h:
@@ -157,7 +187,7 @@ def profile_limit_verdict(spend: ProfileSpend, limits: ProfileLimits) -> BudgetV
             False,
             "profile_24h",
             f"Model profile {spend.profile_id} 24-hour spend limit of ${limits.last_24h:.2f} "
-            f"reached: the profile has spent {_spent(spend.ledger_24h, spend.reserved)} "
+            f"reached: the profile has spent {_spent(spend.settled_24h, spend.reserved)} "
             "in the last 24 hours.",
         )
     return None
@@ -169,27 +199,6 @@ async def profile_limits(profile_id: str | None) -> ProfileLimits:
         return ProfileLimits()
     async with get_admin_session() as session:
         return ProfileLimits.of(await session.get(ModelProfileChoice, profile_id))
-
-
-async def _provider_billing() -> CostInfo | None:
-    """The provider's billed spend, at most once every 10 minutes per process.
-
-    A failed fetch counts the ledger only and is retried at the next check, so
-    it is never cached.
-    """
-    global _billed, _billed_at
-    now = time.monotonic()
-    if _billed is not None and now - _billed_at < BILLING_TTL_SECONDS:
-        return _billed
-    try:
-        info = await asyncio.to_thread(provider_for(get_settings().provider).get_cost_info)
-    except Exception as e:
-        logger.warning(
-            "Could not fetch the provider's billed spend, counting the ledger only: %s", e
-        )
-        return None
-    _billed, _billed_at = info, now
-    return info
 
 
 async def _ledger_totals(
@@ -285,19 +294,15 @@ async def project_spend() -> ProjectSpend:
         await _flush_debt_locked()
         # Calls still in flight are spend of the current month and day.
         pending = _pending_totals_locked(None)
-        _, month, recent = await _ledger_totals(exclude_ids=pending.excluded)
-        return ProjectSpend(
-            ledger_month=month,
-            ledger_24h=recent,
-            billed=await _provider_billing(),
-            reserved_month=pending.total,
-            reserved_24h=pending.total,
-        )
+        ledger = await _profile_ledger(None, exclude_ids=pending.excluded)
+        billing = await read_billing()
+        month, recent = _settled(ledger, billing)
+        return ProjectSpend(month, recent, billing, pending.total, pending.total)
 
 
 async def profile_spends() -> dict[str, ProfileSpend]:
     """The spend of every profile with ledger rows since the month or the last 24
-    hours began, or with calls in flight, keyed by profile id."""
+    hours began, with calls in flight, or in the registry, keyed by profile id."""
     from openscientist.llm_reservations import (
         _budget_guard,
         _flush_debt_locked,
@@ -308,13 +313,13 @@ async def profile_spends() -> dict[str, ProfileSpend]:
         await _flush_debt_locked()
         pending = _pending_totals_locked(None)
         ledger = await _profile_ledger(None, exclude_ids=pending.excluded)
+        billing = await read_billing()
+    registry = {profile.id for profile in get_settings().model_profiles}
     return {
-        profile_id: ProfileSpend(
-            profile_id,
-            *ledger.get(profile_id, (0.0, 0.0)),
-            reserved=pending.by_profile.get(profile_id, 0.0),
+        profile_id: _profile_spend(
+            profile_id, ledger, pending.by_profile.get(profile_id, 0.0), billing
         )
-        for profile_id in ledger.keys() | pending.by_profile.keys()
+        for profile_id in ledger.keys() | pending.by_profile.keys() | registry
     }
 
 
@@ -401,7 +406,8 @@ async def _check_budget_locked(
     flight, is at or over it. The job stops at the lower of the deployment's
     and the profile's job cap, which leaves out the report phase, so a job that
     spent its cap still writes its report. The profile's own monthly and
-    24-hour limits count its ledger rows alone."""
+    24-hour limits count its ledger rows, or its account's bill when that is
+    higher and the profile is the only one on the account."""
     from openscientist.llm_reservations import _flush_debt_locked, _pending_totals_locked
 
     await _flush_debt_locked()
@@ -416,7 +422,7 @@ async def _check_budget_locked(
     limits = await profile_limits(profile_id)
 
     pending = _pending_totals_locked(job_id)
-    job_ledger, month, recent = await _ledger_totals(job_id, exclude_ids=pending.excluded)
+    job_ledger, _, _ = await _ledger_totals(job_id, exclude_ids=pending.excluded)
 
     if job_id is not None:
         cap: float | None = admin.max_job_cost_usd
@@ -438,14 +444,22 @@ async def _check_budget_locked(
                 )
             return BudgetVerdict(False, cap_limit, message)
 
-    if admin.max_project_spend_month_usd is not None or admin.max_project_spend_24h_usd is not None:
-        spend = ProjectSpend(
-            ledger_month=month,
-            ledger_24h=recent,
-            billed=await _provider_billing(),
-            reserved_month=pending.total,
-            reserved_24h=pending.total,
-        )
+    project_limited = (
+        admin.max_project_spend_month_usd is not None or admin.max_project_spend_24h_usd is not None
+    )
+    profile_limited = profile_id is not None and (
+        limits.month is not None or limits.last_24h is not None
+    )
+    if not (project_limited or profile_limited):
+        return BudgetVerdict(True, None, None)
+    ledger = await _profile_ledger(
+        None if project_limited else profile_id, exclude_ids=pending.excluded
+    )
+    billing = await read_billing()
+
+    if project_limited:
+        month, recent = _settled(ledger, billing)
+        spend = ProjectSpend(month, recent, billing, pending.total, pending.total)
         if (
             admin.max_project_spend_month_usd is not None
             and spend.month >= admin.max_project_spend_month_usd
@@ -469,12 +483,9 @@ async def _check_budget_locked(
                 f"{_spent(spend.settled_24h, spend.reserved_24h)} in the last 24 hours.",
             )
 
-    if profile_id is None or (limits.month is None and limits.last_24h is None):
+    if profile_id is None or not profile_limited:
         return BudgetVerdict(True, None, None)
-    ledger = await _profile_ledger(profile_id, exclude_ids=pending.excluded)
-    profile_spend = ProfileSpend(
-        profile_id,
-        *ledger.get(profile_id, (0.0, 0.0)),
-        reserved=pending.by_profile.get(profile_id, 0.0),
+    profile_spend = _profile_spend(
+        profile_id, ledger, pending.by_profile.get(profile_id, 0.0), billing
     )
     return profile_limit_verdict(profile_spend, limits) or BudgetVerdict(True, None, None)

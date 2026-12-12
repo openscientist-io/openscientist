@@ -132,6 +132,17 @@ class CostInfo:
         )
 
 
+@dataclass(frozen=True)
+class BillingAccount:
+    """The account a bill is read from. Profiles whose accounts share ``key``
+    share one bill, read through ``provider``. ``enclosing`` is the wider
+    account holding this one, read instead while another profile is on it."""
+
+    key: tuple[str, ...]
+    provider: Provider = field(compare=False)
+    enclosing: BillingAccount | None = field(default=None, compare=False)
+
+
 class UpstreamSigning(abc.ABC):
     """How the LLM proxy signs the requests it forwards to the real upstream.
 
@@ -558,6 +569,12 @@ class Provider(abc.ABC):
     @abc.abstractmethod
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
         """Project spending information."""
+
+    def billing_account(self) -> BillingAccount | None:
+        """The account this provider's bill is read from, None for a provider
+        whose bill is never read. May call the provider, so callers run it off
+        the event loop."""
+        return None
 
     def effective_model_name(self) -> str | None:
         """Model id this provider drives, or None when it defers to an account default."""
