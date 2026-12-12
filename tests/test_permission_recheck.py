@@ -36,7 +36,7 @@ from openscientist.database.models.session import hash_session_token
 from openscientist.job.types import JobStatus
 from openscientist.webapp_components.components import dialogs as dialogs_module
 from openscientist.webapp_components.pages import admin as admin_page
-from openscientist.webapp_components.pages import settings_panel
+from openscientist.webapp_components.pages import models_section, settings_panel
 from openscientist.webapp_components.pages.job_detail import chat as chat_module
 from openscientist.webapp_components.pages.job_detail import common as job_detail_common
 from openscientist.webapp_components.pages.job_detail import feedback as feedback_module
@@ -431,7 +431,7 @@ async def test_admin_with_deleted_session_cannot_save_settings(
     test_engine: AsyncEngine, admin_actor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _page_cookie(monkeypatch, admin_actor["session_id"])
-    monkeypatch.setattr(settings_panel, "get_current_user_id", lambda: str(admin_actor["user_id"]))
+    monkeypatch.setattr(models_section, "get_current_user_id", lambda: str(admin_actor["user_id"]))
     monkeypatch.setattr(settings_panel, "is_current_user_admin", lambda: True)
     mock_ui = MagicMock()
     monkeypatch.setattr(permissions, "ui", mock_ui)

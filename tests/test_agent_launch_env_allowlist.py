@@ -23,7 +23,7 @@ from openscientist.job_container.runner import JobContainerRunner
 from openscientist.job_container.secrets import RunCredentials
 from openscientist.providers import provider_class, provider_for, provider_ids
 from openscientist.settings import (
-    _VALID_HARNESSES,
+    HARNESSES,
     ProviderSettings,
     clear_settings_cache,
     get_settings,
@@ -155,7 +155,7 @@ def _keep_first_alternative(monkeypatch: pytest.MonkeyPatch, provider_id: str) -
 
 
 @pytest.mark.parametrize("host_logins", [True, False])
-@pytest.mark.parametrize("harness", _VALID_HARNESSES)
+@pytest.mark.parametrize("harness", HARNESSES)
 @pytest.mark.parametrize("provider_id", provider_ids())
 @pytest.mark.parametrize("run_mode", ["discovery", "report_only", "chat"])
 @pytest.mark.parametrize("airgapped", [False, True])
@@ -366,7 +366,7 @@ def test_allowlist_keeps_only_keys_the_web_sends(
     since the web cannot route it through the launcher at all."""
     sent: set[str] = set()
     for provider_id in provider_ids():
-        for harness in _VALID_HARNESSES:
+        for harness in HARNESSES:
             for host_logins in (True, False):
                 for run_mode in ("discovery", "report_only", "chat"):
                     for airgapped in (False, True):

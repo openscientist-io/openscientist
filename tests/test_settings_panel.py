@@ -34,7 +34,7 @@ from openscientist.settings import (
     Settings,
 )
 from openscientist.webapp_components.components import paged_table
-from openscientist.webapp_components.pages import settings_panel
+from openscientist.webapp_components.pages import models_section, settings_panel
 from openscientist.webapp_components.utils import permissions
 from openscientist.webapp_components.utils.permissions import AdminAccess
 from tests.admin_row import (
@@ -124,7 +124,7 @@ def _admin_rights_hold(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _admin(monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession, user: User) -> None:
     monkeypatch.setattr(settings_panel, "is_current_user_admin", lambda: True)
-    monkeypatch.setattr(settings_panel, "get_current_user_id", lambda: str(user.id))
+    monkeypatch.setattr(models_section, "get_current_user_id", lambda: str(user.id))
     monkeypatch.setattr(permissions, "get_admin_session", fake_admin_session(db_session))
 
 
@@ -450,6 +450,7 @@ async def test_the_airgap_switch_is_disabled_exactly_when_the_floor_locks_it(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
@@ -480,6 +481,7 @@ async def test_each_field_shows_the_description_from_settings(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
@@ -520,20 +522,6 @@ def test_a_history_row_names_the_changer_or_unknown() -> None:
     )
     assert settings_panel._who(User(email="", name="JustName")) == "JustName"
     assert settings_panel._who(User(email="", name="")) == "Unknown"
-
-
-def test_current_user_uuid_is_none_outside_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without a signed-in visitor the change would carry no author."""
-    monkeypatch.setattr(settings_panel, "get_current_user_id", lambda: None)
-    assert settings_panel._current_user_uuid() is None
-
-
-def test_current_user_uuid_reads_the_signed_in_visitor(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user_id = str(uuid4())
-    monkeypatch.setattr(settings_panel, "get_current_user_id", lambda: user_id)
-    assert settings_panel._current_user_uuid() == UUID(user_id)
 
 
 def test_a_rejection_without_a_named_check_names_a_setting() -> None:
@@ -623,6 +611,7 @@ async def test_a_load_failure_shows_an_error_banner_instead_of_the_form(
     banner = MagicMock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", banner),
@@ -653,6 +642,7 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
@@ -694,6 +684,7 @@ async def test_a_missing_value_changes_nothing(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
@@ -728,6 +719,7 @@ async def test_a_rejected_save_changes_nothing(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
@@ -786,6 +778,7 @@ async def test_the_change_history_lists_each_change_with_its_changer(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
@@ -814,6 +807,7 @@ async def test_an_empty_history_shows_the_empty_state(
     mock_ui = _panel_ui_mock()
     with (
         patch.object(settings_panel, "ui", mock_ui),
+        patch.object(settings_panel, "render_models_section", AsyncMock()),
         patch.object(paged_table, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", empty),
