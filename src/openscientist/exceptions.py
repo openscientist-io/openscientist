@@ -52,11 +52,12 @@ class IterationLimitError(OpenScientistError, ValueError):
 
 
 class ModelProfileUnavailableError(OpenScientistError, ValueError):
-    """Raised when a job's model profile is absent from the registry, refusing
-    its start, chat turn or report regeneration."""
+    """Raised when a job's model profile is absent from the registry, disabled,
+    cannot be air-gapped or holds a choice its profile no longer allows, refusing
+    its creation, start, chat turn or report regeneration."""
 
-    def __init__(self, profile_id: str) -> None:
-        super().__init__(f"Model profile {profile_id} is not available")
+    def __init__(self, profile_id: str, reason: str = "is not available") -> None:
+        super().__init__(f"Model profile {profile_id} {reason}")
 
 
 # ── Provider errors ───────────────────────────────────────────────────

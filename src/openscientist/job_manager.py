@@ -62,6 +62,7 @@ from openscientist.job.types import (
     JobStatusUpdateResult,
     completed_iterations,
 )
+from openscientist.model_profile_choices import job_profile_settings, new_job_profile
 from openscientist.ntfy import (
     ensure_user_has_topic,
     notify_job_budget_hold,
@@ -325,10 +326,10 @@ class JobManager:
                 f"A job may run at most {cap} iterations, and this one asks for {max_iterations}."
             )
 
-        profile = get_settings().model_profiles[0]
-        llm_provider = profile.settings.provider_id.lower()
-        model = _effective_model(profile.settings)
-        llm_config = _recorded_llm_config(profile.settings, model)
+        profile_id, provider = await new_job_profile()
+        llm_provider = provider.provider_id.lower()
+        model = _effective_model(provider)
+        llm_config = _recorded_llm_config(provider, model)
 
         verdict = await check_budget(provider_id=llm_provider, model=model, include_unpriced=True)
         if not verdict.ok:
@@ -347,7 +348,7 @@ class JobManager:
             space_group=space_group,
             llm_provider=llm_provider,
             llm_config=llm_config,
-            model_profile_id=profile.id,
+            model_profile_id=profile_id,
         )
 
         # Git init, file copies and the first knowledge-state save block, so
@@ -389,6 +390,21 @@ class JobManager:
                     f"Job {job_id} cannot be started from status {job_info.status.value}"
                 )
 
+            # A profile that cannot run holds the job in the queue with the profile named.
+            try:
+                run_sync(job_profile_settings(job_info.profile))
+                hold_reason = None
+            except ModelProfileUnavailableError as unavailable_error:
+                hold_reason = str(unavailable_error)
+            if hold_reason is not None:
+                if not self._update_job_status(
+                    job_id, JobStatus.QUEUED, allowed_from=self.WAITING_STATUSES, retry=False
+                ):
+                    raise ValueError(f"Job {job_id} cannot be started: it stopped waiting")
+                run_sync(set_queue_reason(job_id, hold_reason))
+                logger.info("Job %s held: %s", job_id, hold_reason)
+                return
+
             if self._get_active_job_count() >= current_admin_settings_sync().max_concurrent_jobs:
                 if not self._update_job_status(
                     job_id, JobStatus.QUEUED, allowed_from=self.WAITING_STATUSES, retry=False
@@ -422,7 +438,7 @@ class JobManager:
                 raise ValueError(f"Job {job_id} is already running")
             if self._get_active_job_count() >= (await current_admin_settings()).max_concurrent_jobs:
                 raise ValueError("Cannot regenerate report: maximum concurrent jobs reached")
-            provider = job_info.profile.settings()
+            provider = await job_profile_settings(job_info.profile)
 
             verdict = await check_budget(
                 job_id=UUID(job_id),
@@ -634,9 +650,14 @@ class JobManager:
                         self._repick_delays = None
                         return False
                     try:
-                        provider = JobProfile(
-                            profile_id=job.model_profile_id, recorded=job.llm_config or {}
-                        ).settings()
+                        provider = run_sync(
+                            job_profile_settings(
+                                JobProfile(
+                                    profile_id=job.model_profile_id,
+                                    recorded=job.llm_config or {},
+                                )
+                            )
+                        )
                     except ModelProfileUnavailableError as unavailable_error:
                         reason = str(unavailable_error)
                         run_sync(set_queue_reason(job_id, reason))

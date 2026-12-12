@@ -1,4 +1,4 @@
-"""The admin settings row and its change history."""
+"""The admin settings row, the admin's choices per model profile, and their change history."""
 
 from datetime import datetime
 from uuid import UUID
@@ -77,6 +77,7 @@ class AdminSettings(Base):
     show_job_costs: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
     )
+    default_model_profile_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
@@ -89,6 +90,35 @@ class AdminSettings(Base):
 
     def __repr__(self) -> str:
         return f"<AdminSettings(airgapped={self.airgapped})>"
+
+
+class ModelProfileChoice(Base):
+    """Whether new jobs may run on one model profile, and its models and harness.
+
+    A NULL model leaves that role to the provider's default."""
+
+    __tablename__ = "model_profile_choices"
+
+    profile_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    anthropic_chat_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    anthropic_small_fast_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    anthropic_default_sonnet_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    anthropic_default_haiku_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    anthropic_default_opus_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    harness: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
+    )
+    updated_by: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    def __repr__(self) -> str:
+        return f"<ModelProfileChoice(profile_id={self.profile_id!r}, enabled={self.enabled})>"
 
 
 class AdminSettingChange(Base):
