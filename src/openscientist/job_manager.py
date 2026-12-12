@@ -64,7 +64,12 @@ from openscientist.ntfy import (
 )
 from openscientist.orchestrator import create_job
 from openscientist.providers import provider_for
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import (
+    DEFAULT_MODEL_PROFILE_ID,
+    MODEL_ROLE_FIELDS,
+    ProviderSettings,
+    get_settings,
+)
 from openscientist.version import get_version_string
 
 logger = logging.getLogger(__name__)
@@ -84,6 +89,15 @@ def _effective_model(provider: ProviderSettings) -> str | None:
     except Exception as exc:  # provider misconfigured, unavailable, etc.
         logger.debug("Could not resolve provider model for job: %s", exc)
     return None
+
+
+def _recorded_llm_config(provider: ProviderSettings, model: str | None) -> dict[str, Any]:
+    """The models and harness a job keeps for every later run, unset roles as None."""
+    from openscientist.agent.factory import agent_class_for_provider_id
+
+    agent_cls = agent_class_for_provider_id(provider.provider_id, provider.harness)
+    roles = {field: getattr(provider, field) for field in MODEL_ROLE_FIELDS[1:]}
+    return {"model": model, **roles, "harness": agent_cls.backend.value}
 
 
 async def _load_progress(
@@ -217,6 +231,7 @@ class JobManager:
         space_group: str | None,
         llm_provider: str | None = None,
         llm_config: dict[str, Any] | None = None,
+        model_profile_id: str = DEFAULT_MODEL_PROFILE_ID,
     ) -> UUID | None:
         owner_uuid = UUID(owner_id) if owner_id else None
         try:
@@ -233,6 +248,7 @@ class JobManager:
                 space_group=space_group,
                 llm_provider=llm_provider,
                 llm_config=llm_config,
+                model_profile_id=model_profile_id,
             )
         except Exception as e:
             logger.error("Failed to create job in database: %s", e)
@@ -303,10 +319,10 @@ class JobManager:
                 f"A job may run at most {cap} iterations, and this one asks for {max_iterations}."
             )
 
-        settings = get_settings()
-        llm_provider = settings.provider.provider_id.lower()
-        model = _effective_model(settings.provider)
-        llm_config = {"model": model} if model else None
+        profile = get_settings().model_profiles[0]
+        llm_provider = profile.settings.provider_id.lower()
+        model = _effective_model(profile.settings)
+        llm_config = _recorded_llm_config(profile.settings, model)
 
         verdict = await check_budget(provider_id=llm_provider, model=model, include_unpriced=True)
         if not verdict.ok:
@@ -325,6 +341,7 @@ class JobManager:
             space_group=space_group,
             llm_provider=llm_provider,
             llm_config=llm_config,
+            model_profile_id=profile.id,
         )
 
         # Git init, file copies and the first knowledge-state save block, so
