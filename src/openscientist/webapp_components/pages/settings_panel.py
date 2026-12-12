@@ -37,6 +37,10 @@ from openscientist.settings import (
     get_settings,
 )
 from openscientist.webapp_components.components.banners import render_alert_banner
+from openscientist.webapp_components.components.common import (
+    limit_input_value,
+    render_limit_input,
+)
 from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.pages.models_section import (
     current_user_uuid,
@@ -189,20 +193,17 @@ def _render_setting_field(
     name = f"{label} ({unit})" if unit else label
     with ui.column().classes("min-w-0 gap-0"):
         if kind == "budget":
-            field = ui.number(label=name, value=None if value is None else float(value), min=0)
+            field, no_limit[column] = render_limit_input(
+                name, None if value is None else float(value)
+            )
         elif kind == "int":
-            field = ui.number(label=name, value=value, min=0, step=1)
+            field = ui.number(label=name, value=value, min=0, step=1).props("outlined dense")
         else:
-            field = ui.number(label=name, value=value, min=0)
-        field.props("outlined dense")
+            field = ui.number(label=name, value=value, min=0).props("outlined dense")
         # The before slot sits outside the outlined border, left of the input.
         with field.add_slot("before"):
             _setting_icon(column)
         numbers[column] = field.classes("w-full")
-        if kind == "budget":
-            no_limit[column] = (
-                ui.checkbox("No limit", value=value is None).props("dense").classes("mt-1")
-            )
         ui.label(f"{_description_for(column)} ({rng})").classes("text-xs text-gray-500")
         for hint in hints:
             _render_hint(hint)
@@ -338,18 +339,13 @@ def _collect(
     """The form's values keyed by column, raising ValueError naming a missing one."""
     values: dict[str, object] = {}
     for column, label, *_ in _FIELDS:
-        raw = numbers[column].value
         if column in no_limit:
-            if no_limit[column].value:
-                values[column] = None
-            elif raw is None:
-                raise ValueError(f"Enter a value for {label} or tick No limit.")
-            else:
-                values[column] = float(raw)
-        elif raw is None:
+            values[column] = limit_input_value(label, numbers[column], no_limit[column])
+            continue
+        raw = numbers[column].value
+        if raw is None:
             raise ValueError(f"Enter a value for {label}.")
-        else:
-            values[column] = int(raw) if column in _INT_COLUMNS else float(raw)
+        values[column] = int(raw) if column in _INT_COLUMNS else float(raw)
     values["airgapped"] = bool(switch.value)
     return values
 

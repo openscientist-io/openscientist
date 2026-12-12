@@ -308,6 +308,7 @@ async def send_chat_message(
     provider = await job_profile_settings(profile)
     verdict = await check_budget(
         job_id=job_id,
+        profile_id=profile.profile_id,
         provider_id=job.llm_provider,
         model=(job.llm_config or {}).get("model") or _effective_model(provider),
         include_unpriced=True,

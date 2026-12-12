@@ -48,6 +48,7 @@ def _record(
         created_at=datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
         updated_at=datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
         iteration=iteration,
+        model_profile_id="default",
         operation_type=operation_type,
         provider="anthropic",
         model="claude-opus-4-6",
@@ -213,18 +214,19 @@ def _fake_provider(total: float | None, recent: float | None) -> SimpleNamespace
     )
 
 
-async def _ledger_job(engine: AsyncEngine, cost: float) -> UUID:
-    """One deployment-wide ledger row; the test deletes the job when done."""
+async def _ledger_job(engine: AsyncEngine, cost: float, profile_id: str = "default") -> UUID:
+    """One ledger row on ``profile_id``; the test deletes the job when done."""
     from openscientist.database.models import Job
 
     async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-        job = Job(research_question="Q?")
+        job = Job(research_question="Q?", model_profile_id=profile_id)
         session.add(job)
         await session.commit()
         await session.refresh(job)
         session.add(
             CostRecord(
                 job_id=job.id,
+                model_profile_id=profile_id,
                 operation_type="discovery",
                 provider="anthropic",
                 model="m",
@@ -335,6 +337,45 @@ async def test_project_section_counts_the_ledger_when_the_billing_reports_none(
         budget._billed = None
         await reset_admin_settings_row(test_engine)
         if job_id is not None:
+            await _delete_job(test_engine, job_id)
+
+
+async def test_profile_section_shows_each_profiles_spend_and_cards(
+    test_engine: AsyncEngine,
+) -> None:
+    """Each profile's spend against its own limits, a warning card for the
+    profile past its warning and a limit card for the profile past a limit."""
+    from openscientist import budget
+    from tests.admin_row import reset_admin_settings_row, set_model_profile_choice
+
+    budget._billed = None
+    job_ids: list[UUID] = []
+    try:
+        job_ids.append(await _ledger_job(test_engine, 10.0, "default"))
+        job_ids.append(await _ledger_job(test_engine, 30.0, "capped"))
+        await set_model_profile_choice(
+            test_engine, "default", max_spend_24h_usd=20.0, warn_spend_24h_usd=5.0
+        )
+        await set_model_profile_choice(
+            test_engine, "capped", max_spend_month_usd=25.0, max_job_cost_usd=40.0
+        )
+        labels = await _render_panel_labels(_fake_provider(total=None, recent=None))
+        assert "Model Profile Budgets" in labels
+        assert "Month $30.00 of $25.00" in labels
+        assert "24 h $10.00 of $20.00" in labels
+        assert "Job cap $40.00" in labels
+        assert (
+            "⚠️ Model profile default: last 24 h spend $10.00 is at or above the warning "
+            "threshold $5.00"
+        ) in labels
+        assert any(
+            label.startswith("⚠️ Model profile capped monthly spend limit of $25.00 reached")
+            for label in labels
+        )
+    finally:
+        budget._billed = None
+        await reset_admin_settings_row(test_engine)
+        for job_id in job_ids:
             await _delete_job(test_engine, job_id)
 
 

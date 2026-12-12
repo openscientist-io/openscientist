@@ -331,7 +331,9 @@ class JobManager:
         model = _effective_model(provider)
         llm_config = _recorded_llm_config(provider, model)
 
-        verdict = await check_budget(provider_id=llm_provider, model=model, include_unpriced=True)
+        verdict = await check_budget(
+            profile_id=profile_id, provider_id=llm_provider, model=model, include_unpriced=True
+        )
         if not verdict.ok:
             raise BudgetExceededError(verdict.message or "A budget limit is reached")
         logger.info("Creating job %s in database", job_id)
@@ -442,6 +444,7 @@ class JobManager:
 
             verdict = await check_budget(
                 job_id=UUID(job_id),
+                profile_id=job_info.profile.profile_id,
                 provider_id=job_info.llm_provider or "",
                 model=job_info.llm_model or _effective_model(provider),
                 include_unpriced=True,
@@ -667,6 +670,7 @@ class JobManager:
                     verdict = run_sync(
                         check_budget(
                             job_id=UUID(job_id),
+                            profile_id=job.model_profile_id,
                             provider_id=job.llm_provider,
                             model=(job.llm_config or {}).get("model") or _effective_model(provider),
                             include_unpriced=True,
@@ -680,12 +684,21 @@ class JobManager:
                     return False
                 self._repick_delays = None
 
-                if verdict.limit in ("project_month", "project_24h"):
-                    reason = verdict.message or "A project budget limit is reached"
+                if verdict.limit in (
+                    "project_month",
+                    "project_24h",
+                    "profile_month",
+                    "profile_24h",
+                ):
+                    reason = verdict.message or "A budget limit is reached"
                     first_hold = run_sync(set_queue_reason(job_id, reason)) is None
                     logger.info("Job %s held by a budget limit: %s", job_id, reason)
                     if first_hold:
                         run_sync(_notify_budget_hold(job_id, reason))
+                    if verdict.limit in ("profile_month", "profile_24h"):
+                        # Jobs on other profiles may still start.
+                        unavailable.add(job_id)
+                        continue
                     return False
 
                 if verdict.limit == "unpriced_model":

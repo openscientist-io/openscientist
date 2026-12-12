@@ -317,6 +317,7 @@ async def test_cost_record_creation(db_session: AsyncSession, test_job: Job):
     cost = CostRecord(
         job_id=test_job.id,
         iteration=1,
+        model_profile_id="default",
         operation_type="analysis",
         provider="vertex",
         model="claude-3-5-sonnet",

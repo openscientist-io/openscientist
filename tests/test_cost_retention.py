@@ -38,6 +38,7 @@ async def test_deleting_charged_job_preserves_spend_and_exhausted_budget(
     try:
         for _ in range(2):
             await record_model_call(
+                profile_id="default",
                 job_id=str(job_id),
                 kind="discovery",
                 model="claude-sonnet-4-6",
@@ -64,7 +65,9 @@ async def test_deleting_charged_job_preserves_spend_and_exhausted_budget(
             cap = before.month if limit == "project_month" else before.last_24h
             assert cap > 0
             await set_admin_settings_row(test_engine, **{setting: cap})
-            assert (await budget.check_budget(provider_id="anthropic")).limit == limit
+            assert (
+                await budget.check_budget(profile_id=None, provider_id="anthropic")
+            ).limit == limit
             if deletion == "repository":
                 await delete_job(str(job_id), owner_id)
             else:
@@ -85,7 +88,9 @@ async def test_deleting_charged_job_preserves_spend_and_exhausted_budget(
             after = await budget.project_spend()
             assert after.ledger_month == before.ledger_month
             assert after.ledger_24h == before.ledger_24h
-            assert (await budget.check_budget(provider_id="anthropic")).limit == limit
+            assert (
+                await budget.check_budget(profile_id=None, provider_id="anthropic")
+            ).limit == limit
             async with AsyncSession(test_engine) as db:
                 retained = list(await db.scalars(select(CostRecord).where(CostRecord.id.in_(ids))))
                 assert len(retained) == 2
@@ -119,6 +124,7 @@ async def test_admin_billing_keeps_user_total_after_job_deletion(test_engine: As
     ids = []
     try:
         await record_model_call(
+            profile_id="default",
             job_id=str(job_id),
             kind="chat",
             model="claude-sonnet-4-6",
@@ -173,6 +179,7 @@ async def test_retained_costs_keep_owner_visibility_and_survive_user_deletion(
     record = CostRecord(
         job_id=job.id,
         user_id=test_user.id,
+        model_profile_id="default",
         operation_type="chat",
         provider="anthropic",
         model="claude-sonnet-4-6",
