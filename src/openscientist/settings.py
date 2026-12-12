@@ -259,6 +259,11 @@ class ProviderSettings(BaseSettings):
         alias="AWS_SECRET_ACCESS_KEY",
         description="AWS secret access key for the Bedrock provider.",
     )
+    aws_session_token: str | None = Field(
+        default=None,
+        alias="AWS_SESSION_TOKEN",
+        description="AWS session token of temporary access keys for the Bedrock provider.",
+    )
     aws_profile: str | None = Field(
         default=None,
         alias="AWS_PROFILE",
