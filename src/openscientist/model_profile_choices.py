@@ -61,8 +61,7 @@ async def seed_model_profile_choices() -> None:
         {
             "profile_id": profile.id,
             "enabled": not (airgapped and cannot_be_airgapped(profile.settings)),
-            **{field: getattr(profile.settings, field) for field in MODEL_ROLE_FIELDS},
-            "harness": profile.settings.harness,
+            **profile_choice_values(profile),
         }
         for profile in profiles
     ]
@@ -148,6 +147,15 @@ def accepted_harnesses(provider_id: str) -> tuple[str, ...]:
     return tuple(accepted)
 
 
+def profile_choice_values(profile: ModelProfile) -> dict[str, str | None]:
+    """The models and harness a profile declares, which its choices start from."""
+    values: dict[str, str | None] = {
+        field: getattr(profile.settings, field) for field in MODEL_ROLE_FIELDS
+    }
+    values["harness"] = profile.settings.harness
+    return values
+
+
 def choice_values(choice: ModelProfileChoice) -> dict[str, str | None]:
     """A stored choice's models and harness keyed by field."""
     values: dict[str, str | None] = {field: getattr(choice, field) for field in MODEL_ROLE_FIELDS}
@@ -185,9 +193,16 @@ def choice_refusal(
             return format_error
     if not enabled:
         return None
-    settings = profile.settings.model_copy(update=dict(values))
-    if config_errors := provider_cls.config_errors(settings):
-        return f"Model profile {profile.id} is not fully configured: {' '.join(config_errors)}"
+    return enable_refusal(
+        profile.id, profile.settings.model_copy(update=dict(values)), airgapped=airgapped
+    )
+
+
+def enable_refusal(profile_id: str, settings: ProviderSettings, *, airgapped: bool) -> str | None:
+    """Why jobs cannot run on ``settings``, None when its configuration is complete
+    and, while air-gap is on, air-gapped."""
+    if config_errors := provider_class(settings.provider_id).config_errors(settings):
+        return f"Model profile {profile_id} is not fully configured: {' '.join(config_errors)}"
     if airgapped and cannot_be_airgapped(settings):
-        return f"Model profile {profile.id} cannot be air-gapped, and air-gap is on"
+        return f"Model profile {profile_id} cannot be air-gapped, and air-gap is on"
     return None
