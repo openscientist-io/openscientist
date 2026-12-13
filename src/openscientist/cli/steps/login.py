@@ -1,11 +1,12 @@
-"""The login method: the OAuth client pairs, the dev mock login, and the bootstrap admins."""
+"""The login method: the OAuth client pairs, the OpenID Connect issuer, the dev mock login, and the bootstrap admins."""
 
 from __future__ import annotations
 
 from openscientist.cli.step import Question, Step
-from openscientist.settings import is_local_http_url
+from openscientist.settings import is_local_http_url, is_secure_or_local_url
 
 _OAUTH_PROVIDERS = ("google", "github", "orcid")
+_OIDC_ENVS = ("OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET")
 
 
 class LoginStep(Step):
@@ -36,6 +37,37 @@ class LoginStep(Step):
                     kind="secret",
                 )
             )
+        questions.extend(
+            [
+                Question.for_env(
+                    key="login.oidc_issuer_url",
+                    env="OIDC_ISSUER_URL",
+                    file="env",
+                    kind="text",
+                    help="optional. an OpenID Connect issuer, for Keycloak "
+                    "https://<host>/realms/<realm>",
+                ),
+                Question.for_env(
+                    key="login.oidc_client_id",
+                    env="OIDC_CLIENT_ID",
+                    file="env",
+                    kind="text",
+                    help=f"register the callback {base_url}/auth/oidc/callback with the issuer",
+                ),
+                Question.for_env(
+                    key="login.oidc_client_secret",
+                    env="OIDC_CLIENT_SECRET",
+                    file="env",
+                    kind="secret",
+                ),
+                Question.for_env(
+                    key="login.oidc_display_name",
+                    env="OIDC_DISPLAY_NAME",
+                    file="env",
+                    kind="text",
+                ),
+            ]
+        )
         # A current dev-mode value stays asked, so a public base URL can turn it off.
         if is_local_http_url(base_url) or self._dev_mode_on(answers):
             questions.append(
@@ -67,6 +99,18 @@ class LoginStep(Step):
                     f"{provider.upper()}_CLIENT_ID and {provider.upper()}_CLIENT_SECRET "
                     "must both be set or both left empty."
                 )
+        oidc = {env: values.get(env, "") for env in _OIDC_ENVS}
+        if any(oidc.values()):
+            errors.extend(
+                f"{env} is required for the OpenID Connect login."
+                for env, value in oidc.items()
+                if not value
+            )
+        issuer = oidc["OIDC_ISSUER_URL"]
+        if issuer and not is_secure_or_local_url(issuer):
+            errors.append(
+                f"OIDC_ISSUER_URL must use https unless it is on this machine, it is {issuer!r}."
+            )
         # An empty base URL is the wizard's default, which is local.
         base_url = values.get("OPENSCIENTIST_BASE_URL") or "http://localhost:8080"
         local = is_local_http_url(base_url)
@@ -79,19 +123,21 @@ class LoginStep(Step):
             if local:
                 errors.append(
                     "Configure at least one login method: an OAuth client pair "
-                    "(Google, GitHub or ORCID) or the development mock login "
-                    "(OPENSCIENTIST_DEV_MODE=true)."
+                    "(Google, GitHub or ORCID), an OpenID Connect issuer or the "
+                    "development mock login (OPENSCIENTIST_DEV_MODE=true)."
                 )
             else:
                 errors.append(
                     "Configure at least one login method: an OAuth client pair "
-                    "(Google, GitHub or ORCID)."
+                    "(Google, GitHub or ORCID) or an OpenID Connect issuer."
                 )
         return errors
 
     @staticmethod
     def _has_login_method(values: dict[str, str]) -> bool:
         if any(values.get(f"{provider.upper()}_CLIENT_ID", "") for provider in _OAUTH_PROVIDERS):
+            return True
+        if values.get("OIDC_CLIENT_ID", ""):
             return True
         return LoginStep._dev_mode_on(values)
 
@@ -110,6 +156,8 @@ class LoginStep(Step):
         for provider in _OAUTH_PROVIDERS:
             envs.add(f"{provider.upper()}_CLIENT_ID")
             envs.add(f"{provider.upper()}_CLIENT_SECRET")
+        envs.update(_OIDC_ENVS)
+        envs.add("OIDC_DISPLAY_NAME")
         envs.add("OPENSCIENTIST_DEV_MODE")
         envs.add("BOOTSTRAP_ADMIN_EMAILS")
         return frozenset(envs)

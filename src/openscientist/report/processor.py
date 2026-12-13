@@ -81,23 +81,3 @@ def _resolve_image_src(image: JobFile, use_base64: bool) -> str:
         src = image.path.as_uri()
     image.close()
     return src
-
-
-def strip_figure_tags(markdown: str) -> str:
-    """Replace ``{{figure:...}}`` tags with plain-text captions.
-
-    Used for the fpdf2 fallback renderer which has no image support.
-
-    Args:
-        markdown: Raw markdown with figure tags.
-
-    Returns:
-        Markdown with tags replaced by ``[Figure: caption]`` text.
-    """
-
-    def _replace_tag(match: re.Match[str]) -> str:
-        params = _parse_params(match.group("params"))
-        caption = params.get("caption", match.group("filename"))
-        return f"\n\n[Figure: {caption}]\n\n"
-
-    return _FIGURE_TAG_RE.sub(_replace_tag, markdown)
