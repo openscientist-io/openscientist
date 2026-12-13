@@ -7,14 +7,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
@@ -22,8 +22,10 @@ from openscientist.database.models import Job, Session, User
 from openscientist.job.types import STOPPED_BY_USER
 from openscientist.job_manager import JobManager
 from openscientist.webapp_components.pages.job_detail import job_detail_page
+from openscientist.webapp_components.pages.jobs_list import jobs_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage, fire_clicks
+from tests.webapp.test_dialogs_prerendered import _fire_table_event, _owned_table
 
 STOP = "Stop and write report"
 CANCEL = "Cancel without report"
@@ -258,3 +260,91 @@ async def test_an_ended_job_s_bin_popup_only_deletes(
     with client:
         titles = {e.text for e in client.elements.values() if isinstance(e, ui.label)}
     assert "Delete job" in titles
+
+
+@pytest.fixture
+def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The messages the page shows through ``ui.notify``."""
+    shown: list[str] = []
+    monkeypatch.setattr(ui, "notify", lambda message, **_kwargs: shown.append(str(message)))
+    return shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [STOP, CANCEL])
+async def test_a_job_that_ended_while_the_popup_was_open_is_left_as_it_ended(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    make_job: MakeJob,
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+    notices: list[str],
+    choice: str,
+) -> None:
+    job = await make_job("running")
+    client = await _served(served_page, job)
+    rows = await _open_popup(client, monkeypatch)
+    async with AsyncSession(test_engine) as db:
+        await db.execute(
+            update(Job).where(Job.id == UUID(job["job_id"])).values(status="completed")
+        )
+        await db.commit()
+
+    await fire_clicks(rows[choice], client, monkeypatch)
+
+    assert notices == ["This job has already ended."]
+    row = await _row(test_engine, job)
+    assert row.status == "completed"
+    assert row.stop_request is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("choice", "method", "message"),
+    [
+        (STOP, "finish_early", "Failed to stop the job. Please try again."),
+        (CANCEL, "cancel_job", "Failed to cancel the job. Please try again."),
+    ],
+)
+async def test_a_stop_or_cancel_that_fails_tells_the_owner_and_keeps_the_job_running(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    make_job: MakeJob,
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+    notices: list[str],
+    choice: str,
+    method: str,
+    message: str,
+) -> None:
+    job = await make_job("running")
+    client = await _served(served_page, job)
+    rows = await _open_popup(client, monkeypatch)
+    monkeypatch.setattr(
+        web_app._state.job_manager, method, AsyncMock(side_effect=RuntimeError("database gone"))
+    )
+
+    await fire_clicks(rows[choice], client, monkeypatch)
+
+    assert notices == [message]
+    assert (await _row(test_engine, job)).status == "running"
+
+
+@pytest.mark.asyncio
+async def test_cancelling_from_the_jobs_list_refreshes_the_row(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    make_job: MakeJob,
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = await make_job("running")
+    client, _sent = await served_page(job["token"], jobs_page, lambda _client: None)
+    table = _owned_table(client)
+
+    await _fire_table_event(table, "deleteJob", job["job_id"], client)
+    await fire_clicks(_rows(client)[CANCEL], client, monkeypatch)
+
+    assert (await _row(test_engine, job)).status == "cancelled"
+    [listed] = [row for row in table.rows if row["job_id"] == job["job_id"]]
+    assert listed["status"] == "cancelled"

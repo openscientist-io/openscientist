@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select, text
@@ -37,6 +37,7 @@ class _Agent:
     hold_report: bool = False
     iteration_prompts: list[str] = field(default_factory=list)
     report_turns: list[tuple[str, bool]] = field(default_factory=list)
+    on_cut: str = "end"
     held: asyncio.Event = field(default_factory=asyncio.Event)
     release: asyncio.Event = field(default_factory=asyncio.Event)
     cut: asyncio.Event = field(default_factory=asyncio.Event)
@@ -61,7 +62,27 @@ class _Agent:
             await self.release.wait()
         except asyncio.CancelledError:
             self.cut.set()
+            if self.on_cut == "crash":
+                raise RuntimeError("the harness crashed as it was cut") from None
+            if self.on_cut == "hang":
+                await self.release.wait()
+                return
             raise
+
+
+@dataclass
+class _SelfStoppingAgent(_Agent):
+    """A fake agent whose first iteration asks for the stop just before it returns."""
+
+    manager: JobManager | None = None
+    job_id: str = ""
+
+    async def run_iteration(self, prompt: str, reset_session: bool = False) -> IterationResult:
+        result = await super().run_iteration(prompt, reset_session)
+        if self.manager is not None and self.iteration_prompts and not self.report_turns:
+            await self.manager.finish_early(self.job_id, STOPPED_BY_USER)
+            self.manager = None
+        return result
 
 
 def _executor(agent: _Agent) -> MagicMock:
@@ -225,6 +246,110 @@ class TestStopAndWriteReport:
         await manager.finish_early(run.job_id, STOPPED_BY_USER)
         with pytest.raises(ValueError, match="already stopping to write its report"):
             await manager.finish_early(run.job_id, STOPPED_BY_USER)
+
+    async def test_a_stop_during_the_first_iteration_reports_that_none_completed(
+        self, run: DiscoveryRun, manager: JobManager
+    ) -> None:
+        await _configure(run, max_iterations=3)
+        agent = _Agent(run.job_dir, hold=1)
+        task = _start(run, agent)
+        await asyncio.wait_for(agent.held.wait(), timeout=15.0)
+
+        await manager.finish_early(run.job_id, STOPPED_BY_USER)
+        result = await asyncio.wait_for(task, timeout=30.0)
+
+        assert result["status"] == "completed"
+        assert agent.cut.is_set()
+        row = await _row(run)
+        assert row.stop_note == "Stopped by the user before any of its 3 iterations completed."
+        assert (run.job_dir / "final_report.md").is_file()
+
+    async def test_a_stop_that_lands_as_an_iteration_ends_skips_the_rest(
+        self, run: DiscoveryRun, manager: JobManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The in-turn watch never polls, so only the check after the iteration sees the stop.
+        monkeypatch.setattr(discovery, "_STOP_POLL_SECONDS", 3600.0)
+        await _configure(run, max_iterations=3)
+        agent = _SelfStoppingAgent(run.job_dir, manager=manager, job_id=run.job_id)
+        result = await asyncio.wait_for(_start(run, agent), timeout=30.0)
+
+        assert result["status"] == "completed"
+        assert not agent.cut.is_set()
+        assert len(agent.iteration_prompts) == 1
+        row = await _row(run)
+        assert row.stop_note == "Stopped by the user after iteration 1 of 3."
+        [(report_prompt, _)] = agent.report_turns
+        assert report_prompt.startswith("The investigation ended before")
+
+    @pytest.mark.parametrize("on_cut", ["hang", "crash"])
+    async def test_a_harness_that_misbehaves_when_cut_still_gets_its_report(
+        self,
+        run: DiscoveryRun,
+        manager: JobManager,
+        monkeypatch: pytest.MonkeyPatch,
+        on_cut: str,
+    ) -> None:
+        monkeypatch.setattr(discovery, "_INTERRUPT_GRACE_SECONDS", 0.2)
+        await _configure(run, max_iterations=3)
+        agent = _Agent(run.job_dir, hold=2, on_cut=on_cut)
+        task = _start(run, agent)
+        await asyncio.wait_for(agent.held.wait(), timeout=15.0)
+
+        await manager.finish_early(run.job_id, STOPPED_BY_USER)
+        try:
+            result = await asyncio.wait_for(task, timeout=30.0)
+        finally:
+            agent.release.set()
+
+        assert result["status"] == "completed"
+        row = await _row(run)
+        assert row.stop_note == (
+            "Stopped by the user after iteration 1 of 3, interrupting iteration 2."
+        )
+        assert (run.job_dir / "final_report.md").is_file()
+
+    async def test_cancelling_the_loop_mid_turn_cuts_the_harness_turn(
+        self, run: DiscoveryRun
+    ) -> None:
+        await _configure(run, max_iterations=3)
+        agent = _Agent(run.job_dir, hold=1)
+        task = _start(run, agent)
+        await asyncio.wait_for(agent.held.wait(), timeout=15.0)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=15.0)
+
+        await asyncio.wait_for(agent.cut.wait(), timeout=5.0)
+        assert agent.report_turns == []
+
+    @pytest.mark.parametrize(
+        ("status", "refusal"),
+        [
+            ("pending", "This job has not started, so it has no findings to report yet."),
+            ("queued", "This job has not started, so it has no findings to report yet."),
+            ("completed", "This job has already ended."),
+            ("failed", "This job has already ended."),
+            ("cancelled", "This job has already ended."),
+        ],
+    )
+    async def test_a_stop_is_refused_for_a_job_that_is_not_iterating(
+        self, run: DiscoveryRun, manager: JobManager, status: str, refusal: str
+    ) -> None:
+        async with run.engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE jobs SET status = :status WHERE id = :job"),
+                {"status": status, "job": run.job_id},
+            )
+
+        with pytest.raises(ValueError, match=refusal):
+            await manager.finish_early(run.job_id, STOPPED_BY_USER)
+        assert (await _row(run)).stop_request is None
+
+    async def test_a_stop_for_a_missing_job_is_refused(self, manager: JobManager) -> None:
+        job_id = str(uuid4())
+        with pytest.raises(ValueError, match=f"Job {job_id} not found"):
+            await manager.finish_early(job_id, STOPPED_BY_USER)
 
 
 class TestCancel:
