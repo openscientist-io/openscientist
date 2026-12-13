@@ -16,6 +16,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, APIKey, Session, User
+from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE
 from openscientist.webapp_components.pages.api_keys import api_keys_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
@@ -55,12 +56,51 @@ def _key_ids(client: Client) -> set[str]:
     return {str(row["id"]) for table in tables for row in table.rows}
 
 
+def _search_box(client: Client) -> ui.input:
+    return next(
+        e
+        for e in client.elements.values()
+        if isinstance(e, ui.input) and str(e.props.get("placeholder")).startswith("Search keys")
+    )
+
+
 @pytest.mark.asyncio
 async def test_the_first_html_already_holds_the_users_own_keys(
     database: Forwarder, key_holders: dict[str, str], served_page: ServedPage
 ) -> None:
-    _, sent = await served_page(key_holders["user_token"], api_keys_page, _key_ids)
+    client, sent = await served_page(key_holders["user_token"], api_keys_page, _key_ids)
     assert sent == {key_holders["user_key"]}
+    assert _search_box(client).visible
+
+
+@pytest.mark.asyncio
+async def test_a_user_without_keys_gets_no_search_box(
+    database: Forwarder,
+    key_holders: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(APIKey).where(APIKey.id == UUID(key_holders["user_key"])))
+        await db.commit()
+    client, sent = await served_page(key_holders["user_token"], api_keys_page, _key_ids)
+    assert sent == set()
+    assert not _search_box(client).visible
+
+
+@pytest.mark.asyncio
+async def test_a_search_matching_no_key_keeps_the_box_and_says_so(
+    database: Forwarder, key_holders: dict[str, str]
+) -> None:
+    async with user_simulation(root=api_keys_page) as browser:
+        browser.http_client.cookies.set("session_token", key_holders["user_token"])
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        assert browser.client is not None
+        search = _search_box(browser.client)
+        search.set_value("no-such-key")
+        await browser.should_see(NO_MATCH_MESSAGE, retries=50)
+        assert search.visible
 
 
 @pytest.mark.asyncio

@@ -89,6 +89,7 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
     google_enabled = bool(settings.auth.google_client_id)
     github_enabled = bool(settings.auth.github_client_id)
     orcid_enabled = bool(settings.auth.orcid_client_id)
+    oidc_enabled = bool(settings.auth.oidc_client_id)
     mock_enabled = is_mock_auth_enabled()
 
     # Show token error banner if present
@@ -211,6 +212,24 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
                     )
                     ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
                     ui.label("Continue with ORCID")
+
+            if oidc_enabled:
+                with (
+                    ui.button(
+                        on_click=lambda: ui.navigate.to(
+                            _sign_in_url("/auth/oidc/login", next_target)
+                        )
+                    )
+                    .classes("w-full login-btn")
+                    .style(
+                        "background-color: #334155; color: white; "
+                        "justify-content: flex-start; padding-left: 12px;"
+                    ),
+                    ui.row().classes("items-center w-full"),
+                ):
+                    ui.icon("key", size="20px")
+                    ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
+                    ui.label(f"Continue with {settings.auth.oidc_display_name}")
 
             # Mock OAuth buttons (dev mode only)
             if mock_enabled:
