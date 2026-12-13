@@ -152,7 +152,7 @@ A table over a database list that can grow uses `PagedTable` from `openscientist
 
 ### Table Search
 
-Every table has the search box from `render_table_search` in `openscientist.webapp_components.components.common` directly above it. `PagedTable` renders it itself. A table fetched from the database passes `on_search` and matches with `contains` from `openscientist.database.search`, which escapes `%` and `_`. Each searched column needs a trigram index (`gin_trgm_ops`), and a search across a join is a `union` of one select per table so each table uses its own index. A table whose rows are all in the browser binds its filter to the box instead.
+Every table has the search box from `render_table_search` in `openscientist.webapp_components.components.common` directly above it. The box starts hidden, and the page shows it only while the unfiltered list has rows, so an empty list offers nothing to search. `PagedTable` renders and shows it itself. A table fetched from the database passes `on_search` and matches with `contains` from `openscientist.database.search`, which escapes `%` and `_`. Each searched column needs a trigram index (`gin_trgm_ops`), and a search across a join is a `union` of one select per table so each table uses its own index. A table whose rows are all in the browser binds its filter to the box instead.
 
 ### Field Rows
 

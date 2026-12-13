@@ -37,6 +37,10 @@ def _head() -> list[str]:
         "",  # GITHUB_CLIENT_SECRET
         "",  # ORCID_CLIENT_ID
         "",  # ORCID_CLIENT_SECRET
+        "",  # OIDC_ISSUER_URL
+        "",  # OIDC_CLIENT_ID
+        "",  # OIDC_CLIENT_SECRET
+        "",  # OIDC_DISPLAY_NAME
         "true",  # OPENSCIENTIST_DEV_MODE
         "",  # BOOTSTRAP_ADMIN_EMAILS
         "",  # OPENSCIENTIST_AIRGAPPED

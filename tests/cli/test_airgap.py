@@ -11,7 +11,7 @@ from tests.cli.conftest import env_value
 
 runner = CliRunner()
 
-_LOGIN = ["", "", "", "", "", "", "true", ""]
+_LOGIN = ["", "", "", "", "", "", "", "", "", "", "true", ""]
 
 
 def test_airgap_offered_for_a_proxied_provider(checkout: Path):

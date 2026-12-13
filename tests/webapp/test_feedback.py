@@ -124,12 +124,22 @@ async def test_an_admin_reads_feedback_and_marks_it_read(
         await browser.should_see("Line one\nLine two", retries=50)
         await browser.should_see("Grace Sender")
         await browser.should_see("New")
+        await browser.should_see(kind=ui.input)
         browser.find(kind=ui.button, content="Mark as read").click()
         await browser.should_see(kind=ui.button, content="Mark as unread", retries=50)
 
     [stored] = await _stored(test_engine)
     assert stored.read_at is not None
     assert stored.read_by == people.admin
+
+
+@pytest.mark.asyncio
+async def test_the_panel_offers_no_search_box_without_feedback(people: _People) -> None:
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("No feedback yet.", retries=50)
+        await browser.should_not_see(kind=ui.input)
 
 
 @pytest.mark.asyncio

@@ -259,9 +259,11 @@ def _shared_rows(
 
 @dataclass
 class _JobList:
-    """A tab's jobs table, with the empty state and the load error that take its place."""
+    """A tab's jobs table, with its search box, and the empty state and the load
+    error that take its place."""
 
     table: ui.table
+    search: ui.input
     empty: ui.element
     error: ui.label
     noun: str
@@ -285,6 +287,7 @@ class _JobList:
             self.table.rows = rows
             self.table.update()
         self.table.set_visibility(bool(rows))
+        self.search.set_visibility(bool(rows))
         self.empty.set_visibility(not rows)
         self.error.set_visibility(False)
 
@@ -298,6 +301,7 @@ class _JobList:
             self.error.set_text(f"Couldn't load {self.noun}. Retrying.")
         self.error.set_visibility(True)
         self.table.set_visibility(bool(self.table.rows))
+        self.search.set_visibility(bool(self.table.rows))
         self.empty.set_visibility(False)
 
 
@@ -389,14 +393,14 @@ async def _show_delete_dialog(
     *,
     job_id: str,
     job_manager: Any,
-    on_deleted: Callable[[], Awaitable[None] | None],
+    on_changed: Callable[[], Awaitable[None] | None],
 ) -> None:
-    """Open the delete confirmation dialog when the caller owns the job the
-    event names, and refresh the table on success. A missing job and another
-    user's job both open nothing, so the event reveals neither."""
+    """Open the bin popup when the caller owns the job the event names, and
+    refresh the table once the job ends or is deleted. A missing job and
+    another user's job both open nothing, so the event reveals neither."""
     if await owned_job_for_caller(job_id, get_current_user_id()) is None:
         return
-    dialog = render_delete_dialog(job_id, job_manager, on_deleted=on_deleted)
+    dialog = render_delete_dialog(job_id, job_manager, on_deleted=on_changed, on_ended=on_changed)
     await dialog.open()
 
 
@@ -451,7 +455,9 @@ async def jobs_page() -> None:
                 .props(f"lang={DEFAULT_LANGUAGE}")
             )
             my_jobs_table.bind_filter_from(my_jobs_search, "value")
-            my_jobs = _JobList(my_jobs_table, my_jobs_empty, my_jobs_error, "your jobs")
+            my_jobs = _JobList(
+                my_jobs_table, my_jobs_search, my_jobs_empty, my_jobs_error, "your jobs"
+            )
             my_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
             my_jobs_table.add_slot("body-cell-question", render_question_slot())
             my_jobs_table.add_slot("body-cell-status", render_status_cell_slot())
@@ -473,7 +479,7 @@ async def jobs_page() -> None:
                 lambda e: _show_delete_dialog(
                     job_id=e.args,
                     job_manager=job_manager,
-                    on_deleted=refresh_my_jobs_table,
+                    on_changed=refresh_my_jobs_table,
                 ),
             )
 
@@ -501,7 +507,11 @@ async def jobs_page() -> None:
             )
             shared_jobs_table.bind_filter_from(shared_jobs_search, "value")
             shared_jobs = _JobList(
-                shared_jobs_table, shared_jobs_empty, shared_jobs_error, "the shared jobs"
+                shared_jobs_table,
+                shared_jobs_search,
+                shared_jobs_empty,
+                shared_jobs_error,
+                "the shared jobs",
             )
             shared_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
             shared_jobs_table.add_slot("body-cell-question", render_question_slot())
@@ -523,7 +533,7 @@ async def jobs_page() -> None:
                 lambda e: _show_delete_dialog(
                     job_id=e.args,
                     job_manager=job_manager,
-                    on_deleted=refresh_shared_jobs_table,
+                    on_changed=refresh_shared_jobs_table,
                 ),
             )
 

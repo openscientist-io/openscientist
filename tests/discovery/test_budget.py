@@ -7,39 +7,29 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from openscientist import admin_settings as admin_settings_mod
 from openscientist.agent.base import AbstractAgent, IterationResult, TurnOutcome
-from openscientist.database.models import CostRecord, Job, User
-from openscientist.database.session import get_admin_session
+from openscientist.database.models import CostRecord, Job
 from openscientist.exec_broker import create_exec_broker_app
 from openscientist.exec_broker_client import ask_budget
-from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
 from openscientist.orchestrator import discovery
 from openscientist.orchestrator.discovery import run_discovery_async
 from openscientist.orchestrator.report import _begin_report_phase, _ReportOutcome
 from openscientist.providers.base import Provider
-from openscientist.settings import clear_settings_cache
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
-from tests.db_logins import ADMIN_PASSWORD, login_url
-from tests.helpers import DEFAULT_JOB_PROFILE
+from tests.discovery.conftest import MODEL, DiscoveryRun, committed
 from tests.test_budget import billing_patch
-
-MODEL = "claude-sonnet-4-6"
-_LOGIN_PASSWORD = "budget-test-login"
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -52,114 +42,7 @@ async def admin_settings_row(test_engine: AsyncEngine):
         await reset_admin_settings_row(test_engine)
 
 
-@asynccontextmanager
-async def committed(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
-    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-        yield session
-
-
-class _Run:
-    """A running job and the environment of its container, on a real database."""
-
-    def __init__(self, job_id: str, job_dir: Path, engine: AsyncEngine) -> None:
-        self.job_id = job_id
-        self.job_dir = job_dir
-        self.engine = engine
-
-
-@pytest_asyncio.fixture
-async def run(
-    test_engine: AsyncEngine,
-    test_database_url: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[_Run]:
-    """A job already running, a container login for it, and the environment a
-    container would have, so the loop's database writes run through RLS."""
-    async with committed(test_engine) as session:
-        owner = User(email=f"owner-{uuid4().hex[:12]}@example.com", name="Owner")
-        session.add(owner)
-        await session.flush()
-        job = Job(
-            owner_id=owner.id,
-            research_question="Q?",
-            status="running",
-            max_iterations=2,
-            llm_provider="anthropic",
-            llm_config={"model": MODEL},
-        )
-        session.add(job)
-        await session.commit()
-        job_id = str(job.id)
-        owner_id = owner.id
-
-    job_dir = tmp_path / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-
-    role = f"agent_{uuid4().hex}"
-    async with test_engine.begin() as conn:
-        await conn.execute(
-            text(
-                f"CREATE ROLE {role} LOGIN PASSWORD '{_LOGIN_PASSWORD}' IN ROLE openscientist_agent"
-            )
-        )
-        await conn.execute(
-            text("INSERT INTO agent_job_roles (role_name, job_id) VALUES (:role, :job)"),
-            {"role": role, "job": job_id},
-        )
-
-    monkeypatch.setenv("DATABASE_URL", login_url(test_database_url, role, _LOGIN_PASSWORD))
-    monkeypatch.setenv(
-        "ADMIN_DATABASE_URL", login_url(test_database_url, "openscientist_admin", ADMIN_PASSWORD)
-    )
-    monkeypatch.setenv(
-        "OPENSCIENTIST_EXEC_TOKEN",
-        issue_run_credentials(
-            job_id, role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
-        ).exec_token,
-    )
-    monkeypatch.setenv("OPENSCIENTIST_MODEL", MODEL)
-    clear_settings_cache()
-    try:
-        yield _Run(job_id, job_dir, test_engine)
-    finally:
-        revoke_run_credentials(role)
-        monkeypatch.undo()
-        clear_settings_cache()
-        async with test_engine.begin() as conn:
-            await conn.execute(
-                text("DELETE FROM agent_job_roles WHERE role_name = :role"), {"role": role}
-            )
-            await conn.execute(text(f"DROP ROLE {role}"))
-            await conn.execute(
-                text("DELETE FROM cost_records WHERE job_id = :job"), {"job": job_id}
-            )
-            await conn.execute(text("DELETE FROM jobs WHERE id = :job"), {"job": job_id})
-            await conn.execute(text("DELETE FROM users WHERE id = :user"), {"user": owner_id})
-
-
-@pytest.fixture
-def ask_via_broker(run: _Run, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The loop's ask reaches the real broker app over an ASGI transport."""
-    app = create_exec_broker_app(manager=lambda: MagicMock())
-    monkeypatch.setattr(
-        discovery, "ask_budget", partial(ask_budget, transport=httpx.ASGITransport(app=app))
-    )
-
-
-@pytest.fixture
-def admin_settings_reader(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The settings row read through the admin login, the way the web process can."""
-
-    @asynccontextmanager
-    async def _ctx():
-        async with get_admin_session() as session:
-            yield session
-
-    monkeypatch.setattr(admin_settings_mod, "get_session_ctx", _ctx)
-
-
-def _executor(run: _Run, growing: bool = False) -> MagicMock:
+def _executor(run: DiscoveryRun, growing: bool = False) -> MagicMock:
     """A fake agent whose turns complete at once; with ``growing`` each turn
     writes the cost row the LLM proxy would have, so the next check sees it."""
     executor = MagicMock()
@@ -184,7 +67,9 @@ def _executor(run: _Run, growing: bool = False) -> MagicMock:
     return executor
 
 
-async def _proxy_row(run: _Run, *, input_tokens: int, output_tokens: int, cost: float) -> None:
+async def _proxy_row(
+    run: DiscoveryRun, *, input_tokens: int, output_tokens: int, cost: float
+) -> None:
     """The cost row the LLM proxy writes for a forwarded call, on the test engine."""
     async with committed(run.engine) as session:
         session.add(
@@ -211,6 +96,7 @@ def _report_phase(written: bool = True) -> AsyncMock:
         job_dir: Path,
         research_question: str,
         description: str | None,
+        **_: bool,
     ) -> _ReportOutcome:
         await _begin_report_phase(job_dir)
         return _ReportOutcome(success=written, error="")
@@ -219,7 +105,7 @@ def _report_phase(written: bool = True) -> AsyncMock:
 
 
 async def _run_discovery(
-    run: _Run, executor: MagicMock, *, report_written: bool = True
+    run: DiscoveryRun, executor: MagicMock, *, report_written: bool = True
 ) -> dict[str, str]:
     """run_discovery_async with the agent and the report phase faked."""
     with (
@@ -236,7 +122,7 @@ async def _run_discovery(
         return await run_discovery_async(run.job_dir)
 
 
-async def _row(run: _Run) -> dict[str, str | None]:
+async def _row(run: DiscoveryRun) -> dict[str, str | None]:
     async with committed(run.engine) as session:
         job = (await session.execute(select(Job).where(Job.id == UUID(run.job_id)))).scalar_one()
     return {
@@ -247,7 +133,7 @@ async def _row(run: _Run) -> dict[str, str | None]:
     }
 
 
-async def _set_status(run: _Run, status: str) -> None:
+async def _set_status(run: DiscoveryRun, status: str) -> None:
     async with run.engine.begin() as conn:
         await conn.execute(
             text("UPDATE jobs SET status = :status WHERE id = :job"),
@@ -255,7 +141,7 @@ async def _set_status(run: _Run, status: str) -> None:
         )
 
 
-async def _set_column(run: _Run, column: str, value: str) -> None:
+async def _set_column(run: DiscoveryRun, column: str, value: str) -> None:
     async with run.engine.begin() as conn:
         await conn.execute(
             text(f"UPDATE jobs SET {column} = :value WHERE id = :job"),
@@ -263,7 +149,7 @@ async def _set_column(run: _Run, column: str, value: str) -> None:
         )
 
 
-async def _wait_for_status(run: _Run, status: str, timeout: float = 15.0) -> None:
+async def _wait_for_status(run: DiscoveryRun, status: str, timeout: float = 15.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         async with committed(run.engine) as session:
@@ -274,7 +160,7 @@ async def _wait_for_status(run: _Run, status: str, timeout: float = 15.0) -> Non
     raise AssertionError(f"the job never reached {status}")
 
 
-async def _cost_row(run: _Run, cost: float) -> None:
+async def _cost_row(run: DiscoveryRun, cost: float) -> None:
     async with committed(run.engine) as session:
         session.add(
             CostRecord(
@@ -295,7 +181,7 @@ class TestDiscoveryBudgetGate:
     """Every situation the loop can be in, against every answer the check gets."""
 
     async def test_allowed_iterations_run_and_the_job_completes_without_a_note(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         executor = _executor(run)
         result = await _run_discovery(run, executor)
@@ -306,7 +192,7 @@ class TestDiscoveryBudgetGate:
         assert row["stop_note"] is None
 
     async def test_a_job_cap_stops_the_first_iteration_and_the_report_still_runs(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         await _cost_row(run, 10.0)
         await set_admin_settings_row(run.engine, max_job_cost_usd=5.0)
@@ -320,7 +206,7 @@ class TestDiscoveryBudgetGate:
         assert "Job cost limit" in row["stop_note"]
 
     async def test_a_project_month_stops_a_later_iteration(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         """Iteration 1's ledger row spends past the limit, so the iteration-2
         check stops the run."""
@@ -336,7 +222,7 @@ class TestDiscoveryBudgetGate:
         assert "Project monthly spend limit" in row["stop_note"]
 
     async def test_a_project_24h_stops_a_later_iteration(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         with billing_patch(total=0.0, recent=0.0):
             await set_admin_settings_row(run.engine, max_project_spend_24h_usd=0.5)
@@ -349,7 +235,7 @@ class TestDiscoveryBudgetGate:
         assert "Project 24-hour spend limit" in row["stop_note"]
 
     async def test_a_coinvestigate_resume_flows_into_the_next_iteration_check(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         # The job pauses between iterations for the user's feedback.
         await _set_column(run, "investigation_mode", "coinvestigate")
@@ -371,7 +257,7 @@ class TestDiscoveryBudgetGate:
 
     async def test_the_check_window_exhausts_and_the_job_stops_with_the_note(
         self,
-        run: _Run,
+        run: DiscoveryRun,
         admin_settings_reader: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -396,7 +282,7 @@ class TestDiscoveryBudgetGate:
 
     async def test_an_authentication_refusal_stops_at_once(
         self,
-        run: _Run,
+        run: DiscoveryRun,
         ask_via_broker: None,
         admin_settings_reader: None,
         monkeypatch: pytest.MonkeyPatch,
@@ -415,7 +301,7 @@ class TestDiscoveryBudgetGate:
         assert "could not be checked" in row["stop_note"]
 
     async def test_a_call_refused_mid_iteration_stops_the_run_and_the_report_still_runs(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         """The iteration's first call spends past the cap, the proxy refuses the
         next one, and the agent ends the turn failed."""
@@ -441,7 +327,7 @@ class TestDiscoveryBudgetGate:
         assert row["stop_note"] == ("Job cost limit of $0.50 reached: the job has spent $1.00.")
 
     async def test_a_job_stopped_by_its_cost_limit_writes_its_report_past_agent_plot_metadata(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         """The proxy refuses the iteration's call at the job's cost limit, and the
         report phase that follows reads plot metadata the agent wrote itself, with
@@ -457,7 +343,7 @@ class TestDiscoveryBudgetGate:
         report_prompts: list[str] = []
 
         async def turn(prompt: str, reset_session: bool = False) -> IterationResult:
-            if prompt.startswith("All iterations are complete."):
+            if prompt.startswith("The investigation ended before all its planned iterations ran."):
                 report_prompts.append(prompt)
                 (run.job_dir / "final_report.md").write_text("# Report\n", encoding="utf-8")
                 return IterationResult(
@@ -487,7 +373,7 @@ class TestDiscoveryBudgetGate:
                 new_callable=AsyncMock,
             ),
             patch(
-                "openscientist.orchestrator.report._try_generate_report_pdf",
+                "openscientist.orchestrator.report._write_report_html",
                 new_callable=AsyncMock,
             ),
         ):
@@ -502,7 +388,7 @@ class TestDiscoveryBudgetGate:
         assert row["stop_note"] == "Job cost limit of $0.50 reached: the job has spent $1.00."
 
     async def test_an_unexpected_error_after_a_cost_limit_stop_names_the_limit_and_the_error(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         """A report phase that raises after the limit stopped the iterations
         records the limit, the exception's type and where it was raised, and
@@ -536,11 +422,11 @@ class TestDiscoveryBudgetGate:
             "Job cost limit of $5.00 reached: the job has spent $10.00. "
             "The report phase then failed with TypeError: "
             "'<' not supported between instances of 'int' and 'str' "
-            f"(raised in broken_prompt at test_discovery_budget.py:{raising_line})"
+            f"(raised in broken_prompt at test_budget.py:{raising_line})"
         )
 
     async def test_a_failed_turn_under_every_limit_fails_the_job(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         executor = _executor(run)
         executor.run_iteration = AsyncMock(
@@ -559,7 +445,7 @@ class TestDiscoveryBudgetGate:
         assert row["error"] == "Iteration 1 failed: the model crashed"
 
     async def test_a_report_refused_by_a_project_limit_fails_with_the_limit(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         with billing_patch(total=0.0, recent=0.0):
             await set_admin_settings_row(run.engine, max_project_spend_month_usd=0.5)
@@ -571,7 +457,7 @@ class TestDiscoveryBudgetGate:
         assert row["error"].startswith("Report generation failed: Project monthly spend limit")
 
     async def test_a_report_missing_without_an_agent_error_says_so(
-        self, run: _Run, ask_via_broker: None, admin_settings_reader: None
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
         result = await _run_discovery(run, _executor(run), report_written=False)
         assert result["status"] == "failed"
@@ -582,7 +468,7 @@ class TestDiscoveryBudgetGate:
 
     async def test_cancellation_wins_over_a_reached_limit(
         self,
-        run: _Run,
+        run: DiscoveryRun,
         ask_via_broker: None,
         admin_settings_reader: None,
     ) -> None:
@@ -596,6 +482,7 @@ class TestDiscoveryBudgetGate:
             job_dir: Path,
             research_question: str,
             description: str | None,
+            **_: bool,
         ) -> _ReportOutcome:
             await _set_status(run, "cancelled")
             await _begin_report_phase(job_dir)
