@@ -520,6 +520,7 @@ async def record_model_call(
     kind: RunKind,
     model: str,
     provider_id: str,
+    profile_id: str,
     buckets: TokenUsage,
     record_id: UUID | None = None,
     cost_usd: float | None = None,
@@ -527,9 +528,9 @@ async def record_model_call(
     created_at: datetime | None = None,
     timing: CallTiming | None = None,
 ) -> bool:
-    """Persist a cost row idempotently, with the call's ``timing`` when given.
-    A call whose job was deleted while it ran is still recorded, without a job
-    or owner, so the project limits count it."""
+    """Persist a cost row idempotently on ``profile_id``, with the call's
+    ``timing`` when given. A call whose job was deleted while it ran is still
+    recorded, without a job or owner, so the project and profile limits count it."""
     try:
         uid = UUID(job_id)
     except ValueError:
@@ -579,6 +580,7 @@ async def record_model_call(
                 id=record_id,
                 job_id=job.id if job is not None else None,
                 user_id=job.owner_id if job is not None else None,
+                model_profile_id=profile_id,
                 iteration=iteration,
                 operation_type=f"{operation}_estimated" if estimated else operation,
                 provider=provider_id,

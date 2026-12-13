@@ -83,6 +83,7 @@ async def thirty_cost_records(admin: _Admin, test_engine: AsyncEngine) -> AsyncI
         await db.execute(delete(CostRecord))
         db.add_all(
             CostRecord(
+                model_profile_id="default",
                 operation_type="discovery",
                 provider="anthropic",
                 model="claude-opus-4-6",

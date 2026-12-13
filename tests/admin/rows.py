@@ -91,6 +91,7 @@ async def spend(session: AsyncSession, of: Job, *, when: datetime, usd: float) -
         CostRecord(
             job_id=of.id,
             user_id=of.owner_id,
+            model_profile_id="default",
             operation_type="llm",
             provider="anthropic",
             model="claude",

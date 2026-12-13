@@ -1388,6 +1388,7 @@ class TestUnreservedMetering:
         assert decoder is not None
         decoder.feed(json.dumps({"id": "m1", "usage": _anthropic_usage()}).encode())
         await _meter(
+            profile_id="default",
             job_id=str(job),
             kind="discovery",
             decoder=decoder,
@@ -1403,6 +1404,7 @@ class TestUnreservedMetering:
         from openscientist.llm_metering import record_model_call
 
         saved = await record_model_call(
+            profile_id="default",
             job_id="invalid",
             kind="discovery",
             model=_PRICED_MODEL,
@@ -1492,6 +1494,15 @@ class TestRunProfile:
             ("anthropic", _PRICED_MODEL),
             ("cborg", _PRICED_MODEL),
         ]
+        async with test_engine.connect() as conn:
+            profile_ids = (
+                await conn.scalars(
+                    select(CostRecord.model_profile_id)
+                    .where(CostRecord.job_id == job)
+                    .order_by(CostRecord.id)
+                )
+            ).all()
+        assert profile_ids == ["hosted", "gateway"]
 
     @pytest.mark.asyncio
     async def test_a_run_whose_profile_was_removed_is_refused(

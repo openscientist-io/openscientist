@@ -71,6 +71,7 @@ async def _cost(
 ) -> None:
     record = CostRecord(
         job_id=job_id,
+        model_profile_id="default",
         operation_type="discovery",
         provider="anthropic",
         model=PRICED_MODEL,
@@ -133,7 +134,7 @@ class TestUnpricedModel:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 1000.0)
         verdict = await budget.check_budget(
-            provider_id="anthropic", model=UNPRICED_MODEL, include_unpriced=True
+            profile_id=None, provider_id="anthropic", model=UNPRICED_MODEL, include_unpriced=True
         )
         assert verdict.ok is False
         assert verdict.limit == "unpriced_model"
@@ -143,7 +144,7 @@ class TestUnpricedModel:
         self, test_engine: AsyncEngine
     ) -> None:
         verdict = await budget.check_budget(
-            provider_id="anthropic", model=UNPRICED_MODEL, include_unpriced=True
+            profile_id=None, provider_id="anthropic", model=UNPRICED_MODEL, include_unpriced=True
         )
         assert verdict.ok is True
         assert verdict.limit is None
@@ -155,7 +156,7 @@ class TestUnpricedModel:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 1000.0)
         verdict = await budget.check_budget(
-            provider_id=provider_id, model=UNPRICED_MODEL, include_unpriced=True
+            profile_id=None, provider_id=provider_id, model=UNPRICED_MODEL, include_unpriced=True
         )
         assert verdict.ok is True
 
@@ -165,7 +166,7 @@ class TestUnpricedModel:
         _, _, baseline = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, warn_project_spend_24h_usd=baseline + 50.0)
         verdict = await budget.check_budget(
-            provider_id="bedrock", model=UNPRICED_MODEL, include_unpriced=True
+            profile_id=None, provider_id="bedrock", model=UNPRICED_MODEL, include_unpriced=True
         )
         assert verdict.ok is False
         assert verdict.limit == "unpriced_model"
@@ -173,7 +174,7 @@ class TestUnpricedModel:
     async def test_a_priced_model_is_allowed(self, test_engine: AsyncEngine) -> None:
         await set_admin_settings_row(test_engine, max_job_cost_usd=10.0)
         verdict = await budget.check_budget(
-            provider_id="bedrock", model=PRICED_MODEL, include_unpriced=True
+            profile_id=None, provider_id="bedrock", model=PRICED_MODEL, include_unpriced=True
         )
         assert verdict.ok is True
 
@@ -183,7 +184,7 @@ class TestUnpricedModel:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 1000.0)
         verdict = await budget.check_budget(
-            provider_id="anthropic", model=UNPRICED_MODEL, include_unpriced=False
+            profile_id=None, provider_id="anthropic", model=UNPRICED_MODEL, include_unpriced=False
         )
         assert verdict.ok is True
 
@@ -193,6 +194,7 @@ class TestJobCap:
         await set_admin_settings_row(test_engine, max_job_cost_usd=10.0)
         async with job_with_costs(test_engine, [(4.0, None), (6.0, None)]) as job:
             verdict = await budget.check_budget(
+                profile_id=None,
                 job_id=job.id,
                 provider_id="bedrock",
                 model=PRICED_MODEL,
@@ -206,13 +208,15 @@ class TestJobCap:
         await set_admin_settings_row(test_engine, max_job_cost_usd=10.0)
         async with job_with_costs(test_engine, [(9.99, None)]) as job:
             verdict = await budget.check_budget(
-                job_id=job.id, provider_id="bedrock", model=PRICED_MODEL
+                profile_id=None, job_id=job.id, provider_id="bedrock", model=PRICED_MODEL
             )
         assert verdict.ok is True
 
     async def test_a_null_job_cap_is_no_limit(self, test_engine: AsyncEngine) -> None:
         async with job_with_costs(test_engine, [(1000.0, None)]) as job:
-            verdict = await budget.check_budget(job_id=job.id, provider_id="bedrock")
+            verdict = await budget.check_budget(
+                profile_id=None, job_id=job.id, provider_id="bedrock"
+            )
         assert verdict.ok is True
 
     async def test_the_job_cap_counts_only_the_job_own_rows(self, test_engine: AsyncEngine) -> None:
@@ -221,7 +225,9 @@ class TestJobCap:
             job_with_costs(test_engine, [(100.0, None)]),
             job_with_costs(test_engine, [(2.0, None)]) as job,
         ):
-            verdict = await budget.check_budget(job_id=job.id, provider_id="bedrock")
+            verdict = await budget.check_budget(
+                profile_id=None, job_id=job.id, provider_id="bedrock"
+            )
         assert verdict.ok is True
 
 
@@ -234,7 +240,7 @@ class TestProjectSpend:
         fetches: list[object] = []
         with _billing_patch(fetches, total=baseline + 500.0, recent=50.0):
             async with job_with_costs(test_engine, [(10.0, None)]):
-                verdict = await budget.check_budget(provider_id="bedrock")
+                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
         assert verdict.ok is False
         assert verdict.limit == "project_month"
         _message(verdict, f"${baseline + 500.0:.2f}")
@@ -247,7 +253,7 @@ class TestProjectSpend:
         fetches: list[object] = []
         with _billing_patch(fetches, total=baseline + 10.0, recent=1.0):
             async with job_with_costs(test_engine, [(500.0, None)]):
-                verdict = await budget.check_budget(provider_id="bedrock")
+                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
         assert verdict.ok is False
         assert verdict.limit == "project_month"
         _message(verdict, f"${baseline + 500.0:.2f}")
@@ -258,7 +264,7 @@ class TestProjectSpend:
         fetches: list[object] = []
         with _billing_patch(fetches, total=None, recent=None):
             async with job_with_costs(test_engine, [(10.0, None)]):
-                verdict = await budget.check_budget(provider_id="anthropic")
+                verdict = await budget.check_budget(profile_id=None, provider_id="anthropic")
         assert verdict.ok is True
 
     async def test_project_month_exactly_at_the_limit_is_refused(
@@ -267,7 +273,7 @@ class TestProjectSpend:
         _, baseline, _ = await budget._ledger_totals()
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 100.0)
         async with job_with_costs(test_engine, [(100.0, None)]):
-            verdict = await budget.check_budget(provider_id="bedrock")
+            verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
         assert verdict.ok is False
         assert verdict.limit == "project_month"
 
@@ -281,17 +287,17 @@ class TestProjectSpend:
             async with job_with_costs(test_engine, [(500.0, old), (10.0, None)]):
                 await set_admin_settings_row(test_engine, max_project_spend_24h_usd=baseline + 50.0)
                 # The 25-hour-old row is outside the window.
-                verdict = await budget.check_budget(provider_id="bedrock")
+                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
                 assert verdict.ok is True
 
                 await set_admin_settings_row(test_engine, max_project_spend_24h_usd=baseline + 5.0)
-                verdict = await budget.check_budget(provider_id="bedrock")
+                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
         assert verdict.ok is False
         assert verdict.limit == "project_24h"
 
     async def test_a_null_project_limit_is_no_limit(self, test_engine: AsyncEngine) -> None:
         async with job_with_costs(test_engine, [(1000.0, None)]):
-            verdict = await budget.check_budget(provider_id="bedrock")
+            verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
         assert verdict.ok is True
 
     async def test_the_ledger_is_read_live_at_each_check(self, test_engine: AsyncEngine) -> None:
@@ -302,9 +308,11 @@ class TestProjectSpend:
             async with committed(test_engine) as session:
                 job = await _job(session)
                 try:
-                    assert (await budget.check_budget(provider_id="bedrock")).ok is True
+                    assert (
+                        await budget.check_budget(profile_id=None, provider_id="bedrock")
+                    ).ok is True
                     await _cost(session, job.id, 500.0)
-                    verdict = await budget.check_budget(provider_id="bedrock")
+                    verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
                 finally:
                     await session.execute(delete(CostRecord).where(CostRecord.job_id == job.id))
                     await session.execute(delete(Job).where(Job.id == job.id))
@@ -339,13 +347,13 @@ class TestBillingFreshness:
             _billing_patch(fetches, total=10.0, recent=1.0),
         ):
             for _ in range(2):
-                await budget.check_budget(provider_id="bedrock")
+                await budget.check_budget(profile_id=None, provider_id="bedrock")
             assert fetches == [24]
             clock.now += 599
-            await budget.check_budget(provider_id="bedrock")
+            await budget.check_budget(profile_id=None, provider_id="bedrock")
             assert fetches == [24]
             clock.now += 2
-            await budget.check_budget(provider_id="bedrock")
+            await budget.check_budget(profile_id=None, provider_id="bedrock")
             assert fetches == [24, 24]
 
     async def test_a_failed_fetch_is_retried_on_the_next_check(
@@ -358,7 +366,7 @@ class TestBillingFreshness:
         with patch.object(budget, "provider_for", return_value=_billing_failing(fetches)):
             async with job_with_costs(test_engine, [(10.0, None)]):
                 for _ in range(3):
-                    verdict = await budget.check_budget(provider_id="bedrock")
+                    verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
                     assert verdict.ok is True
         assert fetches == [None, None, None]
 
@@ -377,15 +385,15 @@ class TestBillingFreshness:
         ):
             async with job_with_costs(test_engine, [(10.0, None)]):
                 # The first fetch succeeds and is cached for 10 minutes.
-                verdict = await budget.check_budget(provider_id="bedrock")
+                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
                 assert verdict.ok is True
                 assert fetches == [24]
                 # Past the 10 minutes the refresh fails, so the check counts
                 # the ledger only, and the next check refreshes again.
                 clock.now += 601
-                verdict = await budget.check_budget(provider_id="bedrock")
+                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
                 assert verdict.ok is True
-                verdict = await budget.check_budget(provider_id="bedrock")
+                verdict = await budget.check_budget(profile_id=None, provider_id="bedrock")
                 assert fetches == [24, None, None]
 
 

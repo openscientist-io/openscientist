@@ -57,6 +57,7 @@ async def _cost(engine: AsyncEngine, job_id: UUID, cost: float, when: datetime) 
         session.add(
             CostRecord(
                 job_id=job_id,
+                model_profile_id="default",
                 operation_type="discovery",
                 provider="anthropic",
                 model=PRICED_MODEL,
@@ -90,9 +91,9 @@ async def test_last_months_spend_does_not_count_toward_this_months_limit(
 
     with patch.object(budget, "provider_for", return_value=_no_billing()):
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=month_before + 50.0)
-        allowed = await budget.check_budget(provider_id="anthropic")
+        allowed = await budget.check_budget(profile_id=None, provider_id="anthropic")
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=month_before + 2.0)
-        refused = await budget.check_budget(provider_id="anthropic")
+        refused = await budget.check_budget(profile_id=None, provider_id="anthropic")
 
     assert allowed.ok is True
     assert refused.ok is False

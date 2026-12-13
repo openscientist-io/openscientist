@@ -518,6 +518,7 @@ async def test_the_container_card_reads_the_spend_from_the_cost_ledger(
         db.add(
             CostRecord(
                 job_id=job.id,
+                model_profile_id="default",
                 operation_type="analysis",
                 provider="anthropic",
                 model="claude-sonnet-4-6",

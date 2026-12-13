@@ -70,6 +70,7 @@ class ModelCallReservation:
     kind: RunKind
     model: str
     provider_id: str
+    profile_id: str
     buckets: TokenUsage
     amount: float
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -135,6 +136,7 @@ class ModelCallReservation:
                 kind=self.kind,
                 model=debt.model,
                 provider_id=self.provider_id,
+                profile_id=self.profile_id,
                 buckets=debt.buckets,
                 record_id=debt.record_id,
                 cost_usd=debt.cost,
@@ -153,10 +155,21 @@ async def _flush_debt_locked() -> None:
         await reservation._flush_locked()
 
 
-def _pending_totals_locked(
-    job_id: UUID | None,
-) -> tuple[float, float, float, tuple[UUID, ...]]:
-    job_total = total = recent = 0.0
+@dataclass(frozen=True)
+class PendingSpend:
+    """The cost of calls in flight and of unsettled debt, for one job, in total
+    and per model profile, with the cost rows already allocated to that debt."""
+
+    job: float
+    total: float
+    by_profile: dict[str, float]
+    excluded: tuple[UUID, ...]
+
+
+def _pending_totals_locked(job_id: UUID | None) -> PendingSpend:
+    # Unresolved calls and debt stay in the rolling limits until persisted.
+    job_total = total = 0.0
+    by_profile: dict[str, float] = {}
     excluded: list[UUID] = []
     for reservation in _outstanding.values():
         if reservation._debts is None:
@@ -167,11 +180,10 @@ def _pending_totals_locked(
                 debt.record_id for debt in reservation._debts if debt.record_id is not None
             )
         total += amount
-        # Unresolved calls and debt stay in the rolling limit until persisted.
-        recent += amount
+        by_profile[reservation.profile_id] = by_profile.get(reservation.profile_id, 0.0) + amount
         if reservation.job_id == job_id:
             job_total += amount
-    return job_total, total, recent, tuple(excluded)
+    return PendingSpend(job_total, total, by_profile, tuple(excluded))
 
 
 @dataclass(frozen=True)
@@ -186,6 +198,7 @@ async def reserve_model_call(
     kind: RunKind,
     model: str,
     provider_id: str,
+    profile_id: str,
     buckets: TokenUsage,
 ) -> ModelCallRefused | ModelCallReservation:
     """Return a refusal, or a reservation of the call's worst case when the
@@ -195,12 +208,15 @@ async def reserve_model_call(
     async with _budget_guard():
         verdict = await budget._check_budget_locked(
             job_id=uid,
+            profile_id=profile_id,
             provider_id=provider_id,
             model=model,
             include_unpriced=True,
         )
         if not verdict.ok:
             return ModelCallRefused(verdict.limit, verdict.message)
-        reservation = ModelCallReservation(uid, kind, model, provider_id, buckets, amount)
+        reservation = ModelCallReservation(
+            uid, kind, model, provider_id, profile_id, buckets, amount
+        )
         _outstanding[reservation._id] = reservation
         return reservation

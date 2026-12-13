@@ -57,6 +57,7 @@ async def jobs(test_engine: AsyncEngine) -> AsyncIterator[tuple[UUID, UUID]]:
 
 async def reserve(job_id: UUID):
     return await reserve_model_call(
+        profile_id="default",
         job_id=str(job_id),
         kind="discovery",
         model=MODEL,
@@ -77,7 +78,7 @@ async def test_aborted_calls_exhaust_job_limit(test_engine: AsyncEngine, jobs):
     reservation = await reserve(jobs[0])
     assert isinstance(reservation, ModelCallReservation)
     await reservation.settle([], complete=False)
-    verdict = await budget.check_budget(job_id=jobs[0], provider_id="anthropic")
+    verdict = await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")
     assert verdict.limit == "job_cap"
     recorded = await rows(test_engine, jobs[0])
     assert len(recorded) == 1
@@ -163,12 +164,14 @@ async def test_failed_write_counts_and_retries_once(test_engine: AsyncEngine, jo
     failed = AsyncMock(return_value=False)
     monkeypatch.setattr(llm_reservations, "record_model_call", failed)
     await reservation.settle([], complete=False)
-    assert (await budget.check_budget(job_id=jobs[0], provider_id="anthropic")).limit == "job_cap"
+    assert (
+        await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")
+    ).limit == "job_cap"
     assert await rows(test_engine, jobs[0]) == []
     monkeypatch.setattr(llm_reservations, "record_model_call", writer)
     for _ in range(2):
         assert (
-            await budget.check_budget(job_id=jobs[0], provider_id="anthropic")
+            await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")
         ).limit == "job_cap"
     recorded = await rows(test_engine, jobs[0])
     assert len(recorded) == 1
@@ -189,9 +192,9 @@ async def test_ambiguous_commit_never_counts_ledger_and_debt_twice(
 
     monkeypatch.setattr(llm_reservations, "record_model_call", ambiguous)
     await reservation.settle([], complete=False)
-    assert (await budget.check_budget(job_id=jobs[0], provider_id="anthropic")).ok
+    assert (await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")).ok
     monkeypatch.setattr(llm_reservations, "record_model_call", writer)
-    assert (await budget.check_budget(job_id=jobs[0], provider_id="anthropic")).ok
+    assert (await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")).ok
     assert len(await rows(test_engine, jobs[0])) == 1
 
 
@@ -238,6 +241,7 @@ async def test_a_job_under_its_cap_is_admitted_whatever_the_call_could_cost(
     assert isinstance(spent, ModelCallReservation)
     await spent.settle([], complete=False)
     large = await reserve_model_call(
+        profile_id="default",
         job_id=str(jobs[0]),
         kind="discovery",
         model=MODEL,
@@ -294,7 +298,7 @@ async def test_cancel_releases_unattempted_reservation(test_engine: AsyncEngine,
     assert isinstance(reservation, ModelCallReservation)
     await reservation.cancel()
     await reservation.cancel()
-    assert (await budget.check_budget(job_id=jobs[0], provider_id="anthropic")).ok
+    assert (await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")).ok
     assert await rows(test_engine, jobs[0]) == []
 
 
@@ -354,6 +358,7 @@ async def test_an_unreserved_call_of_a_deleted_job_is_recorded_without_a_job(
 ):
     _, month_before, _ = await budget._ledger_totals()
     assert await llm_metering.record_model_call(
+        profile_id="default",
         job_id=str(uuid4()),
         kind="discovery",
         model=MODEL,
@@ -371,6 +376,7 @@ async def test_record_model_call_idempotent_retry(test_engine: AsyncEngine, jobs
     record_id = uuid4()
     for _ in range(2):
         assert await llm_metering.record_model_call(
+            profile_id="default",
             job_id=str(jobs[0]),
             kind="discovery",
             model=MODEL,
@@ -388,6 +394,7 @@ async def test_recent_limit_ignores_old_durable_cost(test_engine: AsyncEngine, j
         session.add(
             CostRecord(
                 job_id=jobs[1],
+                model_profile_id="default",
                 operation_type="discovery",
                 provider="anthropic",
                 model=MODEL,
@@ -453,6 +460,7 @@ async def test_budget_check_includes_other_job_debt(
         session.add(
             CostRecord(
                 job_id=jobs[1],
+                model_profile_id="default",
                 operation_type="discovery",
                 provider="anthropic",
                 model=MODEL,
@@ -469,7 +477,9 @@ async def test_budget_check_includes_other_job_debt(
     with monkeypatch.context() as patcher:
         patcher.setattr(llm_reservations, "record_model_call", AsyncMock(return_value=False))
         await reservation.settle([], complete=False)
-        verdict = await budget.check_budget(job_id=jobs[1], provider_id="anthropic")
+        verdict = await budget.check_budget(
+            profile_id=None, job_id=jobs[1], provider_id="anthropic"
+        )
         assert verdict.limit == "project_24h"
     assert (await budget.project_spend()).last_24h == pytest.approx(baseline + 0.3)
     assert len(await rows(test_engine, jobs[0])) == 1
@@ -487,9 +497,11 @@ async def test_uuid_allocation_failure_retains_debt(test_engine: AsyncEngine, jo
         patcher.setattr(llm_reservations, "get_admin_session", unavailable)
         await reservation.settle([], complete=False)
         assert (
-            await budget.check_budget(job_id=jobs[0], provider_id="anthropic")
+            await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")
         ).limit == "job_cap"
-    assert (await budget.check_budget(job_id=jobs[0], provider_id="anthropic")).limit == "job_cap"
+    assert (
+        await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")
+    ).limit == "job_cap"
     assert len(await rows(test_engine, jobs[0])) == 1
 
 
@@ -527,7 +539,7 @@ async def test_cancelled_settlement_is_retried_by_budget_check(test_engine, jobs
             await entered.wait()
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    await budget.check_budget(job_id=jobs[0], provider_id="anthropic")
+    await budget.check_budget(profile_id=None, job_id=jobs[0], provider_id="anthropic")
     recorded = await rows(test_engine, jobs[0])
     assert len(recorded) == 1
     assert recorded[0].operation_type.endswith("_estimated")

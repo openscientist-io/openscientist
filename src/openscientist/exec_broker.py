@@ -242,6 +242,7 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
         try:
             verdict = await check_budget(
                 job_id=job_uuid,
+                profile_id=job.model_profile_id,
                 provider_id=job.llm_provider,
                 model=(job.llm_config or {}).get("model")
                 or _effective_model(

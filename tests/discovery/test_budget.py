@@ -86,6 +86,7 @@ async def _proxy_row(
         session.add(
             CostRecord(
                 job_id=UUID(run.job_id),
+                model_profile_id="default",
                 operation_type="discovery",
                 provider="anthropic",
                 model=MODEL,
@@ -186,6 +187,7 @@ async def _cost_row(run: DiscoveryRun, cost: float) -> None:
         session.add(
             CostRecord(
                 job_id=UUID(run.job_id),
+                model_profile_id="default",
                 operation_type="discovery",
                 provider="anthropic",
                 model=MODEL,

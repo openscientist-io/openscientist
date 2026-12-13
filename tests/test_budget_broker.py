@@ -176,6 +176,7 @@ class TestBudgetRoute:
                 session.add(
                     CostRecord(
                         job_id=job.id,
+                        model_profile_id="default",
                         operation_type="discovery",
                         provider="anthropic",
                         model=MODEL,

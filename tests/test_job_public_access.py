@@ -120,6 +120,7 @@ async def _seed(db_session: AsyncSession, owner: User, *, is_public: bool) -> _S
             JobChatMessage(job_id=job.id, role="user", content="private note"),
             CostRecord(
                 job_id=job.id,
+                model_profile_id="default",
                 operation_type="agent",
                 provider="vllm",
                 model="m",
