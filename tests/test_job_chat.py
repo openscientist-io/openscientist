@@ -37,7 +37,11 @@ from openscientist.job_chat import (
     send_chat_message,
 )
 from openscientist.providers.base import Provider
-from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.admin_row import (
+    reset_admin_settings_row,
+    set_admin_settings_row,
+    set_model_profile_choice,
+)
 from tests.helpers import DEFAULT_JOB_PROFILE, enable_rls
 from tests.helpers import StubClaudeProvider as _ChatProvider
 
@@ -1298,6 +1302,36 @@ async def test_send_chat_message_refused_on_an_unavailable_profile(
         pytest.raises(ModelProfileUnavailableError, match="Model profile retired is not available"),
     ):
         await send_chat_message(db_session, test_job.id, "hi", job_dir)
+
+    container.assert_not_awaited()
+    assert await get_chat_history(db_session, test_job.id) == []
+
+
+@pytest.mark.asyncio
+async def test_send_chat_message_refused_on_a_disabled_profile(
+    db_session: AsyncSession,
+    test_engine: AsyncEngine,
+    test_user: User,
+    test_job: Job,
+    temp_jobs_dir: Path,
+):
+    _ = test_user
+    job_dir = temp_jobs_dir / str(test_job.id)
+    job_dir.mkdir()
+    await set_model_profile_choice(test_engine, test_job.model_profile_id, enabled=False)
+    try:
+        with (
+            patch(
+                "openscientist.job_chat._send_message_via_container", new_callable=AsyncMock
+            ) as container,
+            pytest.raises(
+                ModelProfileUnavailableError,
+                match=f"Model profile {test_job.model_profile_id} is disabled",
+            ),
+        ):
+            await send_chat_message(db_session, test_job.id, "hi", job_dir)
+    finally:
+        await reset_admin_settings_row(test_engine)
 
     container.assert_not_awaited()
     assert await get_chat_history(db_session, test_job.id) == []

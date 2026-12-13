@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from openscientist.admin_settings import AdminSettingsValues
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID, MODEL_ROLE_FIELDS
 
 _ROW_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -36,6 +37,7 @@ _DEFAULTS: dict[str, object] = {
     "airgapped": False,
     "session_duration_days": 30,
     "show_job_costs": True,
+    "default_model_profile_id": DEFAULT_MODEL_PROFILE_ID,
 }
 
 _INSERT = """
@@ -44,13 +46,15 @@ _INSERT = """
         warn_project_spend_24h_usd, agent_cpu, executor_cpu, agent_memory_mib,
         executor_memory_mib, agent_timeout_seconds, executor_timeout_seconds,
         max_file_size_mb, max_concurrent_jobs, max_iterations, scheduler_window_hours,
-        airgapped, session_duration_days, show_job_costs, updated_at, updated_by
+        airgapped, session_duration_days, show_job_costs, default_model_profile_id,
+        updated_at, updated_by
     ) VALUES (
         :max_job_cost_usd, :max_project_spend_month_usd, :max_project_spend_24h_usd,
         :warn_project_spend_24h_usd, :agent_cpu, :executor_cpu, :agent_memory_mib,
         :executor_memory_mib, :agent_timeout_seconds, :executor_timeout_seconds,
         :max_file_size_mb, :max_concurrent_jobs, :max_iterations, :scheduler_window_hours,
-        :airgapped, :session_duration_days, :show_job_costs, :updated_at, :updated_by
+        :airgapped, :session_duration_days, :show_job_costs, :default_model_profile_id,
+        :updated_at, :updated_by
     )
 """
 
@@ -59,11 +63,49 @@ def _row_values(**overrides: object) -> dict[str, object]:
     return {**_DEFAULTS, **overrides, "updated_at": _ROW_TIME, "updated_by": None}
 
 
+_CHOICE_INSERT = """
+    INSERT INTO model_profile_choices (
+        profile_id, enabled, model, anthropic_chat_model, anthropic_small_fast_model,
+        anthropic_default_sonnet_model, anthropic_default_haiku_model,
+        anthropic_default_opus_model, harness
+    ) VALUES (
+        :profile_id, :enabled, :model, :anthropic_chat_model, :anthropic_small_fast_model,
+        :anthropic_default_sonnet_model, :anthropic_default_haiku_model,
+        :anthropic_default_opus_model, :harness
+    )
+    ON CONFLICT (profile_id) DO UPDATE SET
+        enabled = EXCLUDED.enabled, model = EXCLUDED.model,
+        anthropic_chat_model = EXCLUDED.anthropic_chat_model,
+        anthropic_small_fast_model = EXCLUDED.anthropic_small_fast_model,
+        anthropic_default_sonnet_model = EXCLUDED.anthropic_default_sonnet_model,
+        anthropic_default_haiku_model = EXCLUDED.anthropic_default_haiku_model,
+        anthropic_default_opus_model = EXCLUDED.anthropic_default_opus_model,
+        harness = EXCLUDED.harness
+"""
+
+
+def _choice_values(profile_id: str, **overrides: object) -> dict[str, object]:
+    roles = dict.fromkeys(MODEL_ROLE_FIELDS)
+    return {"profile_id": profile_id, "enabled": True, **roles, "harness": "auto", **overrides}
+
+
 async def reset_admin_settings_row(engine: AsyncEngine) -> None:
-    """Write the default row, the state the suite holds between tests."""
+    """Write the default row and the env profile's enabled choices, the state
+    the suite holds between tests."""
     async with engine.begin() as conn:
         await conn.execute(text("DELETE FROM admin_settings"))
         await conn.execute(text(_INSERT), _row_values())
+        await conn.execute(text("DELETE FROM model_profile_choices"))
+        await conn.execute(text(_CHOICE_INSERT), _choice_values(DEFAULT_MODEL_PROFILE_ID))
+
+
+async def set_model_profile_choice(
+    engine: AsyncEngine, profile_id: str, **overrides: object
+) -> None:
+    """Write the choices of ``profile_id``: enabled, no models, the auto harness,
+    plus ``overrides``."""
+    async with engine.begin() as conn:
+        await conn.execute(text(_CHOICE_INSERT), _choice_values(profile_id, **overrides))
 
 
 async def set_admin_settings_row(engine: AsyncEngine, **overrides: object) -> None:
@@ -93,6 +135,7 @@ _BASE_VALUES = AdminSettingsValues(
     session_duration_days=30,
     updated_at=_ROW_TIME,
     updated_by=None,
+    default_model_profile_id=DEFAULT_MODEL_PROFILE_ID,
 )
 
 

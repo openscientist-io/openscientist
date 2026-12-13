@@ -1,7 +1,7 @@
 """Database models for OpenScientist."""
 
 # Core authentication models
-from .admin_settings import AdminSettingChange, AdminSettings
+from .admin_settings import AdminSettingChange, AdminSettings, ModelProfileChoice
 from .administrator import Administrator
 from .analysis_log import AnalysisLog, AnalysisLogOutput
 from .api_key import APIKey
@@ -59,6 +59,7 @@ __all__ = [
     "JobShare",
     "Literature",
     "LlmCallTiming",
+    "ModelProfileChoice",
     "OAuthAccount",
     "Plot",
     "PubMedArticle",

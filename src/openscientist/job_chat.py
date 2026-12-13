@@ -22,6 +22,7 @@ from openscientist.database.models import Job, JobChatMessage
 from openscientist.job_container.identity import apply_job_ownership
 from openscientist.job_files import job_file_exists, read_job_file_text, write_job_file
 from openscientist.knowledge_state import KnowledgeState
+from openscientist.model_profile_choices import job_profile_settings
 from openscientist.prompts.common import WRITING_STYLE
 from openscientist.settings import JobProfile, get_settings
 
@@ -290,7 +291,7 @@ async def send_chat_message(
 
     Raises:
         ModelProfileUnavailableError: The job's model profile is gone from the
-            registry, before the container starts
+            registry, disabled or cannot be air-gapped, before the container starts
         BudgetExceededError: A budget limit refuses the turn, before the
             container starts
         ValueError: If the job does not exist
@@ -304,7 +305,7 @@ async def send_chat_message(
     if job is None:
         raise ValueError(f"Job {job_id} not found")
     profile = JobProfile(profile_id=job.model_profile_id, recorded=job.llm_config or {})
-    provider = profile.settings()
+    provider = await job_profile_settings(profile)
     verdict = await check_budget(
         job_id=job_id,
         provider_id=job.llm_provider,

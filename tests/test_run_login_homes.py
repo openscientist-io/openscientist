@@ -484,6 +484,7 @@ async def test_startup_registers_the_login_reaper_on_the_state_jobs_dir(
     monkeypatch.setattr(web_app, "_verify_db_connection_and_rls", _noop)
     monkeypatch.setattr(web_app, "_ensure_default_skill_sources", _noop)
     monkeypatch.setattr("openscientist.admin_settings.seed_admin_settings", _noop)
+    monkeypatch.setattr("openscientist.model_profile_choices.seed_model_profile_choices", _noop)
     monkeypatch.setattr("openscientist.skill_scheduler.start_skill_scheduler", _noop)
     monkeypatch.setattr("openscientist.llm_proxy.start_llm_proxy", _noop)
     monkeypatch.setattr("openscientist.exec_broker.start_exec_broker", _noop)

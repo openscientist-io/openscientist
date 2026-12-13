@@ -12,14 +12,20 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from nicegui import ui
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.sql.selectable import Select
 
 from openscientist.admin_settings import AdminSettingsValues
-from openscientist.database.models import AdminSettingChange, AdminSettings, User
+from openscientist.database.models import (
+    AdminSettingChange,
+    AdminSettings,
+    ModelProfileChoice,
+    User,
+)
 from openscientist.settings import (
+    DEFAULT_MODEL_PROFILE_ID,
     AirgapSettings,
     AuthSettings,
     BudgetSettings,
@@ -31,7 +37,11 @@ from openscientist.webapp_components.components import paged_table
 from openscientist.webapp_components.pages import settings_panel
 from openscientist.webapp_components.utils import permissions
 from openscientist.webapp_components.utils.permissions import AdminAccess
-from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.admin_row import (
+    reset_admin_settings_row,
+    set_admin_settings_row,
+    set_model_profile_choice,
+)
 from tests.helpers import fake_admin_session
 
 _BASE = {
@@ -66,6 +76,12 @@ async def _default_row_after(test_engine: AsyncEngine) -> AsyncIterator[None]:
 async def _write_row(db_session: AsyncSession, **overrides: object) -> None:
     await db_session.execute(delete(AdminSettings))
     db_session.add(AdminSettings(id=True, **{**_BASE, **overrides}))
+    await db_session.commit()
+
+
+async def _disable_every_profile(db_session: AsyncSession) -> None:
+    """No enabled profile is left to refuse turning air-gap on."""
+    await db_session.execute(update(ModelProfileChoice).values(enabled=False))
     await db_session.commit()
 
 
@@ -140,6 +156,7 @@ async def test_a_save_records_only_the_changed_settings(
     await db_session.commit()
     await db_session.refresh(user)
     await _write_row(db_session)
+    await _disable_every_profile(db_session)
     _admin(monkeypatch, db_session, user)
     _floor(monkeypatch, False)
 
@@ -294,6 +311,31 @@ async def test_the_airgap_switch_cannot_be_turned_off_while_the_floor_locks_it(
 
 
 @pytest.mark.asyncio
+async def test_turning_airgap_on_is_refused_while_an_enabled_profile_cannot_be_airgapped(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The env profile is Anthropic without a key, which has no air-gapped posture."""
+    user = User(email="admin@example.com", name="Admin")
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    await _write_row(db_session)
+    _admin(monkeypatch, db_session, user)
+    _floor(monkeypatch, False)
+
+    success, message = await settings_panel.save_admin_settings(
+        AdminAccess(), _values(airgapped=True)
+    )
+
+    assert success is False
+    assert f"cannot be air-gapped: {DEFAULT_MODEL_PROFILE_ID}." in message
+    row = await _row(db_session)
+    await db_session.refresh(row)
+    assert row.airgapped is False
+    assert await _change_pairs(db_session) == []
+
+
+@pytest.mark.asyncio
 async def test_a_non_admin_cannot_save(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -385,6 +427,7 @@ def test_every_setting_column_has_a_form_field() -> None:
         "id",
         "updated_at",
         "updated_by",
+        "default_model_profile_id",
     }
     form = {column for column, *_ in settings_panel._FIELDS} | {
         settings_panel._AIRGAP[0],
@@ -603,6 +646,7 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
     # sees them, the way a running deployment sees the seeded row.
     user_id = await _commit_user(test_engine)
     await _commit_row(test_engine)
+    await set_model_profile_choice(test_engine, DEFAULT_MODEL_PROFILE_ID, enabled=False)
     user = User(email="admin@example.com", name="Admin", id=user_id)
     _admin(monkeypatch, db_session, user)
     _floor(monkeypatch, False)

@@ -1,0 +1,146 @@
+"""The admin's choices per model profile, seeded once and checked before a job runs."""
+
+from collections.abc import Iterable
+
+from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert
+
+from openscientist.admin_settings import AdminSettingsMissingError, current_admin_settings
+from openscientist.database.models.admin_settings import AdminSettings, ModelProfileChoice
+from openscientist.database.session import get_admin_session, get_session_ctx
+from openscientist.exceptions import ModelProfileUnavailableError
+from openscientist.providers import provider_class
+from openscientist.providers.base import AirgapEgress
+from openscientist.settings import (
+    MODEL_ROLE_FIELDS,
+    JobProfile,
+    ModelProfile,
+    ProviderSettings,
+    get_settings,
+    model_profile,
+)
+
+
+def cannot_be_airgapped(settings: ProviderSettings) -> bool:
+    """Whether a job on ``settings`` has no air-gapped egress posture."""
+    posture = provider_class(settings.provider_id).airgap_posture(settings)
+    return posture.mode is AirgapEgress.UNSUPPORTED
+
+
+def chosen_settings(profile: ModelProfile, choice: ModelProfileChoice) -> ProviderSettings:
+    """The profile's settings with the admin's models and harness laid over."""
+    update_values: dict[str, str | None] = {
+        field: getattr(choice, field) for field in MODEL_ROLE_FIELDS
+    }
+    update_values["harness"] = choice.harness
+    return profile.settings.model_copy(update=update_values)
+
+
+def unairgappable_profiles(choices: Iterable[ModelProfileChoice]) -> list[str]:
+    """The ids of the profiles among ``choices`` the registry holds and that
+    cannot be air-gapped on their chosen models and harness."""
+    return [
+        choice.profile_id
+        for choice in choices
+        if (profile := model_profile(choice.profile_id)) is not None
+        and cannot_be_airgapped(chosen_settings(profile, choice))
+    ]
+
+
+async def seed_model_profile_choices() -> None:
+    """Insert the choices of every profile the registry holds with no row yet, and
+    the first profile as the default while none is stored.
+
+    A row starts from the profile's own models and harness, enabled unless air-gap
+    is on and the profile cannot be air-gapped. A stored row is never overwritten.
+    """
+    profiles = get_settings().model_profiles
+    airgapped = (await current_admin_settings()).airgapped
+    rows = [
+        {
+            "profile_id": profile.id,
+            "enabled": not (airgapped and cannot_be_airgapped(profile.settings)),
+            **{field: getattr(profile.settings, field) for field in MODEL_ROLE_FIELDS},
+            "harness": profile.settings.harness,
+        }
+        for profile in profiles
+    ]
+    async with get_admin_session() as session:
+        await session.execute(insert(ModelProfileChoice).values(rows).on_conflict_do_nothing())
+        await session.execute(
+            update(AdminSettings)
+            .where(AdminSettings.default_model_profile_id.is_(None))
+            .values(default_model_profile_id=profiles[0].id)
+        )
+        await session.commit()
+
+
+async def _choice(profile_id: str) -> ModelProfileChoice | None:
+    async with get_session_ctx() as session:
+        return await session.get(ModelProfileChoice, profile_id)
+
+
+def _require_usable(
+    profile_id: str,
+    choice: ModelProfileChoice | None,
+    settings: ProviderSettings,
+    airgapped: bool,
+) -> None:
+    if choice is None or not choice.enabled:
+        raise ModelProfileUnavailableError(profile_id, "is disabled")
+    if airgapped and cannot_be_airgapped(settings):
+        raise ModelProfileUnavailableError(profile_id, "cannot be air-gapped")
+
+
+async def job_profile_settings(profile: JobProfile) -> ProviderSettings:
+    """The settings a stored job starts, chats or regenerates its report on.
+
+    Raises:
+        ModelProfileUnavailableError: the profile is absent from the registry,
+            disabled, or cannot be air-gapped while air-gap is on.
+    """
+    settings = profile.settings()
+    airgapped = (await current_admin_settings()).airgapped
+    _require_usable(profile.profile_id, await _choice(profile.profile_id), settings, airgapped)
+    return settings
+
+
+async def new_job_profile() -> tuple[str, ProviderSettings]:
+    """The admin's default profile id and the settings a new job records from it.
+
+    Raises:
+        AdminSettingsMissingError: no default is stored, which the web seeds at startup.
+        ModelProfileUnavailableError: the default is absent from the registry,
+            disabled, cannot be air-gapped while air-gap is on, or holds a model
+            or harness its profile no longer allows.
+    """
+    from openscientist.agent.factory import agent_class_for_provider_id
+
+    admin = await current_admin_settings()
+    profile_id = admin.default_model_profile_id
+    if profile_id is None:
+        raise AdminSettingsMissingError(
+            "no default model profile is stored, which the web seeds at startup"
+        )
+    profile = model_profile(profile_id)
+    if profile is None:
+        raise ModelProfileUnavailableError(profile_id)
+    choice = await _choice(profile_id)
+    if choice is None:
+        raise ModelProfileUnavailableError(profile_id, "is disabled")
+    for field in MODEL_ROLE_FIELDS:
+        model = getattr(choice, field)
+        if model is not None and model not in profile.models:
+            alias = ProviderSettings.model_fields[field].alias
+            raise ModelProfileUnavailableError(
+                profile_id, f"chooses {model} as {alias}, which is not one of its models"
+            )
+    settings = chosen_settings(profile, choice)
+    try:
+        agent_class_for_provider_id(settings.provider_id, settings.harness)
+    except ValueError as error:
+        raise ModelProfileUnavailableError(
+            profile_id, f"chooses the {choice.harness} harness, which its provider refuses"
+        ) from error
+    _require_usable(profile_id, choice, settings, admin.airgapped)
+    return profile_id, settings

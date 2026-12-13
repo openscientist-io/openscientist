@@ -18,9 +18,15 @@ from sqlalchemy.exc import IntegrityError
 from openscientist.admin.usage_hints import Hint, load_hints
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings
 from openscientist.auth import get_current_user_id, is_current_user_admin
-from openscientist.database.models import AdminSettingChange, AdminSettings, User
+from openscientist.database.models import (
+    AdminSettingChange,
+    AdminSettings,
+    ModelProfileChoice,
+    User,
+)
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
+from openscientist.model_profile_choices import unairgappable_profiles
 from openscientist.providers.foundry import azure_bill
 from openscientist.settings import (
     AirgapSettings,
@@ -268,6 +274,18 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
         ).scalar_one_or_none()
         if row is None:
             return False, "The admin settings row is missing. The web seeds it at startup."
+
+        if values.get("airgapped") and not row.airgapped and not floor:
+            enabled = (
+                await session.execute(
+                    select(ModelProfileChoice).where(ModelProfileChoice.enabled.is_(True))
+                )
+            ).scalars()
+            if blockers := unairgappable_profiles(enabled):
+                return False, (
+                    "Air-gap cannot be turned on while these enabled model profiles "
+                    f"cannot be air-gapped: {', '.join(blockers)}. Disable them first."
+                )
 
         # The floor owns the switch, so a locked form never edits the row's value.
         fields = [
