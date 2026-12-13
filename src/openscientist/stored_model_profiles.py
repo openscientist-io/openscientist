@@ -1,14 +1,19 @@
-"""Load the model profiles an admin created in the admin page into the registry."""
+"""The model profiles an admin creates in the admin page, and their loading into the registry."""
 
 import json
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy import select
 
 from openscientist.database.crypto import EncryptionError, decrypt
 from openscientist.database.models.admin_settings import AdminModelProfile
 from openscientist.database.session import get_admin_session
+from openscientist.providers import provider_class
+from openscientist.providers.base import SetupQuestion
 from openscientist.settings import (
+    MODEL_ROLE_FIELDS,
     ModelProfile,
+    ProviderSettings,
     declared_model_profile,
     get_settings,
     set_stored_model_profiles,
@@ -16,6 +21,23 @@ from openscientist.settings import (
 
 #: Why the deployment refuses every stored profile.
 FLOOR_REASON = "Profiles created here are locked by OPENSCIENTIST_ADMIN_MODEL_PROFILES=false."
+#: The providers a profile created in the admin page may use, each on keys and endpoints alone.
+STORED_PROFILE_PROVIDERS = (
+    "anthropic",
+    "cborg",
+    "foundry",
+    "bedrock",
+    "openai",
+    "azure-openai",
+    "ollama",
+    "vllm",
+    "llamacpp",
+)
+#: Variables naming a host path or a pasted login, which only the operator sets.
+_OPERATOR_ONLY = frozenset({"AWS_PROFILE", "CLAUDE_CODE_OAUTH_TOKEN"})
+_MODEL_ROLE_ALIASES = frozenset(
+    ProviderSettings.model_fields[field].alias for field in MODEL_ROLE_FIELDS
+)
 
 _unavailable: dict[str, str] = {}
 
@@ -29,16 +51,46 @@ def unavailable_stored_profiles() -> dict[str, str]:
     return dict(_unavailable)
 
 
-def _stored_profile(row: AdminModelProfile) -> ModelProfile:
-    """The profile ``row`` stores, validated like a profiles file table."""
+def profile_fields(provider_id: str) -> tuple[SetupQuestion, ...]:
+    """The variables a stored profile on ``provider_id`` takes, in the wizard's order."""
+    return tuple(
+        question
+        for question in provider_class(provider_id).setup_questions()
+        if question.kind != "path"
+        and question.env not in _OPERATOR_ONLY
+        and question.env not in _MODEL_ROLE_ALIASES
+    )
+
+
+def stored_values(row: AdminModelProfile) -> dict[str, str]:
+    """The provider variables ``row`` stores, decrypted strictly.
+
+    Raises:
+        ValueError: the values cannot be decrypted with this deployment's key.
+    """
     try:
-        values = json.loads(decrypt(row.values_ciphertext))
+        values: dict[str, str] = json.loads(decrypt(row.values_ciphertext))
     except EncryptionError:
         raise ValueError(
             "Its credentials cannot be decrypted with this OPENSCIENTIST_SECRET_KEY."
         ) from None
-    table = {**values, "label": row.label, "models": list(row.models)}
-    return declared_model_profile("stored profile", row.id, table, source="admin")
+    return values
+
+
+def stored_profile(
+    profile_id: str, label: str, models: Sequence[str], values: Mapping[str, str]
+) -> ModelProfile:
+    """The profile these stored fields declare, validated like a profiles file table.
+
+    Raises:
+        ValueError: a field the validation refuses, named in the message.
+    """
+    table = {**values, "label": label, "models": list(models)}
+    return declared_model_profile("stored profile", profile_id, table, source="admin")
+
+
+def _stored_profile(row: AdminModelProfile) -> ModelProfile:
+    return stored_profile(row.id, row.label, row.models, stored_values(row))
 
 
 async def load_stored_model_profiles() -> None:

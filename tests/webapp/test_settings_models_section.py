@@ -123,7 +123,9 @@ _KEYLESS = ModelProfile(
 async def test_the_section_tells_why_a_profile_cannot_run_while_air_gapped(
     admin_token: str, test_engine: AsyncEngine
 ) -> None:
-    settings = SimpleNamespace(model_profiles=(_KEYLESS,), airgap=SimpleNamespace(enabled=False))
+    settings = SimpleNamespace(
+        model_profiles=(_KEYLESS,), airgap=SimpleNamespace(enabled=False), admin_model_profiles=True
+    )
     await set_model_profile_choice(test_engine, "keyless", enabled=False)
     await set_admin_settings_row(test_engine, airgapped=True)
     with (
@@ -249,3 +251,36 @@ async def test_a_stored_profile_that_cannot_be_decrypted_is_shown_and_deleted(
 
     async with test_engine.connect() as conn:
         assert await conn.scalar(text("SELECT count(*) FROM admin_model_profiles")) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_profile_created_in_the_dialog_joins_the_section(
+    admin_token: str, test_engine: AsyncEngine, registry: None
+) -> None:
+    await set_model_profile_choice(test_engine, "lab")
+    try:
+        async with user_simulation(root=admin_page) as browser:
+            browser.http_client.cookies.set("session_token", admin_token)
+            await browser.open("/")
+            await browser.should_see("New profile", retries=50)
+            browser.find("New profile").click()
+            await browser.should_see("New model profile", retries=50)
+            browser.find(kind=ui.input, content="Id").type("gateway")
+            browser.find(kind=ui.input, content="Label").type("Lab gateway")
+            for select_field in browser.find(kind=ui.select, content="Provider").elements:
+                select_field.value = "cborg"
+            await browser.should_see("ANTHROPIC_AUTH_TOKEN", retries=50)
+            browser.find(kind=ui.input, content="Models, comma separated").type("claude-sonnet-4-6")
+            browser.find(kind=ui.input, content="ANTHROPIC_AUTH_TOKEN").type("cborg-secret")
+            browser.find(kind=ui.input, content="ANTHROPIC_BASE_URL").type(
+                "https://api.cborg.lbl.gov"
+            )
+            browser.find("Create profile").click()
+            assert await _notified(browser) == ["Model profile gateway created."]
+            await browser.should_see("gateway, created here on CBORG", retries=50)
+    finally:
+        async with test_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM admin_model_profiles"))
+            await conn.execute(
+                text("DELETE FROM model_profile_choices WHERE profile_id = 'gateway'")
+            )

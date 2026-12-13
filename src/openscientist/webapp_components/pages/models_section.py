@@ -4,9 +4,11 @@ and state, and the default profile new jobs run on."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID
@@ -16,6 +18,7 @@ from sqlalchemy import select
 
 from openscientist.admin_settings import AdminSettingsValues
 from openscientist.auth import get_current_user_id, is_current_user_admin
+from openscientist.database.crypto import encrypt
 from openscientist.database.models import (
     AdminModelProfile,
     AdminSettingChange,
@@ -29,7 +32,9 @@ from openscientist.model_profile_choices import (
     choice_refusal,
     choice_values,
     chosen_settings,
+    enable_refusal,
     invalid_choice,
+    profile_choice_values,
 )
 from openscientist.providers import provider_class
 from openscientist.providers.base import ServedModelsError
@@ -42,7 +47,11 @@ from openscientist.settings import (
 )
 from openscientist.stored_model_profiles import (
     FLOOR_REASON,
+    STORED_PROFILE_PROVIDERS,
     load_stored_model_profiles,
+    profile_fields,
+    stored_profile,
+    stored_values,
     unavailable_stored_profiles,
 )
 from openscientist.webapp_components.components.common import (
@@ -352,6 +361,198 @@ async def delete_model_profile(access: AdminAccess, profile_id: str) -> tuple[bo
     return True, f"Model profile {profile_id} deleted."
 
 
+@dataclass(frozen=True)
+class StoredProfileForm:
+    """A stored profile as its edit dialog shows it, every secret left out."""
+
+    label: str
+    provider_id: str
+    models: tuple[str, ...]
+    text_values: dict[str, str]
+    secrets_set: frozenset[str]
+
+
+def _secret_variables(*provider_ids: str) -> frozenset[str]:
+    return frozenset(
+        question.env
+        for provider_id in provider_ids
+        if provider_id in STORED_PROFILE_PROVIDERS
+        for question in profile_fields(provider_id)
+        if question.kind == "secret"
+    )
+
+
+async def stored_profile_form(access: AdminAccess, profile_id: str) -> StoredProfileForm | None:
+    """The stored profile's fields for its edit dialog, None when it is not
+    stored or cannot be decrypted."""
+    async with access.session() as session:
+        row = await session.get(AdminModelProfile, profile_id)
+    if row is None:
+        return None
+    try:
+        values = stored_values(row)
+    except ValueError:
+        return None
+    provider_id = values.get("OPENSCIENTIST_PROVIDER", "")
+    secrets = _secret_variables(provider_id)
+    return StoredProfileForm(
+        label=row.label,
+        provider_id=provider_id,
+        models=tuple(row.models),
+        text_values={
+            key: value
+            for key, value in values.items()
+            if key not in secrets and key != "OPENSCIENTIST_PROVIDER"
+        },
+        secrets_set=frozenset(key for key in values if key in secrets),
+    )
+
+
+async def save_stored_model_profile(
+    access: AdminAccess,
+    profile_id: str,
+    *,
+    creating: bool,
+    label: str,
+    provider_id: str,
+    models: Sequence[str],
+    values: Mapping[str, str],
+) -> tuple[bool, str]:
+    """Create or edit a stored profile, one history row per changed field.
+
+    A blank secret keeps the stored one while the provider stays the same. A
+    created profile starts enabled when its enable checks pass, disabled with
+    the failing check named otherwise. An edit that breaks an enabled profile's
+    checks is refused."""
+    if not is_current_user_admin():
+        logger.warning("Non-admin attempt to save a stored model profile blocked")
+        return False, "You are not authorized to save settings."
+    if not get_settings().admin_model_profiles:
+        return False, FLOOR_REASON
+    if provider_id not in STORED_PROFILE_PROVIDERS:
+        return False, f"Profiles created here cannot use the {provider_id} provider."
+
+    changed_by = current_user_uuid()
+    async with access.session() as session:
+        # Every profile write locks the same row, so two admins never create one id together.
+        admin_row = (
+            await session.execute(select(AdminSettings).with_for_update())
+        ).scalar_one_or_none()
+        if admin_row is None:
+            return False, "The admin settings row is missing. The web seeds it at startup."
+        row = await session.get(AdminModelProfile, profile_id, with_for_update=True)
+        if creating:
+            if row is not None or model_profile(profile_id) is not None:
+                return False, f"Model profile {profile_id} already exists. Choose another id."
+            old_label, old_models, old_values = None, None, {}
+        else:
+            if row is None:
+                return False, f"Unknown model profile: {profile_id}"
+            try:
+                old_values = stored_values(row)
+            except ValueError as error:
+                return False, f"Model profile {profile_id}: {error} Delete it and create it again."
+            old_label, old_models = row.label, list(row.models)
+
+        same_provider = old_values.get("OPENSCIENTIST_PROVIDER") == provider_id
+        new_values = {"OPENSCIENTIST_PROVIDER": provider_id}
+        for question in profile_fields(provider_id):
+            if value := values.get(question.env, "").strip():
+                new_values[question.env] = value
+            elif question.kind == "secret" and same_provider and question.env in old_values:
+                new_values[question.env] = old_values[question.env]
+        try:
+            profile = stored_profile(profile_id, label, models, new_values)
+        except ValueError as error:
+            return False, str(error)
+
+        changes = _stored_profile_changes(
+            profile_id,
+            (old_label, old_models, old_values),
+            (label, list(models), new_values),
+            _secret_variables(provider_id, old_values.get("OPENSCIENTIST_PROVIDER", "")),
+        )
+        airgapped = _airgapped(admin_row)
+        refusal = None
+        if creating:
+            refusal = choice_refusal(
+                profile, profile_choice_values(profile), enabled=True, airgapped=airgapped
+            )
+            session.add(
+                ModelProfileChoice(
+                    profile_id=profile_id, enabled=refusal is None, **profile_choice_values(profile)
+                )
+            )
+            changes.insert(0, (f"model_profile.{profile_id}", None, "created"))
+        else:
+            if not changes:
+                return True, "No changes to save."
+            choice = await session.get(ModelProfileChoice, profile_id, with_for_update=True)
+            if (
+                choice is not None
+                and choice.enabled
+                and (
+                    broken := enable_refusal(
+                        profile_id, chosen_settings(profile, choice), airgapped=airgapped
+                    )
+                )
+            ):
+                return False, broken
+        stored = row if row is not None else AdminModelProfile(id=profile_id, created_by=changed_by)
+        stored.label = label
+        stored.models = list(models)
+        stored.values_ciphertext = encrypt(json.dumps(new_values))
+        stored.updated_at = datetime.now(UTC)
+        stored.updated_by = changed_by
+        session.add(stored)
+        for setting, old_value, new_value in changes:
+            session.add(
+                AdminSettingChange(
+                    changed_by=changed_by,
+                    setting=setting,
+                    old_value=old_value,
+                    new_value=new_value,
+                )
+            )
+        await session.commit()
+    await load_stored_model_profiles()
+    if not creating:
+        return True, f"Model profile {profile_id} saved."
+    if refusal is not None:
+        return True, f"Model profile {profile_id} created disabled. {refusal}"
+    return True, f"Model profile {profile_id} created."
+
+
+def _stored_profile_changes(
+    profile_id: str,
+    old: tuple[str | None, list[str] | None, Mapping[str, str]],
+    new: tuple[str, list[str], Mapping[str, str]],
+    secrets: frozenset[str],
+) -> list[tuple[str, str | None, str | None]]:
+    """The history rows of a stored profile's save, a secret recorded without its value."""
+    (old_label, old_models, old_values), (label, models, values) = old, new
+    changes: list[tuple[str, str | None, str | None]] = []
+    for key in sorted(old_values.keys() | values.keys()):
+        before, after = old_values.get(key), values.get(key)
+        if before == after:
+            continue
+        if key in secrets:
+            before = None if before is None else "set"
+            after = None if after is None else "changed"
+        changes.append((f"model_profile.{profile_id}.{key}", before, after))
+    if old_label != label:
+        changes.append((f"model_profile.{profile_id}.label", old_label, label))
+    if old_models != models:
+        changes.append(
+            (
+                f"model_profile.{profile_id}.models",
+                None if old_models is None else ", ".join(old_models),
+                ", ".join(models),
+            )
+        )
+    return changes
+
+
 def _model_options(profile: ModelProfile, stored: str | None) -> dict[str, str]:
     """The provider default and the profile's models, plus a stored model it no
     longer allows, marked, so the form shows what is stored."""
@@ -405,9 +606,16 @@ async def render_models_section(
                 forget_served_models()
                 await refresh()
 
-            ui.button("Refresh served models", icon="refresh", on_click=list_again).props(
-                "flat dense"
-            )
+            with ui.row().classes("items-center gap-2"):
+                if get_settings().admin_model_profiles:
+                    ui.button(
+                        "New profile",
+                        icon="add",
+                        on_click=lambda: _open_profile_dialog(None, None, refresh),
+                    ).props("flat dense")
+                ui.button("Refresh served models", icon="refresh", on_click=list_again).props(
+                    "flat dense"
+                )
         _render_default_picker(profiles, stored, current, refresh)
         for profile in profiles:
             choice = stored.get(profile.id)
@@ -443,6 +651,104 @@ def _render_delete_button(profile_id: str, refresh: Callable[[], Awaitable[None]
     ui.button(f"Delete {profile_id}", icon="delete", on_click=delete).props(
         "flat dense color=negative"
     )
+
+
+def _render_edit_button(profile_id: str, refresh: Callable[[], Awaitable[None]]) -> None:
+    async def edit() -> None:
+        access = await admin_access()
+        if access is None:
+            return
+        form = await stored_profile_form(access, profile_id)
+        if form is None:
+            ui.notify(f"Model profile {profile_id} can no longer be edited.", type="negative")
+            return
+        _open_profile_dialog(form, profile_id, refresh)
+
+    ui.button(f"Edit {profile_id}", icon="edit", on_click=edit).props("flat dense")
+
+
+def _open_profile_dialog(
+    form: StoredProfileForm | None,
+    profile_id: str | None,
+    refresh: Callable[[], Awaitable[None]],
+) -> None:
+    """The dialog that creates a profile, or edits ``form`` when one is given."""
+    with ui.dialog() as dialog, ui.card().classes("w-[36rem] max-w-full gap-2"):
+        ui.label("New model profile" if form is None else f"Edit {profile_id}").classes(
+            "text-lg font-bold"
+        )
+        id_input = ui.input("Id", value=profile_id or "").props("outlined dense")
+        id_input.classes("w-full")
+        if form is not None:
+            id_input.props("readonly")
+        label_input = ui.input("Label", value="" if form is None else form.label)
+        label_input.props("outlined dense").classes("w-full")
+        provider = ui.select(
+            {pid: provider_class(pid).display_name for pid in STORED_PROFILE_PROVIDERS},
+            value=STORED_PROFILE_PROVIDERS[0] if form is None else form.provider_id,
+            label="Provider",
+        ).props("outlined dense")
+        provider.classes("w-full")
+        models_input = ui.input(
+            "Models, comma separated", value="" if form is None else ", ".join(form.models)
+        ).props("outlined dense")
+        models_input.classes("w-full")
+        fields_box = ui.column().classes("w-full gap-2")
+        inputs: dict[str, ui.input] = {}
+
+        def draw_fields() -> None:
+            fields_box.clear()
+            inputs.clear()
+            kept = form if form is not None and provider.value == form.provider_id else None
+            with fields_box:
+                for question in profile_fields(str(provider.value)):
+                    secret = question.kind == "secret"
+                    value = "" if secret or kept is None else kept.text_values.get(question.env, "")
+                    inputs[question.env] = (
+                        ui.input(
+                            question.env,
+                            value=value,
+                            password=secret,
+                            password_toggle_button=secret,
+                        )
+                        .props("outlined dense")
+                        .classes("w-full")
+                    )
+                    if secret and kept is not None and question.env in kept.secrets_set:
+                        hint = "Set. Leave blank to keep it."
+                    else:
+                        hint = question.help or ""
+                    if hint:
+                        ui.label(hint).classes("text-xs text-gray-500")
+
+        provider.on_value_change(lambda _: draw_fields())
+        draw_fields()
+
+        async def save() -> None:
+            access = await admin_access()
+            if access is None:
+                return
+            new_id = str(id_input.value or "").strip()
+            success, message = await save_stored_model_profile(
+                access,
+                new_id,
+                creating=form is None,
+                label=str(label_input.value or "").strip() or new_id,
+                provider_id=str(provider.value),
+                models=[m.strip() for m in str(models_input.value or "").split(",") if m.strip()],
+                values={env: str(field.value or "") for env, field in inputs.items()},
+            )
+            ui.notify(message, type="positive" if success else "negative")
+            if success:
+                dialog.close()
+                await refresh()
+
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=dialog.close).props("flat")
+            ui.button(
+                "Create profile" if form is None else "Save profile", icon="save", on_click=save
+            ).props("color=primary")
+    dialog.open()
 
 
 def _render_default_picker(
@@ -566,6 +872,8 @@ def _render_profile(
                 await refresh()
 
         with ui.row().classes("w-full justify-end gap-2"):
-            if profile.source == "admin" and not is_default:
-                _render_delete_button(profile.id, refresh)
+            if profile.source == "admin":
+                _render_edit_button(profile.id, refresh)
+                if not is_default:
+                    _render_delete_button(profile.id, refresh)
             ui.button(f"Save {profile.label}", icon="save", on_click=save).props("color=primary")
