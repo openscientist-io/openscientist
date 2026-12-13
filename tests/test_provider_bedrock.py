@@ -47,14 +47,8 @@ class TestBedrockProviderValidation:
         mock_settings.provider.model = "model"
         mock_settings.provider.anthropic_small_fast_model = "haiku"
 
-        with (
-            patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings),
-            pytest.raises(
-                ValueError,
-                match="AWS_REGION",
-            ),
-        ):
-            BedrockProvider()
+        with pytest.raises(ValueError, match="AWS_REGION"):
+            BedrockProvider((mock_settings).provider)
 
     def test_no_credentials_raises(self):
         mock_settings = MagicMock()
@@ -66,14 +60,8 @@ class TestBedrockProviderValidation:
         mock_settings.provider.model = "model"
         mock_settings.provider.anthropic_small_fast_model = "haiku"
 
-        with (
-            patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings),
-            pytest.raises(
-                ValueError,
-                match="AWS credentials",
-            ),
-        ):
-            BedrockProvider()
+        with pytest.raises(ValueError, match="AWS credentials"):
+            BedrockProvider((mock_settings).provider)
 
     def test_valid_access_key_config(self):
         mock_settings = MagicMock()
@@ -85,9 +73,8 @@ class TestBedrockProviderValidation:
         mock_settings.provider.model = "model"
         mock_settings.provider.anthropic_small_fast_model = "haiku"
 
-        with patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings):
-            provider = BedrockProvider()
-            assert "bedrock" in provider.display_name.lower()
+        provider = BedrockProvider((mock_settings).provider)
+        assert "bedrock" in provider.display_name.lower()
 
     def test_valid_profile_config(self):
         mock_settings = MagicMock()
@@ -99,9 +86,8 @@ class TestBedrockProviderValidation:
         mock_settings.provider.model = "model"
         mock_settings.provider.anthropic_small_fast_model = "haiku"
 
-        with patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings):
-            provider = BedrockProvider()
-            assert provider.display_name == "AWS Bedrock"
+        provider = BedrockProvider((mock_settings).provider)
+        assert provider.display_name == "AWS Bedrock"
 
     def test_valid_bearer_token_config(self):
         mock_settings = MagicMock()
@@ -113,9 +99,8 @@ class TestBedrockProviderValidation:
         mock_settings.provider.model = "model"
         mock_settings.provider.anthropic_small_fast_model = "haiku"
 
-        with patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings):
-            provider = BedrockProvider()
-            assert provider.display_name == "AWS Bedrock"
+        provider = BedrockProvider((mock_settings).provider)
+        assert provider.display_name == "AWS Bedrock"
 
 
 class TestBedrockSetupEnvironment:
@@ -135,28 +120,18 @@ class TestBedrockSetupEnvironment:
     def test_sets_bedrock_flag(self):
         mock_settings = self._make_provider()
 
-        with (
-            patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings),
-            patch.dict(os.environ, {}, clear=False),
-        ):
-            provider = BedrockProvider()
+        with patch.dict(os.environ, {}, clear=False):
+            provider = BedrockProvider((mock_settings).provider)
             provider.setup_environment()
             assert os.environ.get("CLAUDE_CODE_USE_BEDROCK") == "1"
 
     def test_clears_vertex_vars(self):
         mock_settings = self._make_provider()
 
-        with (
-            patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings),
-            patch.dict(
-                os.environ,
-                {
-                    "CLAUDE_CODE_USE_VERTEX": "1",
-                    "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
-                },
-            ),
+        with patch.dict(
+            os.environ, {"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_VERTEX_PROJECT_ID": "proj"}
         ):
-            provider = BedrockProvider()
+            provider = BedrockProvider((mock_settings).provider)
             provider.setup_environment()
             assert "CLAUDE_CODE_USE_VERTEX" not in os.environ
             assert "ANTHROPIC_VERTEX_PROJECT_ID" not in os.environ
@@ -164,17 +139,8 @@ class TestBedrockSetupEnvironment:
     def test_clears_empty_vars(self):
         mock_settings = self._make_provider()
 
-        with (
-            patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings),
-            patch.dict(
-                os.environ,
-                {
-                    "AWS_BEARER_TOKEN_BEDROCK": "",
-                    "ANTHROPIC_AUTH_TOKEN": "",
-                },
-            ),
-        ):
-            provider = BedrockProvider()
+        with patch.dict(os.environ, {"AWS_BEARER_TOKEN_BEDROCK": "", "ANTHROPIC_AUTH_TOKEN": ""}):
+            provider = BedrockProvider((mock_settings).provider)
             provider.setup_environment()
             # Empty string vars should be removed
             assert "AWS_BEARER_TOKEN_BEDROCK" not in os.environ
@@ -183,11 +149,8 @@ class TestBedrockSetupEnvironment:
     def test_clears_api_key(self):
         mock_settings = self._make_provider()
 
-        with (
-            patch("openscientist.providers.bedrock.get_settings", return_value=mock_settings),
-            patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test"}),
-        ):
-            provider = BedrockProvider()
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test"}):
+            provider = BedrockProvider((mock_settings).provider)
             provider.setup_environment()
             assert "ANTHROPIC_API_KEY" not in os.environ
 
@@ -215,12 +178,10 @@ class TestBedrockClaudeCompatible:
     """Tests for the ClaudeCompatible family methods."""
 
     def test_id_is_bedrock(self) -> None:
-        with patch("openscientist.providers.bedrock.get_settings", return_value=_mock_settings()):
-            assert BedrockProvider().id == "bedrock"
+        assert BedrockProvider((_mock_settings()).provider).id == "bedrock"
 
     def test_display_name_is_aws_bedrock(self) -> None:
-        with patch("openscientist.providers.bedrock.get_settings", return_value=_mock_settings()):
-            assert BedrockProvider().display_name == "AWS Bedrock"
+        assert BedrockProvider((_mock_settings()).provider).display_name == "AWS Bedrock"
 
     def test_is_claude_compatible_and_provider(self) -> None:
         from openscientist.providers.base import (
@@ -229,8 +190,7 @@ class TestBedrockClaudeCompatible:
             Provider,
         )
 
-        with patch("openscientist.providers.bedrock.get_settings", return_value=_mock_settings()):
-            provider = BedrockProvider()
+        provider = BedrockProvider((_mock_settings()).provider)
         assert isinstance(provider, Provider)
         assert isinstance(provider, ClaudeCompatible)
         assert not isinstance(provider, CodexCompatible)
@@ -249,8 +209,7 @@ class TestBedrockClaudeCompatible:
         # The web signs every request, so the container env carries only the
         # routing flag and the region, never the AWS credential.
         settings = _mock_settings(region="eu-west-1", access_key="AKIA9", secret="shh")
-        with patch("openscientist.providers.bedrock.get_settings", return_value=settings):
-            env = BedrockProvider().claude_sdk_env()
+        env = BedrockProvider((settings).provider).claude_sdk_env()
         assert env == {
             "CLAUDE_CODE_USE_BEDROCK": "1",
             "AWS_REGION": "eu-west-1",
@@ -272,11 +231,7 @@ class TestBedrockClaudeCompatible:
 
     def test_claude_model_name_uses_configured_model(self) -> None:
         settings = _mock_settings(model="bedrock-custom")
-        with (
-            patch("openscientist.providers.bedrock.get_settings", return_value=settings),
-            patch("openscientist.providers.base.get_settings", return_value=settings),
-        ):
-            assert BedrockProvider().claude_model_name() == "bedrock-custom"
+        assert BedrockProvider((settings).provider).claude_model_name() == "bedrock-custom"
 
 
 class TestSigV4Signing:
@@ -502,8 +457,7 @@ class TestBedrockUpstream:
         monkeypatch.delenv("AWS_PROFILE", raising=False)
         monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
         settings = _mock_settings(region="eu-west-1", bearer=None)
-        with patch("openscientist.providers.bedrock.get_settings", return_value=settings):
-            upstream = BedrockProvider().llm_upstream()
+        upstream = BedrockProvider((settings).provider).llm_upstream()
         assert upstream is not None
         assert upstream.base_url == "https://bedrock-runtime.eu-west-1.amazonaws.com"
         assert isinstance(upstream.signing, SigV4Signing)
@@ -512,8 +466,7 @@ class TestBedrockUpstream:
         settings = _mock_settings(
             region="us-east-1", access_key=None, secret=None, bearer="bt-real"
         )
-        with patch("openscientist.providers.bedrock.get_settings", return_value=settings):
-            upstream = BedrockProvider().llm_upstream()
+        upstream = BedrockProvider((settings).provider).llm_upstream()
         assert upstream is not None
         assert upstream.base_url == "https://bedrock-runtime.us-east-1.amazonaws.com"
         assert upstream.signing is not None
@@ -522,11 +475,10 @@ class TestBedrockUpstream:
         # Constructed with a valid region, then reads a region-less config:
         # no region, no host, so the proxy has no upstream to forward to.
         valid = _mock_settings(region="us-east-1", access_key="AKIA9", secret="shh")
-        with patch("openscientist.providers.bedrock.get_settings", return_value=valid):
-            provider = BedrockProvider()
+        provider = BedrockProvider((valid).provider)
         no_region = _mock_settings(region=None, access_key="AKIA9", secret="shh")
-        with patch("openscientist.providers.bedrock.get_settings", return_value=no_region):
-            assert provider.llm_upstream() is None
+        provider.settings = (no_region).provider
+        assert provider.llm_upstream() is None
 
 
 class TestBedrockProxiedContainerEnv:
@@ -535,10 +487,9 @@ class TestBedrockProxiedContainerEnv:
 
     def test_sigv4_gateway_mode_routes_the_container_through_the_proxy(self) -> None:
         settings = _mock_settings(region="us-east-1", access_key="AKIA9", secret="shh", bearer=None)
-        with patch("openscientist.providers.bedrock.get_settings", return_value=settings):
-            env = BedrockProvider().proxy_env_overrides(
-                proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
-            )
+        env = BedrockProvider((settings).provider).proxy_env_overrides(
+            proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
+        )
         assert env == {
             "CLAUDE_CODE_USE_BEDROCK": "1",
             "ANTHROPIC_BEDROCK_BASE_URL": "http://openscientist:8081",
@@ -550,10 +501,9 @@ class TestBedrockProxiedContainerEnv:
         settings = _mock_settings(
             region="us-east-1", access_key=None, secret=None, bearer="bt-real"
         )
-        with patch("openscientist.providers.bedrock.get_settings", return_value=settings):
-            env = BedrockProvider().proxy_env_overrides(
-                proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
-            )
+        env = BedrockProvider((settings).provider).proxy_env_overrides(
+            proxy_base_url="http://openscientist:8081", placeholder="job-1.tok"
+        )
         assert env["ANTHROPIC_BEDROCK_BASE_URL"] == "http://openscientist:8081"
         assert env["AWS_BEARER_TOKEN_BEDROCK"] == "job-1.tok"
         assert "CLAUDE_CODE_SKIP_BEDROCK_AUTH" not in env
@@ -573,14 +523,12 @@ class TestBedrockOmpHarness:
 
     def test_omp_sigv4_is_refused(self) -> None:
         settings = _mock_settings(region="us-east-1", access_key="AKIA9", secret="shh")
-        with patch("openscientist.providers.bedrock.get_settings", return_value=settings):
-            with pytest.raises(ValueError, match="omp harness"):
-                BedrockProvider().harness_env(proxy="http://openscientist:8081")
+        with pytest.raises(ValueError, match="omp harness"):
+            BedrockProvider((settings).provider).harness_env(proxy="http://openscientist:8081")
 
     def test_omp_bearer_is_refused(self) -> None:
         settings = _mock_settings(
             region="us-east-1", access_key=None, secret=None, bearer="bt-real"
         )
-        with patch("openscientist.providers.bedrock.get_settings", return_value=settings):
-            with pytest.raises(ValueError, match="omp harness"):
-                BedrockProvider().harness_env(proxy="http://openscientist:8081")
+        with pytest.raises(ValueError, match="omp harness"):
+            BedrockProvider((settings).provider).harness_env(proxy="http://openscientist:8081")

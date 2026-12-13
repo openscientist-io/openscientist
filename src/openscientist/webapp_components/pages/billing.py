@@ -11,7 +11,8 @@ from openscientist.budget import check_budget, project_spend, warning_limit_reac
 from openscientist.database.models import CostRecord, User
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
-from openscientist.providers import get_provider
+from openscientist.providers import provider_for
+from openscientist.settings import get_settings
 from openscientist.webapp_components.components.common import (
     render_empty_state,
     render_stat_badges,
@@ -245,7 +246,7 @@ async def _render_project_budget_section() -> None:
         ui.label("Project Budget").classes("text-h6 mb-2")
 
         try:
-            provider = get_provider()
+            provider = provider_for(get_settings().provider)
             # The spend figures and the verdict the enforcement uses, from the
             # same check_budget the moments of spend call.
             spend = await project_spend()

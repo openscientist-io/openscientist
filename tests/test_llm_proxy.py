@@ -39,7 +39,7 @@ from openscientist.llm_proxy import (
     container_proxy_base_url,
     create_llm_proxy_app,
 )
-from openscientist.providers import get_provider
+from openscientist.providers import provider_for
 from openscientist.providers.base import AirgapEgress, LlmUpstream, StaticHeadersSigning
 from openscientist.providers.bedrock import SigV4Signing
 from openscientist.providers.foundry import EntraTokenSigning
@@ -98,7 +98,7 @@ def active_provider(monkeypatch):
         for key, value in env.items():
             monkeypatch.setenv(key, value)
         get_settings.cache_clear()
-        return get_provider()
+        return provider_for(get_settings().provider)
 
     yield _select
     get_settings.cache_clear()
