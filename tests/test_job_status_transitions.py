@@ -590,18 +590,20 @@ def _job_info(status: JobStatus) -> JobInfo:
 
 
 @pytest.mark.parametrize(
-    ("status", "warns"),
+    ("status", "offers_cancel"),
     [
+        (JobStatus.QUEUED, True),
         (JobStatus.RUNNING, True),
         (JobStatus.AWAITING_FEEDBACK, True),
         (JobStatus.GENERATING_REPORT, True),
         (JobStatus.COMPLETED, False),
+        (JobStatus.CANCELLED, False),
     ],
 )
-async def test_the_delete_dialog_warns_only_when_the_job_is_active(
-    status: JobStatus, warns: bool, tmp_path: Path
+async def test_the_bin_popup_offers_cancelling_only_while_the_job_is_active(
+    status: JobStatus, offers_cancel: bool, tmp_path: Path
 ) -> None:
-    """The dialog warns the user that an active job will be cancelled before deletion."""
+    """The bin popup offers to cancel a job that has not ended, and only to delete one that has."""
     manager = JobManager(jobs_dir=tmp_path)
     with (
         patch.object(manager, "get_job", new_callable=AsyncMock, return_value=_job_info(status)),
@@ -611,9 +613,8 @@ async def test_the_delete_dialog_warns_only_when_the_job_is_active(
     ):
         dialog = dialogs.render_delete_dialog(str(uuid4()), manager)
         await dialog.open()
-    labels = [call.args[0] for call in mock_ui.label.call_args_list if call.args]
-    active_note = "This job is currently active and will be cancelled before deletion."
-    assert (active_note in labels) is warns
+    titles = [call.args[0] for call in mock_ui.item_label.call_args_list if call.args]
+    assert ("Cancel without report" in titles) is offers_cancel
 
 
 @pytest.mark.parametrize(
@@ -635,14 +636,17 @@ async def test_deleting_a_job_cancels_it_only_while_it_is_active(
     manager.get_job = AsyncMock(return_value=_job_info(status))
     manager.cancel_job = AsyncMock()
     manager.delete_job = AsyncMock()
-    captured: list[Callable[[], Awaitable[None]]] = []
+    deletes: list[Callable[[], Awaitable[None]]] = []
 
-    def _capture_actions(*_args: object, **kwargs: object) -> MagicMock:
-        captured.append(cast("Callable[[], Awaitable[None]]", kwargs["on_confirm"]))
-        return MagicMock()
+    def _capture_choice(
+        _icon: str, _color: str, title: str, _caption: str, on_click: object
+    ) -> None:
+        if title == "Delete":
+            deletes.append(cast("Callable[[], Awaitable[None]]", on_click))
 
     with (
-        patch.object(dialogs, "render_dialog_actions", _capture_actions),
+        patch.object(dialogs, "_render_choice", _capture_choice),
+        patch.object(badges, "ui"),
         patch.object(dialogs, "get_current_user_id", return_value=str(owner)),
         patch.object(
             dialogs,
@@ -652,8 +656,10 @@ async def test_deleting_a_job_cancels_it_only_while_it_is_active(
         patch.object(client_guard, "ui"),
         patch.object(dialogs, "ui") as mock_ui,
     ):
-        dialogs.render_delete_dialog(job_id, manager)
-        await captured[0]()
+        dialog = dialogs.render_delete_dialog(job_id, manager)
+        await dialog.open()
+        [delete_job] = deletes
+        await delete_job()
     if cancels_first:
         manager.cancel_job.assert_awaited_once_with(job_id)
     else:

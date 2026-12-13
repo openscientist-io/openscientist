@@ -154,6 +154,8 @@ def render_stat_badges(
         "Provider": "cloud",
         "Spend": "payments",
         "Total Cost": "payments",
+        "Stopping": "stop_circle",
+        "Stopped early": "stop_circle",
     }
     icons = {**default_icons, **(icon_map or {})}
 

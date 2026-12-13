@@ -101,8 +101,8 @@ async def test_deleting_a_job_whose_page_is_redrawn_confirms_the_deletion(
         browser.http_client.cookies.set("session_token", token)
         await browser.open("/")
         browser.find("Remove job").click()
-        await browser.should_see("Delete Job")
-        browser.find("Delete").click()
+        await browser.should_see("End or delete job")
+        browser.find(marker="bin-delete").click()
         await browser.should_see(f"Job {str(job_id)[-8:]} deleted successfully")
 
     assert manager.cancelled == [str(job_id)]
@@ -159,9 +159,9 @@ async def test_a_deletion_that_raises_reports_the_failure_and_stays_on_the_page(
         browser.http_client.cookies.set("session_token", token)
         await browser.open("/")
         browser.find("Remove job").click()
-        await browser.should_see("Delete Job")
+        await browser.should_see("End or delete job")
         before = set(background_tasks.running_tasks)
-        browser.find("Delete").click()
+        browser.find(marker="bin-delete").click()
         for task in background_tasks.running_tasks - before:
             await asyncio.wait_for(task, 10)
         await browser.should_see(message)

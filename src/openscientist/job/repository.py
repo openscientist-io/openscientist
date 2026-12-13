@@ -16,7 +16,12 @@ from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_share import JobShare
 from openscientist.database.session import thread_safe_admin_session, thread_safe_user_session
 from openscientist.job.status import status_update_statement
-from openscientist.job.types import FailedPhase, JobStatus, JobStatusUpdateResult
+from openscientist.job.types import (
+    FINISH_EARLY_STATUSES,
+    FailedPhase,
+    JobStatus,
+    JobStatusUpdateResult,
+)
 
 
 @asynccontextmanager
@@ -279,6 +284,26 @@ async def set_queue_reason(job_id: str, reason: str | None) -> str | None:
         )
         await session.commit()
     return previous
+
+
+async def request_finish_early(job_id: str, reason: str) -> bool:
+    """Ask a job running or awaiting feedback to stop iterating and write its
+    report, returning whether the request applied. A job awaiting feedback
+    resumes, so its container's feedback wait ends and it sees the request."""
+    stmt = (
+        update(JobModel)
+        .where(
+            JobModel.id == UUID(job_id),
+            JobModel.status.in_([status.value for status in FINISH_EARLY_STATUSES]),
+            JobModel.stop_request.is_(None),
+        )
+        .values(stop_request=reason, status=JobStatus.RUNNING.value)
+        .returning(JobModel.id)
+    )
+    async with _job_session(None) as session:
+        applied = (await session.execute(stmt)).scalar_one_or_none() is not None
+        await session.commit()
+    return applied
 
 
 async def any_queued_job_held() -> bool:

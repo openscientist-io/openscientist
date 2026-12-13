@@ -175,14 +175,18 @@ async def _run_report_turn(
     research_question: str,
     ks: KnowledgeState,
     description: str | None,
+    *,
+    ended_early: bool = False,
+    fresh_session: bool = False,
 ) -> tuple[IterationResult, bool]:
     """Run the report turn, re-asking until the model creates final_report.md.
 
     The turn continues the agent's existing session, because a weak model drops
     into chat mode when handed a large "write this" prompt as its first message.
-    A regeneration run, which has no prior session, starts one here. A turn
-    refused for overflowing the context retries in a fresh session, its outline
-    budgeted for half the context the job's last measured call carried.
+    A regeneration run, which has no prior session, starts one here, and so
+    does ``fresh_session`` after an interrupted turn. A turn refused for
+    overflowing the context retries in a fresh session, its outline budgeted
+    for half the context the job's last measured call carried.
     """
     report_path = job_dir / "final_report.md"
     # Snapshot the existing report's mtime (None if it does not exist) so a
@@ -199,12 +203,13 @@ async def _run_report_turn(
             description=description,
             file_write_tool=file_write_tool,
             context_window_tokens=budget_tokens,
+            ended_early=ended_early,
         )
 
     prompt = report_prompt()
     logger.info("Report generation turn (prompt: %d chars)", len(prompt))
 
-    result = await executor.run_iteration(prompt, reset_session=False)
+    result = await executor.run_iteration(prompt, reset_session=fresh_session)
     overflow: str | None = None
     for attempt in range(1, _MAX_REPORT_ATTEMPTS + 1):
         if _ensure_report_written(report_path, result, baseline_mtime_ns=baseline_mtime_ns):
@@ -242,6 +247,7 @@ async def _run_report_turn(
                 description=description,
                 file_write_tool=file_write_tool,
                 context_window_tokens=budget_tokens,
+                ended_early=ended_early,
             ),
             reset_session=False,
         )
@@ -300,13 +306,25 @@ async def _run_report_generation_phase(
     job_dir: Path,
     research_question: str,
     description: str | None = None,
+    *,
+    ended_early: bool = False,
+    fresh_session: bool = False,
 ) -> _ReportOutcome:
     """Run the report and consensus turns (each with bounded retries) and output
-    artifact handling, with the job in generating_report."""
+    artifact handling, with the job in generating_report.
+
+    ``ended_early`` tells the report that not every planned iteration ran, and
+    ``fresh_session`` starts it in a new agent session."""
     await _begin_report_phase(job_dir)
     ks = await KnowledgeState.load_from_database(job_dir.name)
     report_result, report_success = await _run_report_turn(
-        executor, job_dir, research_question, ks, description
+        executor,
+        job_dir,
+        research_question,
+        ks,
+        description,
+        ended_early=ended_early,
+        fresh_session=fresh_session,
     )
     _save_report_transcript(job_dir, report_result.transcript)
     report_path = job_dir / "final_report.md"

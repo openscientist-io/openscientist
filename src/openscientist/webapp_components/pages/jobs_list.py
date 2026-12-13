@@ -393,14 +393,14 @@ async def _show_delete_dialog(
     *,
     job_id: str,
     job_manager: Any,
-    on_deleted: Callable[[], Awaitable[None] | None],
+    on_changed: Callable[[], Awaitable[None] | None],
 ) -> None:
-    """Open the delete confirmation dialog when the caller owns the job the
-    event names, and refresh the table on success. A missing job and another
-    user's job both open nothing, so the event reveals neither."""
+    """Open the bin popup when the caller owns the job the event names, and
+    refresh the table once the job ends or is deleted. A missing job and
+    another user's job both open nothing, so the event reveals neither."""
     if await owned_job_for_caller(job_id, get_current_user_id()) is None:
         return
-    dialog = render_delete_dialog(job_id, job_manager, on_deleted=on_deleted)
+    dialog = render_delete_dialog(job_id, job_manager, on_deleted=on_changed, on_ended=on_changed)
     await dialog.open()
 
 
@@ -479,7 +479,7 @@ async def jobs_page() -> None:
                 lambda e: _show_delete_dialog(
                     job_id=e.args,
                     job_manager=job_manager,
-                    on_deleted=refresh_my_jobs_table,
+                    on_changed=refresh_my_jobs_table,
                 ),
             )
 
@@ -533,7 +533,7 @@ async def jobs_page() -> None:
                 lambda e: _show_delete_dialog(
                     job_id=e.args,
                     job_manager=job_manager,
-                    on_deleted=refresh_shared_jobs_table,
+                    on_changed=refresh_shared_jobs_table,
                 ),
             )
 

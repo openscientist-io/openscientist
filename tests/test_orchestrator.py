@@ -319,6 +319,11 @@ class TestDiscoveryCancellationAndFailure:
             ),
             patch("openscientist.orchestrator.discovery.increment_ks_iteration"),
             patch(
+                "openscientist.orchestrator.discovery.get_stop_request",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
                 "openscientist.orchestrator.discovery._get_job_status",
                 new_callable=AsyncMock,
                 side_effect=["running", "cancelled"],
@@ -402,6 +407,11 @@ class TestDiscoveryCancellationAndFailure:
                 return_value=ks,
             ),
             patch("openscientist.orchestrator.discovery.increment_ks_iteration"),
+            patch(
+                "openscientist.orchestrator.discovery.get_stop_request",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
             patch(
                 "openscientist.orchestrator.discovery._get_job_status",
                 new_callable=AsyncMock,
@@ -626,6 +636,11 @@ class TestDiscoveryCompletion:
                 return_value=ks,
             ),
             patch("openscientist.orchestrator.discovery.increment_ks_iteration") as mock_increment,
+            patch(
+                "openscientist.orchestrator.discovery.get_stop_request",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
             patch(
                 "openscientist.orchestrator.discovery._get_job_status",
                 new_callable=AsyncMock,
