@@ -22,6 +22,7 @@ from openscientist.job.types import (
     JobStatus,
     JobStatusUpdateResult,
 )
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID
 
 
 @asynccontextmanager
@@ -52,6 +53,7 @@ async def create_job_row(
     space_group: str | None = None,
     llm_provider: str | None = None,
     llm_config: dict[str, Any] | None = None,
+    model_profile_id: str = DEFAULT_MODEL_PROFILE_ID,
 ) -> JobModel:
     """Create a job in the database."""
     async with _job_session(owner_id) as session:
@@ -70,6 +72,7 @@ async def create_job_row(
             space_group=space_group,
             llm_provider=llm_provider,
             llm_config=llm_config,
+            model_profile_id=model_profile_id,
         )
         session.add(job)
         await session.commit()
