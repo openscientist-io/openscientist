@@ -8,9 +8,11 @@ import warnings
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import matplotlib
 import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
+from matplotlib.figure import Figure
 
 from openscientist import code_executor
 from openscientist.code_executor import (
@@ -128,6 +130,7 @@ class TestExecuteCode:
 
     def test_plot_show_saves_file(self, plots_dir):
         code = """
+import matplotlib
 import matplotlib.pyplot as plt
 plt.figure()
 plt.plot([1,2,3])
@@ -140,6 +143,7 @@ plt.show()
 
     def test_plot_savefig_redirected(self, plots_dir):
         code = """
+import matplotlib
 import matplotlib.pyplot as plt
 plt.figure()
 plt.plot([1,2,3])
@@ -152,6 +156,7 @@ plt.savefig('custom.png')
 
     def test_cjk_labels_are_drawn_after_a_seaborn_theme(self, plots_dir):
         code = """
+import matplotlib
 import matplotlib.pyplot as plt
 import seaborn as sns
 sns.set_theme(style="whitegrid")
@@ -170,8 +175,37 @@ plt.show()
         assert result["success"] is True
         assert [str(w.message) for w in caught if "missing from font" in str(w.message)] == []
 
+    @pytest.mark.parametrize(
+        "figure",
+        [
+            "fig, ax = plt.subplots()\nax.set_title('细胞代谢研究')\nfig.savefig('figure.png')",
+            "grid = sns.FacetGrid(pd.DataFrame({'x': [1, 2], 'g': ['一', '二']}), col='g')\n"
+            "grid.set_titles('{col_name} 세포 대사')\ngrid.savefig('grid.png')",
+            "fig, ax = plt.subplots()\nax.set_xlabel('ひらがなとカタカナ')\nplt.tight_layout()\n"
+            "plt.show()",
+            "fig, ax = plt.subplots()\nax.set_title('细胞代谢研究', fontfamily='serif')\n"
+            "fig.savefig('serif.png')",
+        ],
+        ids=["figure_savefig", "facet_grid", "tight_layout", "explicit_family"],
+    )
+    def test_cjk_labels_are_measured_and_drawn(self, plots_dir, figure):
+        code = f"""
+import matplotlib
+import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+sns.set_theme(style="whitegrid")
+{figure}
+"""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = execute_code(code, data=None, plots_dir=plots_dir)
+        assert result["success"] is True, result["error"]
+        assert [str(w.message) for w in caught if "missing from font" in str(w.message)] == []
+
     def test_plot_metadata_saved(self, plots_dir):
         code = """
+import matplotlib
 import matplotlib.pyplot as plt
 plt.figure()
 plt.plot([1,2,3])
@@ -201,6 +235,7 @@ plt.show()
         (plots_dir / "plot_5.png").write_bytes(b"fake png")
 
         code = """
+import matplotlib
 import matplotlib.pyplot as plt
 plt.figure()
 plt.plot([1,2])
@@ -211,16 +246,36 @@ plt.show()
         # New plot should be plot_6.png, not plot_1.png
         assert (plots_dir / "plot_6.png").exists()
 
-    def test_restores_matplotlib_hooks_after_execution(self, plots_dir):
-        """execute_code should not leave global pyplot hooks patched."""
+    @pytest.mark.parametrize(
+        ("set_family", "kept_family"),
+        [
+            ("'serif'", ["serif"]),
+            ("['Noto Sans CJK JP', 'serif']", ["Noto Sans CJK JP", "serif"]),
+            ("'Noto Sans CJK JP'", ["Noto Sans CJK JP"]),
+        ],
+    )
+    def test_restores_matplotlib_hooks_after_execution(self, plots_dir, set_family, kept_family):
+        """execute_code should not leave global matplotlib hooks patched, and
+        keeps the font family the code chose."""
         original_show = plt.show
         original_savefig = plt.savefig
+        original_figure_savefig = Figure.savefig
+        original_family_validator = matplotlib.RcParams.validate["font.family"]
 
-        result = execute_code("print('ok')", data=None, plots_dir=plots_dir)
+        with matplotlib.rc_context():
+            result = execute_code(
+                f"import matplotlib.pyplot as plt\nplt.rcParams['font.family'] = {set_family}",
+                data=None,
+                plots_dir=plots_dir,
+            )
+            family = matplotlib.rcParams["font.family"]
 
         assert result["success"] is True
         assert plt.show is original_show
         assert plt.savefig is original_savefig
+        assert Figure.savefig is original_figure_savefig
+        assert matplotlib.RcParams.validate["font.family"] is original_family_validator
+        assert family == kept_family
 
 
 class TestLoadData:
