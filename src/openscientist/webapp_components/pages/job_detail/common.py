@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
@@ -12,7 +12,7 @@ from sqlalchemy import select
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_data_file import JobDataFile
 from openscientist.database.session import thread_safe_user_session
-from openscientist.job.types import JobStatus, completed_iterations
+from openscientist.job.types import JobInfo, JobStatus, completed_iterations
 from openscientist.job_files import list_job_files
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.knowledge_state_db import (
@@ -20,7 +20,11 @@ from openscientist.knowledge_state_db import (
     analysis_log_action_counts,
     job_page_snapshot,
 )
+from openscientist.webapp_components.components.dialogs import PreparedDialog
 from openscientist.webapp_components.pages.job_detail.prompt import Attachment, attachment_url
+
+if TYPE_CHECKING:
+    from openscientist.job_manager import JobManager
 
 #: How many analysis log rows of each action type each iteration holds.
 ActionCounts = dict[int, dict[str, int]]
@@ -130,8 +134,8 @@ def _render_access_lost() -> None:
 class _JobDetailContext:
     job_id: str
     user_id: str
-    job_manager: Any
-    job_info: Any
+    job_manager: "JobManager"
+    job_info: JobInfo
     is_owner: bool
     can_edit: bool
     owner_name: str | None
@@ -142,9 +146,9 @@ class _JobDetailContext:
     spend: float
     direct_access: bool
     state: dict[str, Any]
-    share_dialog: Any
-    delete_dialog: Any
-    notifications_dialog: Any
+    share_dialog: PreparedDialog | None
+    delete_dialog: PreparedDialog | None
+    notifications_dialog: ui.dialog
     #: The attached files the viewer may open, none for a reader who sees the
     #: job only because it is public.
     attachments: list[Attachment]

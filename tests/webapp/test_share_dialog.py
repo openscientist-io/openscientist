@@ -5,6 +5,7 @@ job page builds the dialog only for the owner."""
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth import middleware as auth_middleware
 from openscientist.database.models import Job, JobShare, User
+from openscientist.job_manager import JobManager
 from openscientist.webapp_components.components.dialogs import (
     _load_job_shares,
     render_share_dialog,
@@ -201,30 +203,29 @@ async def test_the_dialog_shows_no_shares_when_a_non_owner_opens_it(
 
 
 @pytest.mark.asyncio
-async def test_the_job_page_builds_no_share_or_delete_dialog_for_a_non_owner() -> None:
-    """A non-owner's job page has no share or delete dialog, so forged events
+async def test_the_job_page_builds_no_owner_dialogs_for_a_non_owner(tmp_path: Path) -> None:
+    """A non-owner's job page has no share or bin dialog, so forged events
     find no target."""
     with _content_slot():
-        share_dialog, delete_dialog, notifications_dialog = _create_page_dialogs(
+        dialogs = _create_page_dialogs(
             job_id=str(uuid4()),
-            job_manager=None,
+            job_manager=JobManager(jobs_dir=tmp_path),
             user_id=str(uuid4()),
             is_owner=False,
         )
-    assert share_dialog is None
-    assert delete_dialog is None
-    assert notifications_dialog is not None
+    assert dialogs.share is None
+    assert dialogs.delete is None
 
 
 @pytest.mark.asyncio
-async def test_the_job_page_builds_the_share_and_delete_dialogs_for_the_owner() -> None:
-    """The owner's job page keeps its share and delete dialogs."""
+async def test_the_job_page_builds_the_owner_dialogs_for_the_owner(tmp_path: Path) -> None:
+    """The owner's job page keeps its share and bin dialogs."""
     with _content_slot():
-        share_dialog, delete_dialog, _ = _create_page_dialogs(
+        dialogs = _create_page_dialogs(
             job_id=str(uuid4()),
-            job_manager=None,
+            job_manager=JobManager(jobs_dir=tmp_path),
             user_id=str(uuid4()),
             is_owner=True,
         )
-    assert share_dialog is not None
-    assert delete_dialog is not None
+    assert dialogs.share is not None
+    assert dialogs.delete is not None

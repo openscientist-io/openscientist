@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -183,3 +183,76 @@ async def test_oauth_callback_creates_the_user_and_sets_the_cookie(
     assert account.access_token == "tok"
     assert account.refresh_token == "ref"
     assert account.provider_user_id == "gh-1"
+
+
+class KeycloakClient:
+    """A registered OIDC client whose Keycloak already validated the ID token."""
+
+    def __init__(self, claims: dict[str, object]) -> None:
+        self.claims = claims
+
+    async def authorize_access_token(self, _request: object) -> dict[str, object]:
+        return {"access_token": "kc-access", "refresh_token": "kc-refresh", "userinfo": self.claims}
+
+    async def userinfo(self, *, token: dict[str, object]) -> dict[str, object]:
+        return self.claims
+
+
+async def _oidc_callback(db_session: AsyncSession, claims: dict[str, object]) -> Response:
+    oauth = SimpleNamespace(oidc=KeycloakClient(claims))
+    with (
+        patch.object(fastapi_routes, "get_oauth_client", lambda: oauth),
+        patch.object(fastapi_routes, "get_admin_session", _mock_admin_session(db_session)),
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=_app()), base_url="http://test"
+        ) as client:
+            return await client.get("/auth/oidc/callback", params={"code": "abc"})
+
+
+@pytest.mark.asyncio
+async def test_oidc_callback_signs_in_the_keycloak_subject(db_session: AsyncSession):
+    """A Keycloak sign-in links its subject to the user its verified email names."""
+    response = await _oidc_callback(
+        db_session,
+        {
+            "iss": "https://sso.example.com/realms/lab",
+            "sub": "f3c9-kc-uuid",
+            "email": "kc@example.com",
+            "email_verified": True,
+            "name": "Keycloak User",
+        },
+    )
+
+    assert response.status_code == 307
+    assert response.headers["location"] == "/jobs"
+    user = await _user_of_token(db_session, response.cookies["session_token"])
+    assert user.email == "kc@example.com"
+    account = (
+        await db_session.execute(
+            select(OAuthAccount).where(
+                OAuthAccount.user_id == user.id, OAuthAccount.provider == "oidc"
+            )
+        )
+    ).scalar_one()
+    assert account.provider_user_id == "https://sso.example.com/realms/lab f3c9-kc-uuid"
+    assert account.refresh_token == "kc-refresh"
+
+
+@pytest.mark.asyncio
+async def test_oidc_callback_refuses_an_unverified_keycloak_email(db_session: AsyncSession):
+    """Keycloak users whose email the realm never verified are refused, like
+    every other provider's."""
+    response = await _oidc_callback(
+        db_session,
+        {
+            "iss": "https://sso.example.com/realms/lab",
+            "sub": "f3c9-kc-uuid",
+            "email": "kc@example.com",
+            "email_verified": False,
+        },
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login?error=email_verification_required"
+    assert "session_token" not in response.cookies
