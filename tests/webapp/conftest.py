@@ -269,12 +269,12 @@ async def drain_outbox(client: Client) -> None:
     await asyncio.sleep(0.05)
 
 
-async def fire_click_twice(
-    button: ui.button, client: Client, monkeypatch: pytest.MonkeyPatch
+async def fire_clicks(
+    element: ui.element, client: Client, monkeypatch: pytest.MonkeyPatch, times: int = 1
 ) -> None:
-    """Fire the button's click twice the way NiceGUI's socket handler does,
-    so the two handler tasks race on the event loop."""
-    listener = next(iter(button._event_listeners.values()))
+    """Fire the element's click ``times`` times the way NiceGUI's socket handler
+    does, so the handler tasks run, and race, on the event loop."""
+    listener = next(iter(element._event_listeners.values()))
     assert listener.handler is not None
     handler = listener.handler
     scheduled: list[Awaitable[None]] = []
@@ -291,8 +291,15 @@ async def fire_click_twice(
     with monkeypatch.context() as capture:
         capture.setattr(background_tasks, "create_or_defer", _capture)
         with client:
-            with button.parent_slot or nullcontext():
-                handler(None)
-                handler(None)
-    assert len(scheduled) == 2
+            with element.parent_slot or nullcontext():
+                for _ in range(times):
+                    handler(None)
+    assert len(scheduled) == times
     await asyncio.gather(*scheduled)
+
+
+async def fire_click_twice(
+    button: ui.button, client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fire the button's click twice, so the two handler tasks race."""
+    await fire_clicks(button, client, monkeypatch, times=2)

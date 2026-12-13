@@ -47,11 +47,12 @@ def status_update_statement(
 
     A failure records ``failed_phase``, by default the report phase when the
     job leaves report generation and the iterations otherwise. Any other
-    status clears the phase, and running again clears the last error."""
+    status clears the phase, and running again or taking a slot clears the
+    last error."""
     values: dict[str, object] = {"status": _value(status)}
     if error_message:
         values["error_message"] = error_message
-    elif status == JobStatus.RUNNING:
+    elif status == JobStatus.RUNNING or takes_slot:
         values["error_message"] = None
     if status == JobStatus.FAILED:
         values["failed_phase"] = (

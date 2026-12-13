@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from openscientist import web_app
 from openscientist.database.models import Job, User
 from openscientist.job.repository import set_job_status
+from openscientist.job.types import STOPPED_BY_USER
 from openscientist.job_container.runner import ContainerGone
 from openscientist.job_manager import (
     JobInfo,
@@ -590,18 +591,20 @@ def _job_info(status: JobStatus) -> JobInfo:
 
 
 @pytest.mark.parametrize(
-    ("status", "warns"),
+    ("status", "offers_cancel"),
     [
+        (JobStatus.QUEUED, True),
         (JobStatus.RUNNING, True),
         (JobStatus.AWAITING_FEEDBACK, True),
         (JobStatus.GENERATING_REPORT, True),
         (JobStatus.COMPLETED, False),
+        (JobStatus.CANCELLED, False),
     ],
 )
-async def test_the_delete_dialog_warns_only_when_the_job_is_active(
-    status: JobStatus, warns: bool, tmp_path: Path
+async def test_the_bin_popup_offers_cancelling_only_while_the_job_is_active(
+    status: JobStatus, offers_cancel: bool, tmp_path: Path
 ) -> None:
-    """The dialog warns the user that an active job will be cancelled before deletion."""
+    """The bin popup offers to cancel a job that has not ended, and only to delete one that has."""
     manager = JobManager(jobs_dir=tmp_path)
     with (
         patch.object(manager, "get_job", new_callable=AsyncMock, return_value=_job_info(status)),
@@ -611,9 +614,8 @@ async def test_the_delete_dialog_warns_only_when_the_job_is_active(
     ):
         dialog = dialogs.render_delete_dialog(str(uuid4()), manager)
         await dialog.open()
-    labels = [call.args[0] for call in mock_ui.label.call_args_list if call.args]
-    active_note = "This job is currently active and will be cancelled before deletion."
-    assert (active_note in labels) is warns
+    titles = [call.args[0] for call in mock_ui.item_label.call_args_list if call.args]
+    assert ("Cancel without report" in titles) is offers_cancel
 
 
 @pytest.mark.parametrize(
@@ -635,14 +637,17 @@ async def test_deleting_a_job_cancels_it_only_while_it_is_active(
     manager.get_job = AsyncMock(return_value=_job_info(status))
     manager.cancel_job = AsyncMock()
     manager.delete_job = AsyncMock()
-    captured: list[Callable[[], Awaitable[None]]] = []
+    deletes: list[Callable[[], Awaitable[None]]] = []
 
-    def _capture_actions(*_args: object, **kwargs: object) -> MagicMock:
-        captured.append(cast("Callable[[], Awaitable[None]]", kwargs["on_confirm"]))
-        return MagicMock()
+    def _capture_choice(
+        _icon: str, _color: str, title: str, _caption: str, on_click: object
+    ) -> None:
+        if title == "Delete":
+            deletes.append(cast("Callable[[], Awaitable[None]]", on_click))
 
     with (
-        patch.object(dialogs, "render_dialog_actions", _capture_actions),
+        patch.object(dialogs, "_render_choice", _capture_choice),
+        patch.object(badges, "ui"),
         patch.object(dialogs, "get_current_user_id", return_value=str(owner)),
         patch.object(
             dialogs,
@@ -652,8 +657,10 @@ async def test_deleting_a_job_cancels_it_only_while_it_is_active(
         patch.object(client_guard, "ui"),
         patch.object(dialogs, "ui") as mock_ui,
     ):
-        dialogs.render_delete_dialog(job_id, manager)
-        await captured[0]()
+        dialog = dialogs.render_delete_dialog(job_id, manager)
+        await dialog.open()
+        [delete_job] = deletes
+        await delete_job()
     if cancels_first:
         manager.cancel_job.assert_awaited_once_with(job_id)
     else:
@@ -891,7 +898,9 @@ async def test_a_regenerated_report_shows_no_label_from_the_original_run(
     job = await make_job(JobStatus.GENERATING_REPORT)
     await _set_label(test_engine, job, "Writing the final report")
     await _persist_final_status(tmp_path / str(job), _ReportOutcome(success=True, error=""))
-    result = await set_job_status(str(job), JobStatus.RUNNING, allowed_from={JobStatus.COMPLETED})
+    result = await set_job_status(
+        str(job), JobStatus.GENERATING_REPORT, allowed_from={JobStatus.COMPLETED}
+    )
     assert result.applied
     assert await _label(test_engine, job) == (None, None)
 
@@ -1054,7 +1063,9 @@ async def test_a_report_that_crashes_fails_the_job(
 ) -> None:
     """A crash while the report is written ends the job, rather than leaving it
     in generating_report until the next restart."""
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(
+        JobStatus.GENERATING_REPORT if run is regenerate_report_async else JobStatus.RUNNING
+    )
     with _report_run(job, RuntimeError("report exploded")):
         result = await run(tmp_path / str(job))
     assert result["status"] == "failed"
@@ -1070,7 +1081,7 @@ async def test_a_report_that_crashes_fails_the_job(
 async def test_a_regeneration_that_fails_before_its_report_phase_is_a_report_failure(
     make_job: MakeJob, test_engine: AsyncEngine, tmp_path: Path
 ) -> None:
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(JobStatus.GENERATING_REPORT)
     with (
         _report_run(job, None),
         patch(
@@ -1094,7 +1105,9 @@ async def test_a_written_report_completes_the_job(
     tmp_path: Path,
     run: Callable[[Path], Awaitable[dict[str, object]]],
 ) -> None:
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(
+        JobStatus.GENERATING_REPORT if run is regenerate_report_async else JobStatus.RUNNING
+    )
     with _report_run(job, None):
         result = await run(tmp_path / str(job))
     assert result["status"] == "completed"
@@ -1104,7 +1117,7 @@ async def test_a_written_report_completes_the_job(
 async def test_a_regeneration_cancelled_before_its_report_reports_cancelled(
     make_job: MakeJob, test_engine: AsyncEngine, tmp_path: Path
 ) -> None:
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(JobStatus.GENERATING_REPORT)
 
     async def cancelled_then_phase(*, job_dir: Path, **_: object) -> _ReportOutcome:
         await set_job_status(str(job), JobStatus.CANCELLED, allowed_from=JobManager.ACTIVE_STATUSES)
@@ -1227,3 +1240,40 @@ async def test_a_regeneration_that_crashes_leaves_a_report_failure_regenerable(
     runner.launch.assert_called_once()
     assert await _status(test_engine, job) == "failed"
     assert await _phase(test_engine, job) == "report"
+
+
+@pytest.mark.parametrize("ended", [JobStatus.COMPLETED, JobStatus.FAILED])
+async def test_a_report_regeneration_writes_the_report_so_a_stop_is_refused(
+    make_job: MakeJob,
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    runner: MagicMock,
+    ended: JobStatus,
+) -> None:
+    """The regeneration never iterates, so a stop asked while its container
+    starts would be accepted and never read. The start takes a slot like a
+    run does, clearing the error of the report that failed before."""
+    from openscientist.async_tasks import run_sync
+    from openscientist.job.repository import get_job
+
+    job = await make_job(ended, error="Report generation failed: stalled")
+    if ended is JobStatus.FAILED:
+        await _set_phase(test_engine, job, "report")
+    manager = await _manager(tmp_path, test_engine)
+    starts: list[tuple[str, str | None, bool]] = []
+    refusals: list[str] = []
+
+    def launch(job_id: str, job_dir: Path, **_: object) -> None:
+        row = run_sync(get_job(job_id))
+        assert row is not None
+        starts.append((row.status, row.error_message, row.started_at is not None))
+        try:
+            run_sync(manager.finish_early(job_id, STOPPED_BY_USER))
+        except ValueError as refusal:
+            refusals.append(str(refusal))
+
+    runner.launch.side_effect = launch
+    with patch.object(manager, "_start_next_queued_job"):
+        await asyncio.to_thread(manager._run_job_in_container, str(job), run_mode="report_only")
+    assert starts == [("generating_report", None, True)]
+    assert refusals == ["This job is already writing its report."]
