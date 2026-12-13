@@ -35,7 +35,7 @@ from openscientist.exceptions import ModelProfileUnavailableError
 
 logger = logging.getLogger(__name__)
 _SIMPLE_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
-_VALID_HARNESSES = ("auto", "claude_code", "codex", "omp")
+HARNESSES = ("auto", "claude_code", "codex", "omp")
 _MODEL_PROFILES_FILE = "OPENSCIENTIST_MODEL_PROFILES_FILE"
 DEFAULT_MODEL_PROFILE_ID = "default"
 _PROFILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -110,7 +110,7 @@ class ProviderSettings(BaseSettings):
     @classmethod
     def _validate_harness(cls, value: str) -> str:
         normalized = value.strip().lower()
-        if normalized not in _VALID_HARNESSES:
+        if normalized not in HARNESSES:
             raise ValueError(
                 f"OPENSCIENTIST_HARNESS={value!r} is not valid. "
                 "Choose one of: auto, claude_code, codex, omp."

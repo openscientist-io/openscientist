@@ -1,0 +1,349 @@
+"""The Models section of the admin Settings tab: each profile's models, harness
+and state, and the default profile new jobs run on."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
+from uuid import UUID
+
+from nicegui import ui
+from sqlalchemy import select
+
+from openscientist.admin_settings import AdminSettingsValues
+from openscientist.auth import get_current_user_id, is_current_user_admin
+from openscientist.database.models import AdminSettingChange, AdminSettings, ModelProfileChoice
+from openscientist.model_profile_choices import (
+    accepted_harnesses,
+    cannot_be_airgapped,
+    choice_refusal,
+    choice_values,
+    chosen_settings,
+    invalid_choice,
+)
+from openscientist.providers import provider_class
+from openscientist.settings import MODEL_ROLE_FIELDS, ModelProfile, get_settings, model_profile
+from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
+
+logger = logging.getLogger(__name__)
+
+_ROLE_LABELS = {
+    "model": "Main model",
+    "anthropic_chat_model": "Chat model",
+    "anthropic_small_fast_model": "Small fast model",
+    "anthropic_default_sonnet_model": "Sonnet model",
+    "anthropic_default_haiku_model": "Haiku model",
+    "anthropic_default_opus_model": "Opus model",
+}
+_CHOICE_FIELDS = (*MODEL_ROLE_FIELDS, "harness")
+#: The select key standing for an unset role, which leaves it to the provider.
+_PROVIDER_DEFAULT = ""
+DEFAULT_PROFILE_SETTING = "default_model_profile"
+
+
+def _choice_text(value: object) -> str:
+    """A choice as the history shows it."""
+    if value is None:
+        return "provider default"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return str(value)
+
+
+def current_user_uuid() -> UUID | None:
+    """The current user's id as a UUID, or None outside a request."""
+    user_id = get_current_user_id()
+    return None if user_id is None else UUID(user_id)
+
+
+def _airgapped(row: AdminSettings) -> bool:
+    return row.airgapped or get_settings().airgap.enabled
+
+
+async def save_model_profile_choice(
+    access: AdminAccess, profile_id: str, values: Mapping[str, object]
+) -> tuple[bool, str]:
+    """Store a profile's enabled state, models and harness, one history row per
+    changed field, once the changed choice passes the profile's checks."""
+    if not is_current_user_admin():
+        logger.warning("Non-admin attempt to save model profile choices blocked")
+        return False, "You are not authorized to save settings."
+    profile = model_profile(profile_id)
+    if profile is None:
+        return False, f"Model profile {profile_id} is not in the registry, so it cannot change."
+
+    changed_by = current_user_uuid()
+    async with access.session() as session:
+        # The air-gap switch and the default lock the same row, so neither can
+        # slip a profile past the other's check.
+        admin_row = (
+            await session.execute(select(AdminSettings).with_for_update())
+        ).scalar_one_or_none()
+        if admin_row is None:
+            return False, "The admin settings row is missing. The web seeds it at startup."
+        choice = (
+            await session.execute(
+                select(ModelProfileChoice)
+                .where(ModelProfileChoice.profile_id == profile_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if choice is None:
+            return (
+                False,
+                f"Model profile {profile_id} has no choices. The web seeds them at startup.",
+            )
+
+        old: dict[str, object] = {**choice_values(choice), "enabled": choice.enabled}
+        new = {field: values.get(field, previous) for field, previous in old.items()}
+        changed = [field for field in old if new[field] != old[field]]
+        if not changed:
+            return True, "No changes to save."
+        enabled = bool(new["enabled"])
+        if not enabled and admin_row.default_model_profile_id == profile_id:
+            return False, (
+                f"Model profile {profile_id} is the default. Pick another default before "
+                "disabling it."
+            )
+        enabling = enabled and not choice.enabled
+        if enabling or any(field in _CHOICE_FIELDS for field in changed):
+            chosen = {field: _model_or_none(new[field]) for field in _CHOICE_FIELDS}
+            if refusal := choice_refusal(
+                profile, chosen, enabled=enabled, airgapped=_airgapped(admin_row)
+            ):
+                return False, refusal
+
+        for field in changed:
+            setattr(choice, field, new[field])
+            session.add(
+                AdminSettingChange(
+                    changed_by=changed_by,
+                    setting=f"model_profile.{profile_id}.{field}",
+                    old_value=_choice_text(old[field]),
+                    new_value=_choice_text(new[field]),
+                )
+            )
+        choice.updated_at = datetime.now(UTC)
+        choice.updated_by = changed_by
+        await session.commit()
+
+    if enabling:
+        # Jobs held on this profile may start now.
+        from openscientist.web_app import get_job_manager
+
+        try:
+            await asyncio.to_thread(get_job_manager()._start_next_queued_job)
+        except Exception as e:
+            logger.warning("Could not re-pick the queue after enabling a profile: %s", e)
+    return True, f"Model profile {profile_id} saved."
+
+
+def _model_or_none(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+async def save_default_model_profile(access: AdminAccess, profile_id: str) -> tuple[bool, str]:
+    """Make ``profile_id`` the profile new jobs run on, once it is enabled and
+    its choices pass the profile's checks."""
+    if not is_current_user_admin():
+        logger.warning("Non-admin attempt to change the default model profile blocked")
+        return False, "You are not authorized to save settings."
+    profile = model_profile(profile_id)
+    if profile is None:
+        return False, f"Model profile {profile_id} is not in the registry."
+
+    changed_by = current_user_uuid()
+    async with access.session() as session:
+        row = (await session.execute(select(AdminSettings).with_for_update())).scalar_one_or_none()
+        if row is None:
+            return False, "The admin settings row is missing. The web seeds it at startup."
+        if row.default_model_profile_id == profile_id:
+            return True, "No changes to save."
+        choice = (
+            await session.execute(
+                select(ModelProfileChoice)
+                .where(ModelProfileChoice.profile_id == profile_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if choice is None or not choice.enabled:
+            return False, f"Enable model profile {profile_id} before making it the default."
+        if refusal := choice_refusal(
+            profile, choice_values(choice), enabled=True, airgapped=_airgapped(row)
+        ):
+            return False, refusal
+
+        session.add(
+            AdminSettingChange(
+                changed_by=changed_by,
+                setting=DEFAULT_PROFILE_SETTING,
+                old_value=row.default_model_profile_id,
+                new_value=profile_id,
+            )
+        )
+        row.default_model_profile_id = profile_id
+        row.updated_at = datetime.now(UTC)
+        row.updated_by = changed_by
+        await session.commit()
+    return True, f"New jobs now run on model profile {profile_id}."
+
+
+def _model_options(profile: ModelProfile, stored: str | None) -> dict[str, str]:
+    """The provider default and the profile's models, plus a stored model it no
+    longer allows, marked, so the form shows what is stored."""
+    options = {_PROVIDER_DEFAULT: "Provider default", **{model: model for model in profile.models}}
+    if stored is not None and stored not in options:
+        options[stored] = f"{stored} (not one of its models)"
+    return options
+
+
+def _harness_options(profile: ModelProfile, stored: str) -> dict[str, str]:
+    options = {harness: harness for harness in accepted_harnesses(profile.settings.provider_id)}
+    if stored not in options:
+        options[stored] = f"{stored} (refused by its provider)"
+    return options
+
+
+def _problems(profile: ModelProfile, choice: ModelProfileChoice, airgapped: bool) -> list[str]:
+    """Why jobs cannot run on the profile as stored, worded for the admin."""
+    problems: list[str] = []
+    if not choice.enabled:
+        problems.append("Disabled, so its queued jobs are held and its chats refused.")
+    if reason := invalid_choice(profile, choice_values(choice)):
+        problems.append(f"Invalid choice: it {reason}. Pick again before new jobs can use it.")
+        return problems
+    settings = chosen_settings(profile, choice)
+    if config_errors := provider_class(settings.provider_id).config_errors(settings):
+        problems.append(f"Configuration incomplete: {' '.join(config_errors)}")
+    if airgapped and cannot_be_airgapped(settings):
+        problems.append("Unavailable while air-gap is on, since it cannot be air-gapped.")
+    return problems
+
+
+async def render_models_section(
+    access: AdminAccess, current: AdminSettingsValues, refresh: Callable[[], Awaitable[None]]
+) -> None:
+    """The Models card, every registry profile with its form, then the stored
+    profiles the registry no longer holds."""
+    async with access.session() as session:
+        stored = {
+            choice.profile_id: choice
+            for choice in (await session.execute(select(ModelProfileChoice))).scalars()
+        }
+    profiles = get_settings().model_profiles
+    registry_ids = {profile.id for profile in profiles}
+
+    with ui.card().classes("w-full p-4"):
+        ui.label("Models").classes("text-lg font-bold mb-2")
+        _render_default_picker(profiles, stored, current, refresh)
+        for profile in profiles:
+            choice = stored.get(profile.id)
+            if choice is not None:
+                _render_profile(profile, choice, current, refresh)
+        for profile_id in sorted(stored.keys() - registry_ids):
+            with (
+                ui.row()
+                .classes("items-center gap-2 mt-4")
+                .props(f'data-model-profile="{profile_id}"')
+            ):
+                ui.icon("fa-solid fa-circle-xmark", size="14px").classes("text-red-700")
+                ui.label(
+                    f"{profile_id}: unavailable, the model profiles file no longer declares it. "
+                    "Its queued jobs are held and its chats refused."
+                ).classes("text-sm text-gray-700")
+
+
+def _render_default_picker(
+    profiles: tuple[ModelProfile, ...],
+    stored: Mapping[str, ModelProfileChoice],
+    current: AdminSettingsValues,
+    refresh: Callable[[], Awaitable[None]],
+) -> None:
+    options = {
+        profile.id: profile.label
+        for profile in profiles
+        if (choice := stored.get(profile.id)) is not None and choice.enabled
+    }
+    default = current.default_model_profile_id
+    if default is not None and default not in options:
+        options[default] = f"{default} (unavailable)"
+    with ui.row().classes("w-full items-center gap-4"):
+        picker = ui.select(options, value=default, label="Default profile for new jobs").props(
+            "outlined dense"
+        )
+        picker.classes("min-w-[16rem]")
+
+        async def make_default() -> None:
+            access = await admin_access()
+            if access is None or picker.value is None:
+                return
+            success, message = await save_default_model_profile(access, str(picker.value))
+            ui.notify(message, type="positive" if success else "negative")
+            if success:
+                await refresh()
+
+        ui.button("Make default", on_click=make_default).props("outline")
+
+
+def _render_profile(
+    profile: ModelProfile,
+    choice: ModelProfileChoice,
+    current: AdminSettingsValues,
+    refresh: Callable[[], Awaitable[None]],
+) -> None:
+    is_default = current.default_model_profile_id == profile.id
+    provider_name = provider_class(profile.settings.provider_id).display_name
+    with (
+        ui.column()
+        .classes("w-full gap-2 mt-4 p-3 rounded border border-gray-300")
+        .props(f'data-model-profile="{profile.id}"')
+    ):
+        with ui.row().classes("items-center gap-2"):
+            ui.label(profile.label).classes("text-subtitle2 font-bold")
+            ui.label(f"{profile.id}, operator profile on {provider_name}").classes(
+                "text-xs text-gray-500"
+            )
+            if is_default:
+                ui.badge("Default", color="primary")
+        for problem in _problems(profile, choice, current.airgapped):
+            ui.label(problem).classes("text-xs text-red-700")
+
+        enabled = ui.switch("Enabled", value=choice.enabled)
+        if is_default:
+            enabled.props("disable")
+            ui.label("The default profile stays enabled. Pick another default first.").classes(
+                "text-xs text-gray-500"
+            )
+        selects: dict[str, ui.select] = {}
+        with (
+            ui.element("div")
+            .classes("w-full gap-x-6 gap-y-3")
+            .style("display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr))")
+        ):
+            for field in MODEL_ROLE_FIELDS:
+                value = getattr(choice, field)
+                selects[field] = ui.select(
+                    _model_options(profile, value),
+                    value=_PROVIDER_DEFAULT if value is None else value,
+                    label=_ROLE_LABELS[field],
+                ).props("outlined dense")
+            selects["harness"] = ui.select(
+                _harness_options(profile, choice.harness), value=choice.harness, label="Harness"
+            ).props("outlined dense")
+
+        async def save() -> None:
+            access = await admin_access()
+            if access is None:
+                return
+            values: dict[str, object] = {"enabled": bool(enabled.value)}
+            for field, select_field in selects.items():
+                values[field] = select_field.value or None
+            success, message = await save_model_profile_choice(access, profile.id, values)
+            ui.notify(message, type="positive" if success else "negative")
+            if success:
+                await refresh()
+
+        with ui.row().classes("w-full justify-end"):
+            ui.button(f"Save {profile.label}", icon="save", on_click=save).props("color=primary")

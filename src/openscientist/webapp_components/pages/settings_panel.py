@@ -8,7 +8,6 @@ import re
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from uuid import UUID
 
 from nicegui import ui
 from pydantic_settings import BaseSettings
@@ -17,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from openscientist.admin.usage_hints import Hint, load_hints
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings
-from openscientist.auth import get_current_user_id, is_current_user_admin
+from openscientist.auth import is_current_user_admin
 from openscientist.database.models import (
     AdminSettingChange,
     AdminSettings,
@@ -39,6 +38,10 @@ from openscientist.settings import (
 )
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.pages.models_section import (
+    current_user_uuid,
+    render_models_section,
+)
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
 logger = logging.getLogger(__name__)
@@ -170,14 +173,6 @@ def _value_text(value: object) -> str:
     return str(value)
 
 
-def _current_user_uuid() -> UUID | None:
-    """The current user's id as a UUID, or None outside a request."""
-    user_id = get_current_user_id()
-    if user_id is None:
-        return None
-    return UUID(user_id)
-
-
 _FIELD_BY_COLUMN = {column: (label, unit, rng, kind) for column, label, unit, rng, kind in _FIELDS}
 
 
@@ -267,10 +262,12 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
     if floor and not values.get("airgapped", True):
         return False, "Air-gap is forced on by the environment and cannot be turned off."
 
-    changed_by = _current_user_uuid()
+    changed_by = current_user_uuid()
     async with access.session() as session:
         row = (
-            await session.execute(select(AdminSettings).where(AdminSettings.id.is_(True)))
+            await session.execute(
+                select(AdminSettings).where(AdminSettings.id.is_(True)).with_for_update()
+            )
         ).scalar_one_or_none()
         if row is None:
             return False, "The admin settings row is missing. The web seeds it at startup."
@@ -439,6 +436,12 @@ async def _render_settings(container: ui.column) -> None:
 
             with ui.row().classes("w-full justify-end mt-4"):
                 ui.button("Save", icon="save", on_click=save).props("color=primary")
+
+        async def refresh() -> None:
+            container.clear()
+            await _render_settings(container)
+
+        await render_models_section(access, current, refresh)
 
         history = ui.column().classes("w-full")
         await _load_history(history)
