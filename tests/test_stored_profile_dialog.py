@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -284,4 +285,90 @@ async def test_with_the_floor_set_no_profile_can_be_created(
         False,
         "Profiles created here are locked by OPENSCIENTIST_ADMIN_MODEL_PROFILES=false.",
     )
+    assert await db_session.get(AdminModelProfile, "gateway") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile_id", "creating", "provider_id", "refusal"),
+    [
+        ("vertexed", True, "vertex", "Profiles created here cannot use the vertex provider."),
+        ("missing", False, "cborg", "Unknown model profile: missing"),
+    ],
+)
+async def test_a_save_is_refused_for_a_provider_or_profile_the_dialog_cannot_hold(
+    db_session: AsyncSession,
+    admin: User,
+    profile_id: str,
+    creating: bool,
+    provider_id: str,
+    refusal: str,
+) -> None:
+    assert await save_stored_model_profile(
+        AdminAccess(),
+        profile_id,
+        creating=creating,
+        label="x",
+        provider_id=provider_id,
+        models=["claude-sonnet-4-6"],
+        values={},
+    ) == (False, refusal)
+    assert await _history(db_session) == []
+
+
+@pytest.mark.asyncio
+async def test_saving_the_stored_fields_again_writes_no_history(
+    db_session: AsyncSession, admin: User
+) -> None:
+    await _create_gateway()
+    await db_session.execute(delete(AdminSettingChange))
+    await db_session.commit()
+
+    assert await save_stored_model_profile(
+        AdminAccess(),
+        "gateway",
+        creating=False,
+        label="Lab gateway",
+        provider_id="cborg",
+        models=["claude-sonnet-4-6", "claude-haiku-4-5"],
+        values={"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_BASE_URL": _GATEWAY_URL},
+    ) == (True, "No changes to save.")
+    assert await _history(db_session) == []
+
+
+@pytest.mark.asyncio
+async def test_a_profile_that_cannot_be_decrypted_is_neither_shown_nor_edited(
+    db_session: AsyncSession, admin: User
+) -> None:
+    db_session.add(
+        AdminModelProfile(
+            id="rotated",
+            label="Rotated",
+            models=["claude-sonnet-4-6"],
+            values_ciphertext=Fernet(Fernet.generate_key()).encrypt(b"{}").decode(),
+        )
+    )
+    await db_session.commit()
+
+    assert await stored_profile_form(AdminAccess(), "rotated") is None
+    assert await stored_profile_form(AdminAccess(), "missing") is None
+    success, message = await save_stored_model_profile(
+        AdminAccess(),
+        "rotated",
+        creating=False,
+        label="Rotated",
+        provider_id="cborg",
+        models=["claude-sonnet-4-6"],
+        values={"ANTHROPIC_AUTH_TOKEN": "t"},
+    )
+    assert not success
+    assert message.startswith("Model profile rotated: Its credentials cannot be decrypted")
+
+
+@pytest.mark.asyncio
+async def test_a_signed_out_caller_cannot_save_a_profile(
+    db_session: AsyncSession, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models_section, "is_current_user_admin", lambda: False)
+    assert await _create_gateway() == (False, "You are not authorized to save settings.")
     assert await db_session.get(AdminModelProfile, "gateway") is None

@@ -278,6 +278,17 @@ async def test_a_profile_created_in_the_dialog_joins_the_section(
             browser.find("Create profile").click()
             assert await _notified(browser) == ["Model profile gateway created."]
             await browser.should_see("gateway, created here on CBORG", retries=50)
+
+            browser.notify.messages.clear()
+            browser.find("Edit gateway").click()
+            await browser.should_see("Set. Leave blank to keep it.", retries=50)
+            for url_field in browser.find(kind=ui.input, content="ANTHROPIC_BASE_URL").elements:
+                assert url_field.value == "https://api.cborg.lbl.gov"
+                url_field.value = "https://gw.example"
+            for token_field in browser.find(kind=ui.input, content="ANTHROPIC_AUTH_TOKEN").elements:
+                assert token_field.value == ""
+            browser.find("Save profile").click()
+            assert await _notified(browser) == ["Model profile gateway saved."]
     finally:
         async with test_engine.begin() as conn:
             await conn.execute(text("DELETE FROM admin_model_profiles"))
