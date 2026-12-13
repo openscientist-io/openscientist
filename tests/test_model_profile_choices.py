@@ -65,7 +65,7 @@ async def test_seeding_writes_each_profile_once_and_the_first_as_the_default(
     async with test_engine.begin() as conn:
         await conn.execute(text("DELETE FROM model_profile_choices"))
     registry = SimpleNamespace(model_profiles=(_LAB, _KEYED))
-    with patch("openscientist.model_profile_choices.get_settings", return_value=registry):
+    with patch("openscientist.settings.get_settings", return_value=registry):
         await seed_model_profile_choices()
         choices = await _choices(test_engine)
         assert {profile: row["enabled"] for profile, row in choices.items()} == {

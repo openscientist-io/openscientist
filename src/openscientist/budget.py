@@ -20,7 +20,7 @@ from openscientist.database.session import get_admin_session
 from openscientist.job.types import JobStatus
 from openscientist.providers.base import CostInfo, month_start
 from openscientist.providers.pricing import has_price
-from openscientist.settings import get_settings
+from openscientist.settings import model_profiles
 
 logger = logging.getLogger(__name__)
 
@@ -314,7 +314,7 @@ async def profile_spends() -> dict[str, ProfileSpend]:
         pending = _pending_totals_locked(None)
         ledger = await _profile_ledger(None, exclude_ids=pending.excluded)
         billing = await read_billing()
-    registry = {profile.id for profile in get_settings().model_profiles}
+    registry = {profile.id for profile in model_profiles()}
     return {
         profile_id: _profile_spend(
             profile_id, ledger, pending.by_profile.get(profile_id, 0.0), billing

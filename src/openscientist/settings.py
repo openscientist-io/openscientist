@@ -9,7 +9,7 @@ import re
 import tomllib
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
@@ -491,7 +491,10 @@ class _DeclaredProviderSettings(ProviderSettings):
 
 
 class ModelProfile(BaseModel):
-    """A provider with its credentials and endpoints, and the models it may run."""
+    """A provider with its credentials and endpoints, and the models it may run.
+
+    The operator declares a profile in the env or a profiles file, an admin
+    creates one in the admin page."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -499,11 +502,26 @@ class ModelProfile(BaseModel):
     label: str
     models: tuple[str, ...]
     settings: ProviderSettings
+    source: Literal["operator", "admin"] = "operator"
+
+
+_stored_model_profiles: tuple[ModelProfile, ...] = ()
+
+
+def set_stored_model_profiles(profiles: tuple[ModelProfile, ...]) -> None:
+    """Replace the profiles created in the admin page that the registry holds."""
+    global _stored_model_profiles  # noqa: PLW0603
+    _stored_model_profiles = profiles
+
+
+def model_profiles() -> tuple[ModelProfile, ...]:
+    """The registry, the operator's profiles first and then those created in the admin page."""
+    return (*get_settings().model_profiles, *_stored_model_profiles)
 
 
 def model_profile(profile_id: str) -> ModelProfile | None:
     """The registry's profile ``profile_id``, None once the registry no longer holds it."""
-    return next((p for p in get_settings().model_profiles if p.id == profile_id), None)
+    return next((p for p in model_profiles() if p.id == profile_id), None)
 
 
 class JobProfile(BaseModel):
@@ -578,18 +596,23 @@ def _file_model_profiles(path: Path) -> tuple[ModelProfile, ...]:
     if not isinstance(tables, dict) or not tables:
         raise ValueError(f"{path} declares no [profiles.<id>] table")
     return tuple(
-        _file_model_profile(path, profile_id, table) for profile_id, table in tables.items()
+        declared_model_profile(str(path), profile_id, table) for profile_id, table in tables.items()
     )
 
 
-def _file_model_profile(path: Path, profile_id: str, table: object) -> ModelProfile:
+def declared_model_profile(
+    origin: str,
+    profile_id: str,
+    table: object,
+    source: Literal["operator", "admin"] = "operator",
+) -> ModelProfile:
     """One profile table, validated through the provider variables' own names."""
-    where = f"{path}: profile {profile_id}"
+    where = f"{origin}: profile {profile_id}"
     if not isinstance(table, dict):
         raise ValueError(f"{where} is not a table")
     if not _PROFILE_ID_RE.fullmatch(profile_id):
         raise ValueError(
-            f"{path}: profile id {profile_id!r} may hold only letters, digits, - and _"
+            f"{origin}: profile id {profile_id!r} may hold only letters, digits, - and _"
         )
     if unknown := sorted(table.keys() - _PROFILE_KEYS - PROVIDER_VARIABLES):
         raise ValueError(f"{where} has unknown keys {', '.join(unknown)}")
@@ -629,7 +652,9 @@ def _file_model_profile(path: Path, profile_id: str, table: object) -> ModelProf
     for model in models:
         if model_error := provider_cls.validate_model_format(model):
             raise ValueError(f"{where}: {model_error}")
-    return ModelProfile(id=profile_id, label=label, models=tuple(models), settings=settings)
+    return ModelProfile(
+        id=profile_id, label=label, models=tuple(models), settings=settings, source=source
+    )
 
 
 class DatabaseSettings(BaseSettings):
@@ -1399,6 +1424,14 @@ class Settings(BaseSettings):
         description=(
             "TOML file declaring the model profiles, one [profiles.<id>] table each. "
             "Unset, the provider variables in the env declare one profile named default."
+        ),
+    )
+    admin_model_profiles: bool = Field(
+        default=True,
+        alias="OPENSCIENTIST_ADMIN_MODEL_PROFILES",
+        description=(
+            "Whether admins may create, edit and delete model profiles in the admin page. "
+            "Off, the profiles created there are not loaded and their jobs are held."
         ),
     )
     dev: DevSettings = Field(default_factory=DevSettings)

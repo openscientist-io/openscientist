@@ -33,6 +33,11 @@ _CHOICE_INSERT = (
     "INSERT INTO model_profile_choices (profile_id, enabled, harness) VALUES ('lab', true, 'auto')"
 )
 
+_STORED_PROFILE_INSERT = (
+    "INSERT INTO admin_model_profiles (id, label, models, values_ciphertext) "
+    "VALUES ('lab', 'Lab', ARRAY['claude-sonnet-4-5'], 'ciphertext')"
+)
+
 
 async def _connect(database_url: str) -> asyncpg.Connection:
     url = make_url(database_url)
@@ -63,6 +68,9 @@ async def test_the_app_role_reads_the_row_and_cannot_write_it(
             "UPDATE model_profile_choices SET enabled = false",
             "DELETE FROM model_profile_choices",
             _CHOICE_INSERT,
+            # A stored profile's credentials stay with the admin login.
+            "SELECT 1 FROM admin_model_profiles LIMIT 1",
+            _STORED_PROFILE_INSERT,
         ):
             with pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError):
                 await conn.execute(statement)
@@ -93,6 +101,8 @@ async def test_the_agent_role_touches_neither_table(
                 "INSERT INTO admin_setting_changes (setting) VALUES ('airgapped')",
                 "SELECT 1 FROM model_profile_choices LIMIT 1",
                 _CHOICE_INSERT,
+                "SELECT 1 FROM admin_model_profiles LIMIT 1",
+                _STORED_PROFILE_INSERT,
             ):
                 with pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError):
                     await conn.execute(statement)
@@ -118,6 +128,9 @@ async def test_the_admin_login_writes_the_row_and_the_history(
             "VALUES ('airgapped', 'false', 'true')"
         )
         assert await conn.fetchval("SELECT count(*) FROM admin_setting_changes") == 1
+        await conn.execute(_STORED_PROFILE_INSERT)
+        assert await conn.fetchval("SELECT count(*) FROM admin_model_profiles") == 1
+        await conn.execute("DELETE FROM admin_model_profiles")
         await conn.execute("DELETE FROM admin_setting_changes")
         await conn.execute("DELETE FROM admin_settings")
     finally:

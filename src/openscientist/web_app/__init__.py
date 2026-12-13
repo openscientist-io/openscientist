@@ -47,6 +47,7 @@ from openscientist.security import (
     register_security_headers_middleware,
 )
 from openscientist.settings import Settings, dev_mode_problems, get_settings
+from openscientist.stored_model_profiles import ModelProfileIdConflictError
 from openscientist.upload_limits import UploadLimitsMiddleware
 from openscientist.version import get_version_string
 from openscientist.webapp_components.components.badges import register_badge_head_html
@@ -431,6 +432,7 @@ _TABLES_WITHOUT_RLS = frozenset(
         "admin_settings",
         "admin_setting_changes",
         "model_profile_choices",
+        "admin_model_profiles",
     }
 )
 
@@ -588,8 +590,10 @@ async def _start_background_tasks(engine: AsyncEngine) -> None:
     await _verify_db_connection_and_rls(engine)
     from openscientist.admin_settings import seed_admin_settings
     from openscientist.model_profile_choices import seed_model_profile_choices
+    from openscientist.stored_model_profiles import load_stored_model_profiles
 
     await seed_admin_settings()
+    await load_stored_model_profiles()
     await seed_model_profile_choices()
     await _ensure_default_skill_sources()
     await _check_container_images()
@@ -677,7 +681,7 @@ def _create_lifespan() -> Callable[[FastAPI], AbstractAsyncContextManager[None]]
 
             engine = get_engine()
             await _start_background_tasks(engine)
-        except (ListenerBindError, RlsNotEnforcedError):
+        except (ListenerBindError, RlsNotEnforcedError, ModelProfileIdConflictError):
             raise
         except Exception as e:
             logger.error("Failed to initialize database: %s", e)

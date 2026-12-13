@@ -254,6 +254,15 @@ def isolated_billing_caches(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def isolated_stored_model_profiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test a registry holding no profile created in the admin page."""
+    from openscientist import settings, stored_model_profiles
+
+    monkeypatch.setattr(settings, "_stored_model_profiles", ())
+    monkeypatch.setattr(stored_model_profiles, "_unavailable", {})
+
+
+@pytest.fixture(autouse=True)
 def discovery_budget_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The loop's budget check allows by default. The budget tests override it."""
 

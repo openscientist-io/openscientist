@@ -8,14 +8,17 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from cryptography.fernet import Fernet
 from nicegui import ui
 from nicegui.testing import User as Browser
 from nicegui.testing import user_simulation
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from openscientist import stored_model_profiles
 from openscientist.providers.base import ServedModelsError
 from openscientist.settings import ModelProfile, ProviderSettings
+from openscientist.stored_model_profiles import load_stored_model_profiles
 from openscientist.webapp_components.pages import models_section
 from openscientist.webapp_components.pages.admin import admin_page
 from tests.admin_row import set_admin_settings_row, set_model_profile_choice
@@ -33,11 +36,13 @@ _LAB = ModelProfile(
 @pytest.fixture
 def registry() -> Iterator[None]:
     """The registry holds only ``lab``, so the stored ``default`` and ``retired`` are gone."""
-    settings = SimpleNamespace(model_profiles=(_LAB,), airgap=SimpleNamespace(enabled=False))
-    profiles = {profile.id: profile for profile in settings.model_profiles}
+    settings = SimpleNamespace(
+        model_profiles=(_LAB,), airgap=SimpleNamespace(enabled=False), admin_model_profiles=True
+    )
     with (
+        patch("openscientist.settings.get_settings", return_value=settings),
         patch.object(models_section, "get_settings", return_value=settings),
-        patch.object(models_section, "model_profile", side_effect=profiles.get),
+        patch.object(stored_model_profiles, "get_settings", return_value=settings),
     ):
         yield
 
@@ -65,7 +70,7 @@ async def test_the_section_marks_a_dropped_model_and_saves_a_new_pick(
             "one of its models. Pick again before new jobs can use it."
         )
         await browser.should_see(
-            "retired: unavailable, the model profiles file no longer declares it. "
+            "retired: unavailable. The model profiles file no longer declares it. "
             "Its queued jobs are held and its chats refused."
         )
 
@@ -121,7 +126,10 @@ async def test_the_section_tells_why_a_profile_cannot_run_while_air_gapped(
     settings = SimpleNamespace(model_profiles=(_KEYLESS,), airgap=SimpleNamespace(enabled=False))
     await set_model_profile_choice(test_engine, "keyless", enabled=False)
     await set_admin_settings_row(test_engine, airgapped=True)
-    with patch.object(models_section, "get_settings", return_value=settings):
+    with (
+        patch("openscientist.settings.get_settings", return_value=settings),
+        patch.object(models_section, "get_settings", return_value=settings),
+    ):
         async with user_simulation(root=admin_page) as browser:
             browser.http_client.cookies.set("session_token", admin_token)
             await browser.open("/")
@@ -211,3 +219,33 @@ async def test_renders_share_a_fresh_listing_until_refresh_lists_again(
         browser.find("Refresh served models").click()
         await browser.should_see("The provider does not serve claude-haiku-4-5.", retries=50)
         assert calls == ["lab", "lab"]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_profile_that_cannot_be_decrypted_is_shown_and_deleted(
+    admin_token: str, test_engine: AsyncEngine, registry: None
+) -> None:
+    foreign = Fernet(Fernet.generate_key()).encrypt(b"{}").decode()
+    async with test_engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO admin_model_profiles (id, label, models, values_ciphertext) "
+                "VALUES ('rotated', 'Rotated', ARRAY['claude-sonnet-4-5'], :ciphertext)"
+            ),
+            {"ciphertext": foreign},
+        )
+    await load_stored_model_profiles()
+    async with user_simulation(root=admin_page) as browser:
+        browser.http_client.cookies.set("session_token", admin_token)
+        await browser.open("/")
+        await browser.should_see(
+            "rotated: unavailable. Its credentials cannot be decrypted with this "
+            "OPENSCIENTIST_SECRET_KEY. Its queued jobs are held and its chats refused.",
+            retries=50,
+        )
+        browser.find("Delete rotated").click()
+        assert await _notified(browser) == ["Model profile rotated deleted."]
+        await browser.should_not_see("rotated: unavailable", retries=50)
+
+    async with test_engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM admin_model_profiles")) == 0

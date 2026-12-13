@@ -20,7 +20,7 @@ from openscientist.budget import (
 from openscientist.database.models import CostRecord, ModelProfileChoice, User
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
-from openscientist.settings import get_settings
+from openscientist.settings import get_settings, model_profiles
 from openscientist.webapp_components.components.common import (
     render_empty_state,
     render_stat_badges,
@@ -364,7 +364,7 @@ async def _render_profile_budget_section(access: AdminAccess) -> None:
             )
             return
 
-        names = {profile.id: profile.label for profile in get_settings().model_profiles}
+        names = {profile.id: profile.label for profile in model_profiles()}
         profile_ids = [*names, *sorted((choices.keys() | spends.keys()) - names.keys())]
         reached: list[str] = []
         warnings: list[str] = []
