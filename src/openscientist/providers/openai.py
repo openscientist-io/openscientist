@@ -34,6 +34,7 @@ from openscientist.providers.base import (
     UpstreamSigning,
     _listing_live_check,
     env_from_pairs,
+    listed_model_ids,
 )
 from openscientist.providers.chatgpt import (
     CLIENT_ID as _CHATGPT_CLIENT_ID,
@@ -365,6 +366,13 @@ class OpenAIDirectProvider(CodexCompatible):
             )
         headers = {"authorization": f"Bearer {p.openai_api_key}"}
         return _listing_live_check(f"{_OPENAI_BASE_URL}/models", headers, cls.display_name)
+
+    @classmethod
+    def served_models(cls, provider: ProviderSettings, timeout: float) -> frozenset[str] | None:
+        if not provider.openai_api_key:
+            return None
+        headers = {"authorization": f"Bearer {provider.openai_api_key}"}
+        return listed_model_ids(f"{_OPENAI_BASE_URL}/models", headers, timeout)
 
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
         # OpenAI exposes no simple per-key spend endpoint, so report unavailable.

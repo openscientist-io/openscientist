@@ -316,6 +316,44 @@ def _listing_live_check(url: str, headers: dict[str, str], what: str) -> LiveChe
     return LiveCheckResult(ok=True, detail=f"Reached {what}.")
 
 
+class ServedModelsError(Exception):
+    """A served-models listing that failed, its message the reason for the admin."""
+
+
+def listed_model_ids(
+    url: str,
+    headers: Mapping[str, str],
+    timeout: float,
+    params: Mapping[str, str] | None = None,
+) -> frozenset[str]:
+    """The ``id`` of every entry in the ``data`` list of an OpenAI-shaped model listing.
+
+    Raises:
+        ServedModelsError: The server was unreachable, refused the call, or
+            answered without a model list.
+    """
+    import requests
+
+    try:
+        resp = requests.get(url, headers=dict(headers), params=params, timeout=timeout)
+    except requests.RequestException as exc:
+        raise ServedModelsError(str(exc)) from exc
+    if not 200 <= resp.status_code < 300:
+        raise ServedModelsError(f"HTTP {resp.status_code}{_failure_reason(resp, headers)}")
+    try:
+        payload = resp.json()
+    except ValueError:
+        raise ServedModelsError("the listing is not JSON") from None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise ServedModelsError("the listing holds no model list")
+    return frozenset(
+        entry["id"]
+        for entry in data
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    )
+
+
 def _completion_live_check(
     url: str, headers: dict[str, str], body: dict[str, object], what: str
 ) -> LiveCheckResult:
@@ -502,6 +540,16 @@ class Provider(abc.ABC):
     def _live_check(cls, p: ProviderSettings) -> LiveCheckResult:
         """Provider-specific live check against a settings snapshot. Base: none."""
         return LiveCheckResult(ok=True, detail="No live check for this provider.")
+
+    @classmethod
+    def served_models(cls, provider: ProviderSettings, timeout: float) -> frozenset[str] | None:
+        """The model ids the provider serves, or None when it has no listing the
+        settings' credential can call.
+
+        Raises:
+            ServedModelsError: The listing failed.
+        """
+        return None
 
     def _validate_optional_config(self) -> list[str]:
         """Warning messages for optional misconfiguration."""
@@ -768,6 +816,14 @@ class SelfHostedOpenAiWire(OpenAiWireCompatible, abc.ABC):
     @abc.abstractmethod
     def _api_key_of(cls, provider: ProviderSettings) -> str | None:
         """The configured API key, or None for a keyless server."""
+
+    @classmethod
+    def served_models(cls, provider: ProviderSettings, timeout: float) -> frozenset[str] | None:
+        api_key = cls._api_key_of(provider)
+        headers = {"authorization": f"Bearer {api_key}"} if api_key else {}
+        return listed_model_ids(
+            f"{cls._base_url_of(provider).rstrip('/')}/models", headers, timeout
+        )
 
     @staticmethod
     @abc.abstractmethod

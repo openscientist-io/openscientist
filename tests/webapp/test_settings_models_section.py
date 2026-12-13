@@ -14,6 +14,7 @@ from nicegui.testing import user_simulation
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from openscientist.providers.base import ServedModelsError
 from openscientist.settings import ModelProfile, ProviderSettings
 from openscientist.webapp_components.pages import models_section
 from openscientist.webapp_components.pages.admin import admin_page
@@ -130,3 +131,83 @@ async def test_the_section_tells_why_a_profile_cannot_run_while_air_gapped(
             await browser.should_see(
                 "Unavailable while air-gap is on, since it cannot be air-gapped."
             )
+
+
+def _option_label(browser: Browser, role: str, model: str) -> str:
+    (select_field,) = browser.find(kind=ui.select, content=role).elements
+    assert isinstance(select_field.options, dict)
+    return str(select_field.options[model])
+
+
+@pytest.mark.asyncio
+async def test_the_section_marks_a_declared_model_the_provider_does_not_serve(
+    admin_token: str,
+    test_engine: AsyncEngine,
+    registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        models_section, "_list_served_models", lambda profile: frozenset({"claude-sonnet-4-5"})
+    )
+    await set_model_profile_choice(test_engine, "lab", model="claude-sonnet-4-5")
+    async with user_simulation(root=admin_page) as browser:
+        browser.http_client.cookies.set("session_token", admin_token)
+        await browser.open("/")
+        await browser.should_see("The provider does not serve claude-haiku-4-5.", retries=50)
+        assert _option_label(browser, "Main model", "claude-haiku-4-5") == (
+            "claude-haiku-4-5 (not served by the provider)"
+        )
+        assert _option_label(browser, "Main model", "claude-sonnet-4-5") == "claude-sonnet-4-5"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listing_shows_its_reason_and_marks_nothing(
+    admin_token: str,
+    test_engine: AsyncEngine,
+    registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused(profile: ModelProfile) -> frozenset[str]:
+        raise ServedModelsError("HTTP 401 (invalid x-api-key)")
+
+    monkeypatch.setattr(models_section, "_list_served_models", refused)
+    await set_model_profile_choice(test_engine, "lab", model="claude-sonnet-4-5")
+    async with user_simulation(root=admin_page) as browser:
+        browser.http_client.cookies.set("session_token", admin_token)
+        await browser.open("/")
+        await browser.should_see(
+            "Could not list served models, HTTP 401 (invalid x-api-key).", retries=50
+        )
+        await browser.should_not_see("does not serve")
+        assert _option_label(browser, "Main model", "claude-haiku-4-5") == "claude-haiku-4-5"
+
+
+@pytest.mark.asyncio
+async def test_renders_share_a_fresh_listing_until_refresh_lists_again(
+    admin_token: str,
+    test_engine: AsyncEngine,
+    registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = [frozenset(_LAB.models), frozenset({"claude-sonnet-4-5"})]
+    calls: list[str] = []
+
+    def list_served(profile: ModelProfile) -> frozenset[str]:
+        calls.append(profile.id)
+        return answers[len(calls) - 1]
+
+    monkeypatch.setattr(models_section, "_list_served_models", list_served)
+    await set_model_profile_choice(test_engine, "lab", model="claude-sonnet-4-5")
+    async with user_simulation(root=admin_page) as browser:
+        browser.http_client.cookies.set("session_token", admin_token)
+        await browser.open("/")
+        await browser.should_see("Lab Anthropic", retries=50)
+        await browser.open("/")
+        await browser.should_see("Lab Anthropic", retries=50)
+        await asyncio.sleep(0.2)
+        assert calls == ["lab"]
+        await browser.should_not_see("does not serve")
+
+        browser.find("Refresh served models").click()
+        await browser.should_see("The provider does not serve claude-haiku-4-5.", retries=50)
+        assert calls == ["lab", "lab"]

@@ -23,6 +23,7 @@ from openscientist.providers.base import (
     OpenAiWireCompatible,
     SetupQuestion,
     StaticHeadersSigning,
+    listed_model_ids,
     self_hosted_omp_model_catalog,
 )
 from openscientist.settings import ProviderSettings
@@ -98,6 +99,12 @@ class OllamaProvider(OpenAiWireCompatible):
             ok=False,
             detail=f"Could not reach Ollama at {p.ollama_base_url} or find model {model!r}.",
         )
+
+    @classmethod
+    def served_models(cls, provider: ProviderSettings, timeout: float) -> frozenset[str] | None:
+        served = listed_model_ids(f"{provider.ollama_base_url.rstrip('/')}/models", {}, timeout)
+        # Ollama reads a name without a tag as its latest tag.
+        return served | {model.removesuffix(":latest") for model in served}
 
     @classmethod
     def container_env(cls, provider: ProviderSettings) -> dict[str, str]:

@@ -25,6 +25,7 @@ from starlette.requests import Request
 
 from openscientist.auth.middleware import require_auth
 from openscientist.database.models import Administrator, AdminSettingChange, Session, User
+from openscientist.webapp_components.pages import models_section
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.db_outage import Forwarder
 
@@ -49,6 +50,16 @@ async def admin_token(database: Forwarder, test_engine: AsyncEngine) -> AsyncIte
         await db.execute(delete(AdminSettingChange))
         await db.execute(delete(User).where(User.id == admin.id))
         await db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _no_served_models_listing(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep the Models section off the network, and each test's listings out of the next
+    test's event loop."""
+    monkeypatch.setattr(models_section, "_list_served_models", lambda profile: None)
+    models_section.forget_served_models()
+    yield
+    models_section.forget_served_models()
 
 
 @pytest.fixture(autouse=True)
