@@ -69,9 +69,7 @@ def _registry(monkeypatch: pytest.MonkeyPatch, providers: dict[str, _Provider]) 
         SimpleNamespace(id=profile_id, settings=SimpleNamespace(provider_id=profile_id))
         for profile_id in providers
     )
-    monkeypatch.setattr(
-        billed_spend, "get_settings", lambda: SimpleNamespace(model_profiles=profiles)
-    )
+    monkeypatch.setattr(billed_spend, "model_profiles", lambda: profiles)
     monkeypatch.setattr(
         billed_spend, "provider_for", lambda settings: providers[settings.provider_id]
     )

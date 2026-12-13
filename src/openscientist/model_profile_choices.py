@@ -17,8 +17,8 @@ from openscientist.settings import (
     JobProfile,
     ModelProfile,
     ProviderSettings,
-    get_settings,
     model_profile,
+    model_profiles,
 )
 
 
@@ -55,7 +55,7 @@ async def seed_model_profile_choices() -> None:
     A row starts from the profile's own models and harness, enabled unless air-gap
     is on and the profile cannot be air-gapped. A stored row is never overwritten.
     """
-    profiles = get_settings().model_profiles
+    profiles = model_profiles()
     airgapped = (await current_admin_settings()).airgapped
     rows = [
         {

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from openscientist.providers import provider_for
 from openscientist.providers.base import BillingAccount, CostInfo
-from openscientist.settings import get_settings
+from openscientist.settings import model_profiles
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ async def read_billing() -> Billing:
     now = time.monotonic()
     resolved: list[tuple[str, BillingAccount, str]] = []
     unbilled: list[UnbilledProfile] = []
-    for profile in get_settings().model_profiles:
+    for profile in model_profiles():
         provider_name = profile.settings.provider_id
         try:
             provider = provider_for(profile.settings)

@@ -16,7 +16,12 @@ from sqlalchemy import select
 
 from openscientist.admin_settings import AdminSettingsValues
 from openscientist.auth import get_current_user_id, is_current_user_admin
-from openscientist.database.models import AdminSettingChange, AdminSettings, ModelProfileChoice
+from openscientist.database.models import (
+    AdminModelProfile,
+    AdminSettingChange,
+    AdminSettings,
+    ModelProfileChoice,
+)
 from openscientist.database.models.admin_settings import PROFILE_LIMIT_FIELDS
 from openscientist.model_profile_choices import (
     accepted_harnesses,
@@ -28,7 +33,18 @@ from openscientist.model_profile_choices import (
 )
 from openscientist.providers import provider_class
 from openscientist.providers.base import ServedModelsError
-from openscientist.settings import MODEL_ROLE_FIELDS, ModelProfile, get_settings, model_profile
+from openscientist.settings import (
+    MODEL_ROLE_FIELDS,
+    ModelProfile,
+    get_settings,
+    model_profile,
+    model_profiles,
+)
+from openscientist.stored_model_profiles import (
+    FLOOR_REASON,
+    load_stored_model_profiles,
+    unavailable_stored_profiles,
+)
 from openscientist.webapp_components.components.common import (
     limit_input_value,
     render_limit_input,
@@ -289,6 +305,53 @@ async def save_default_model_profile(access: AdminAccess, profile_id: str) -> tu
     return True, f"New jobs now run on model profile {profile_id}."
 
 
+async def delete_model_profile(access: AdminAccess, profile_id: str) -> tuple[bool, str]:
+    """Delete a profile created in the admin page with its choices, one history row.
+
+    Its jobs are held and its spend stays in the ledger."""
+    if not is_current_user_admin():
+        logger.warning("Non-admin attempt to delete a model profile blocked")
+        return False, "You are not authorized to save settings."
+    if not get_settings().admin_model_profiles:
+        return False, FLOOR_REASON
+
+    changed_by = current_user_uuid()
+    async with access.session() as session:
+        # The default picker locks the same row, so the default cannot move onto it meanwhile.
+        admin_row = (
+            await session.execute(select(AdminSettings).with_for_update())
+        ).scalar_one_or_none()
+        if admin_row is None:
+            return False, "The admin settings row is missing. The web seeds it at startup."
+        row = await session.get(AdminModelProfile, profile_id, with_for_update=True)
+        if row is None:
+            if model_profile(profile_id) is not None:
+                return (
+                    False,
+                    f"{profile_id} is declared by the operator and cannot be deleted here.",
+                )
+            return False, f"Unknown model profile: {profile_id}"
+        if admin_row.default_model_profile_id == profile_id:
+            return False, (
+                f"Model profile {profile_id} is the default. Pick another default before "
+                "deleting it."
+            )
+        await session.delete(row)
+        if (choice := await session.get(ModelProfileChoice, profile_id)) is not None:
+            await session.delete(choice)
+        session.add(
+            AdminSettingChange(
+                changed_by=changed_by,
+                setting=f"model_profile.{profile_id}",
+                old_value=row.label,
+                new_value="deleted",
+            )
+        )
+        await session.commit()
+    await load_stored_model_profiles()
+    return True, f"Model profile {profile_id} deleted."
+
+
 def _model_options(profile: ModelProfile, stored: str | None) -> dict[str, str]:
     """The provider default and the profile's models, plus a stored model it no
     longer allows, marked, so the form shows what is stored."""
@@ -331,7 +394,7 @@ async def render_models_section(
             choice.profile_id: choice
             for choice in (await session.execute(select(ModelProfileChoice))).scalars()
         }
-    profiles = get_settings().model_profiles
+    profiles = model_profiles()
     registry_ids = {profile.id for profile in profiles}
 
     with ui.card().classes("w-full p-4"):
@@ -350,7 +413,9 @@ async def render_models_section(
             choice = stored.get(profile.id)
             if choice is not None:
                 _render_profile(profile, choice, current, refresh)
-        for profile_id in sorted(stored.keys() - registry_ids):
+        unavailable = unavailable_stored_profiles()
+        for profile_id in sorted((stored.keys() | unavailable.keys()) - registry_ids):
+            reason = unavailable.get(profile_id, "The model profiles file no longer declares it.")
             with (
                 ui.row()
                 .classes("items-center gap-2 mt-4")
@@ -358,9 +423,26 @@ async def render_models_section(
             ):
                 ui.icon("fa-solid fa-circle-xmark", size="14px").classes("text-red-700")
                 ui.label(
-                    f"{profile_id}: unavailable, the model profiles file no longer declares it. "
+                    f"{profile_id}: unavailable. {reason} "
                     "Its queued jobs are held and its chats refused."
                 ).classes("text-sm text-gray-700")
+                if profile_id in unavailable and reason != FLOOR_REASON:
+                    _render_delete_button(profile_id, refresh)
+
+
+def _render_delete_button(profile_id: str, refresh: Callable[[], Awaitable[None]]) -> None:
+    async def delete() -> None:
+        access = await admin_access()
+        if access is None:
+            return
+        success, message = await delete_model_profile(access, profile_id)
+        ui.notify(message, type="positive" if success else "negative")
+        if success:
+            await refresh()
+
+    ui.button(f"Delete {profile_id}", icon="delete", on_click=delete).props(
+        "flat dense color=negative"
+    )
 
 
 def _render_default_picker(
@@ -410,9 +492,8 @@ def _render_profile(
     ):
         with ui.row().classes("items-center gap-2"):
             ui.label(profile.label).classes("text-subtitle2 font-bold")
-            ui.label(f"{profile.id}, operator profile on {provider_name}").classes(
-                "text-xs text-gray-500"
-            )
+            origin = "operator profile" if profile.source == "operator" else "created here"
+            ui.label(f"{profile.id}, {origin} on {provider_name}").classes("text-xs text-gray-500")
             if is_default:
                 ui.badge("Default", color="primary")
         for problem in _problems(profile, choice, current.airgapped):
@@ -484,5 +565,7 @@ def _render_profile(
             if success:
                 await refresh()
 
-        with ui.row().classes("w-full justify-end"):
+        with ui.row().classes("w-full justify-end gap-2"):
+            if profile.source == "admin" and not is_default:
+                _render_delete_button(profile.id, refresh)
             ui.button(f"Save {profile.label}", icon="save", on_click=save).props("color=primary")

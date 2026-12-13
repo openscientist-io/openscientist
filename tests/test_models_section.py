@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -11,15 +12,20 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openscientist import stored_model_profiles
+from openscientist.database.crypto import encrypt
 from openscientist.database.models import (
+    AdminModelProfile,
     AdminSettingChange,
     AdminSettings,
     ModelProfileChoice,
     User,
 )
-from openscientist.settings import ModelProfile, ProviderSettings
+from openscientist.settings import ModelProfile, ProviderSettings, model_profile
+from openscientist.stored_model_profiles import load_stored_model_profiles
 from openscientist.webapp_components.pages import models_section
 from openscientist.webapp_components.pages.models_section import (
+    delete_model_profile,
     save_default_model_profile,
     save_model_profile_choice,
 )
@@ -47,20 +53,26 @@ _SPARE = _anthropic("spare", ANTHROPIC_API_KEY="sk-spare")
 
 
 @pytest.fixture
-def registry() -> Iterator[None]:
-    """The registry holds three profiles, with no air-gap floor."""
+def registry() -> Iterator[SimpleNamespace]:
+    """The operator declares three profiles, with no air-gap floor, and profiles
+    created in the UI are allowed."""
     settings = SimpleNamespace(
-        model_profiles=(_KEYED, _KEYLESS, _SPARE), airgap=SimpleNamespace(enabled=False)
+        model_profiles=(_KEYED, _KEYLESS, _SPARE),
+        airgap=SimpleNamespace(enabled=False),
+        admin_model_profiles=True,
     )
     with (
         patch("openscientist.settings.get_settings", return_value=settings),
         patch.object(models_section, "get_settings", return_value=settings),
+        patch.object(stored_model_profiles, "get_settings", return_value=settings),
     ):
-        yield
+        yield settings
 
 
 @pytest.fixture
-async def admin(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, registry: None) -> User:
+async def admin(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, registry: SimpleNamespace
+) -> User:
     """A signed-in admin, the default row on ``keyed``, and every profile stored:
     ``keyed`` enabled on sonnet, ``keyless`` and ``spare`` disabled."""
     user = User(email="models-admin@example.com", name="Admin")
@@ -83,7 +95,25 @@ async def admin(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, regis
     monkeypatch.setattr(models_section, "is_current_user_admin", lambda: True)
     monkeypatch.setattr(models_section, "get_current_user_id", lambda: str(user.id))
     monkeypatch.setattr(permissions, "get_admin_session", fake_admin_session(db_session))
+    monkeypatch.setattr(stored_model_profiles, "get_admin_session", fake_admin_session(db_session))
     return user
+
+
+async def _store_lab(db_session: AsyncSession) -> None:
+    """``lab``, a profile created in the admin page, stored enabled and loaded."""
+    db_session.add(
+        AdminModelProfile(
+            id="lab",
+            label="Lab",
+            models=["claude-sonnet-4-5"],
+            values_ciphertext=encrypt(
+                json.dumps({"OPENSCIENTIST_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-lab"})
+            ),
+        )
+    )
+    db_session.add(ModelProfileChoice(profile_id="lab", enabled=True, harness="auto"))
+    await db_session.commit()
+    await load_stored_model_profiles()
 
 
 async def _choice(db_session: AsyncSession, profile_id: str) -> ModelProfileChoice:
@@ -368,3 +398,64 @@ def test_current_user_uuid_reads_the_signed_in_visitor(monkeypatch: pytest.Monke
     user_id = str(uuid4())
     monkeypatch.setattr(models_section, "get_current_user_id", lambda: user_id)
     assert models_section.current_user_uuid() == UUID(user_id)
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_stored_profile_removes_it_with_one_history_row(
+    db_session: AsyncSession, admin: User
+) -> None:
+    await _store_lab(db_session)
+    assert model_profile("lab") is not None
+
+    assert await delete_model_profile(AdminAccess(), "lab") == (
+        True,
+        "Model profile lab deleted.",
+    )
+
+    assert await db_session.get(AdminModelProfile, "lab") is None
+    assert await db_session.get(ModelProfileChoice, "lab") is None
+    assert model_profile("lab") is None
+    assert await _history(db_session) == [("model_profile.lab", "Lab", "deleted")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile_id", "refusal"),
+    [
+        ("keyed", "keyed is declared by the operator and cannot be deleted here."),
+        ("missing", "Unknown model profile: missing"),
+    ],
+)
+async def test_only_a_stored_profile_can_be_deleted(
+    db_session: AsyncSession, admin: User, profile_id: str, refusal: str
+) -> None:
+    assert await delete_model_profile(AdminAccess(), profile_id) == (False, refusal)
+    assert await _history(db_session) == []
+
+
+@pytest.mark.asyncio
+async def test_the_default_profile_cannot_be_deleted(db_session: AsyncSession, admin: User) -> None:
+    await _store_lab(db_session)
+    await save_default_model_profile(AdminAccess(), "lab")
+    history = await _history(db_session)
+
+    assert await delete_model_profile(AdminAccess(), "lab") == (
+        False,
+        "Model profile lab is the default. Pick another default before deleting it.",
+    )
+    assert await db_session.get(AdminModelProfile, "lab") is not None
+    assert await _history(db_session) == history
+
+
+@pytest.mark.asyncio
+async def test_with_the_floor_set_no_stored_profile_can_be_deleted(
+    db_session: AsyncSession, admin: User, registry: SimpleNamespace
+) -> None:
+    await _store_lab(db_session)
+    registry.admin_model_profiles = False
+
+    assert await delete_model_profile(AdminAccess(), "lab") == (
+        False,
+        "Profiles created here are locked by OPENSCIENTIST_ADMIN_MODEL_PROFILES=false.",
+    )
+    assert await db_session.get(AdminModelProfile, "lab") is not None
