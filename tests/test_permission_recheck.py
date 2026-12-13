@@ -859,6 +859,35 @@ async def test_live_owner_can_delete_and_cancel(
     job_manager.delete_job.assert_awaited_once()
 
 
+async def test_owner_with_deleted_session_cannot_stop_or_cancel(
+    test_engine: AsyncEngine, job_actors: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = job_actors["owner"]
+    _page_cookie(monkeypatch, owner["session_id"])
+    monkeypatch.setattr(dialogs_module, "get_current_user_id", lambda: str(owner["user_id"]))
+    mock_ui = MagicMock()
+    monkeypatch.setattr(dialogs_module, "ui", mock_ui)
+
+    async with _session(test_engine) as db:
+        await _delete_session(db, owner["session_id"])
+
+    job_manager = _job_manager_mock()
+    job_manager.finish_early = AsyncMock()
+    on_ended = MagicMock()
+    job_id = str(job_actors["job_id"])
+    await dialogs_module.confirm_stop_job(job_id, job_manager, on_ended, MagicMock())
+    await dialogs_module.confirm_cancel_job(job_id, job_manager, on_ended, MagicMock())
+
+    job_manager.finish_early.assert_not_awaited()
+    job_manager.cancel_job.assert_not_awaited()
+    on_ended.assert_not_called()
+    messages = [call.args[0] for call in mock_ui.notify.call_args_list]
+    assert messages == [
+        "Only the job owner can stop this job",
+        "Only the job owner can cancel this job",
+    ]
+
+
 async def test_demoted_admin_cannot_regenerate_report(
     test_engine: AsyncEngine, admin_actor, monkeypatch: pytest.MonkeyPatch
 ) -> None:

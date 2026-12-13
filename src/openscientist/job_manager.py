@@ -46,11 +46,13 @@ from openscientist.job.repository import (
     get_notification_target,
     list_jobs,
     next_queued_job,
+    request_finish_early,
     set_job_status,
     set_queue_reason,
 )
 from openscientist.job.types import (
     AGENT_TIMEOUT_PREFIX,
+    FINISH_EARLY_STATUSES,
     FailedPhase,
     JobInfo,
     JobStatus,
@@ -463,15 +465,17 @@ class JobManager:
         if report_only:
             before = self._load_job_info(job_id)
             keeps_report = before is not None and before.status is JobStatus.COMPLETED
-        running_from = (
-            {JobStatus.COMPLETED, JobStatus.FAILED} if report_only else self.WAITING_STATUSES
+        # A regeneration never iterates, so it starts as writing the report and
+        # no stop is accepted for it.
+        started, start_from = (
+            (JobStatus.GENERATING_REPORT, {JobStatus.COMPLETED, JobStatus.FAILED})
+            if report_only
+            else (JobStatus.RUNNING, self.WAITING_STATUSES)
         )
         launched = False
 
         try:
-            if not self._update_job_status(
-                job_id, JobStatus.RUNNING, allowed_from=running_from, retry=True
-            ):
+            if not self._update_job_status(job_id, started, allowed_from=start_from, retry=True):
                 logger.info("Job %s stopped waiting to start, so it is not launched", job_id)
                 return
             launched = True
@@ -491,7 +495,7 @@ class JobManager:
             timeout_seconds = current_admin_settings_sync().agent_timeout_seconds
             timeout_hours = timeout_seconds / 3600
             elapsed = 0
-            last_status = JobStatus.RUNNING
+            last_status = started
             while elapsed < timeout_seconds:
                 time.sleep(poll_interval)
                 elapsed += poll_interval
@@ -718,6 +722,23 @@ class JobManager:
 
         logger.info("Job %s cancelled", job_id)
         await asyncio.to_thread(self._start_next_queued_job)
+
+    async def finish_early(self, job_id: str, reason: str) -> None:
+        """Ask a job to stop iterating and write its report from the findings so far.
+
+        Its container cuts the current turn, runs the report phase and
+        completes the job with a stop note that opens with ``reason``.
+
+        Raises:
+            ValueError: The job is missing, or cannot finish early, saying why.
+        """
+        if await request_finish_early(job_id, reason):
+            logger.info("Job %s asked to finish early: %s", job_id, reason)
+            return
+        job = await get_job(job_id)
+        if job is None:
+            raise ValueError(f"Job {job_id} not found")
+        raise ValueError(_finish_early_refusal(job))
 
     @staticmethod
     def _stop_container(job_id: str) -> None:
@@ -1040,6 +1061,18 @@ async def run_budget_queue_recheck(
                 await asyncio.to_thread(manager._start_next_queued_job)
         except Exception as e:
             logger.warning("Budget queue re-check failed: %s", e)
+
+
+def _finish_early_refusal(job: JobModel) -> str:
+    """Why ``job`` cannot be asked to stop iterating and write its report."""
+    status = JobStatus(job.status)
+    if status is JobStatus.GENERATING_REPORT:
+        return "This job is already writing its report."
+    if status in FINISH_EARLY_STATUSES:
+        return "This job is already stopping to write its report."
+    if status in JobManager.WAITING_STATUSES:
+        return "This job has not started, so it has no findings to report yet."
+    return "This job has already ended."
 
 
 def main() -> None:

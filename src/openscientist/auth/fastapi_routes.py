@@ -26,7 +26,13 @@ from starlette.responses import Response
 from openscientist.admin_settings import current_admin_settings
 from openscientist.auth.middleware import HOME_PATH, _is_local_path, return_to, safe_next
 from openscientist.auth.oauth import get_oauth_client
-from openscientist.auth.providers import GitHubProvider, GoogleProvider, MockProvider, OrcidProvider
+from openscientist.auth.providers import (
+    GitHubProvider,
+    GoogleProvider,
+    MockProvider,
+    OidcProvider,
+    OrcidProvider,
+)
 from openscientist.auth.routes import (
     UnverifiedEmailError,
     create_or_update_user,
@@ -46,6 +52,8 @@ logger = logging.getLogger(__name__)
 
 # Auth routes are internal (OAuth callbacks, etc.) - exclude from API docs
 router = APIRouter(prefix="/auth", tags=["authentication"], include_in_schema=False)
+
+_OAUTH_PROVIDERS = frozenset({"google", "github", "orcid", "oidc"})
 
 
 async def _set_session_cookie(response: RedirectResponse, session_token: str) -> None:
@@ -264,7 +272,7 @@ async def mock_oauth_callback(request: Request) -> RedirectResponse:
 @router.get("/{provider}/login")
 async def oauth_login(provider: str, request: Request) -> RedirectResponse:
     """Initiate the OAuth login flow."""
-    if provider not in ["google", "github", "orcid"]:
+    if provider not in _OAUTH_PROVIDERS:
         raise HTTPException(status_code=400, detail="Unknown OAuth provider")
 
     try:
@@ -293,7 +301,7 @@ async def oauth_login(provider: str, request: Request) -> RedirectResponse:
 @router.get("/{provider}/callback")
 async def oauth_callback(provider: str, request: Request) -> RedirectResponse:
     """Handle the OAuth callback."""
-    if provider not in ["google", "github", "orcid"]:
+    if provider not in _OAUTH_PROVIDERS:
         raise HTTPException(status_code=400, detail="Unknown OAuth provider")
 
     target = _next_cookie_target(request)
@@ -315,6 +323,8 @@ async def oauth_callback(provider: str, request: Request) -> RedirectResponse:
             user_info = await GitHubProvider.get_user_info(token)
         elif provider == "orcid":
             user_info = await OrcidProvider.get_user_info(token)
+        elif provider == "oidc":
+            user_info = await OidcProvider.get_user_info(token, client)
         else:
             raise ValueError(f"Unknown provider: {provider}")
 

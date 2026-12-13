@@ -10,17 +10,15 @@ The page is built the way NiceGUI serves it (see ``served_page``).
 
 from __future__ import annotations
 
-import asyncio
 import gc
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from nicegui import background_tasks, storage, ui
+from nicegui import ui
 from nicegui.client import Client
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -33,7 +31,7 @@ from openscientist.knowledge_state import KnowledgeState
 from openscientist.webapp_components.pages.job_detail import feedback, job_detail_page
 from openscientist.webapp_components.utils.permissions import JobAccess
 from tests.db_outage import Forwarder
-from tests.webapp.conftest import ServedPage, fire_click_twice, in_event_context
+from tests.webapp.conftest import ServedPage, fire_click_twice, fire_clicks
 
 FEEDBACK = "focus on the pathway"
 
@@ -102,32 +100,6 @@ def _feedback_input(client: Client) -> ui.textarea:
         )
 
 
-async def _fire_once(button: ui.button, client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fire the button's click once the way NiceGUI's socket handler does,
-    so the handler task runs on the event loop."""
-    listener = next(iter(button._event_listeners.values()))
-    assert listener.handler is not None
-    handler = listener.handler
-    scheduled: list[Awaitable[None]] = []
-
-    def _capture(
-        awaitable: Awaitable[None],
-        *,
-        name: str = "",
-        context: AbstractContextManager[object] | None = None,
-    ) -> None:
-        scheduled.append(in_event_context(awaitable, context))
-
-    storage.request_contextvar.set(listener.request)
-    with monkeypatch.context() as capture:
-        capture.setattr(background_tasks, "create_or_defer", _capture)
-        with client:
-            with button.parent_slot or nullcontext():
-                handler(None)
-    assert len(scheduled) == 1
-    await asyncio.gather(*scheduled)
-
-
 @pytest.mark.asyncio
 async def test_a_double_click_submits_the_feedback_once(
     database: Forwarder,
@@ -189,7 +161,7 @@ async def test_a_failed_save_leaves_the_feedback_buttons_usable(
         _feedback_input(client).value = FEEDBACK
 
     with pytest.raises(RuntimeError, match="simulated feedback save failure"):
-        await _fire_once(button, client, monkeypatch)
+        await fire_clicks(button, client, monkeypatch)
 
     assert button.enabled is True
     assert continue_button.enabled is True
@@ -231,7 +203,7 @@ async def test_feedback_is_confirmed_although_the_page_redraws(
 
     monkeypatch.setattr(feedback, "current_job_access", redrawn_access)
 
-    await _fire_once(button, client, monkeypatch)
+    await fire_clicks(button, client, monkeypatch)
 
     async with AsyncSession(test_engine) as db:
         status = (await db.execute(select(Job.status).where(Job.id == job_id))).scalar_one()

@@ -183,7 +183,13 @@ class Job(UUIDv7Mixin, Base):
     stop_note: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
-        comment="Why a completed job stopped early at a budget limit, or that its budget could not be checked",
+        comment="Why a completed job stopped early, at a budget limit or on request, or that its budget could not be checked",
+    )
+
+    stop_request: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        comment="Why a running job was asked to stop iterating and write its report from the findings so far",
     )
 
     is_public: Mapped[bool] = mapped_column(
