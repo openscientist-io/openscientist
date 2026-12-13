@@ -78,6 +78,20 @@ def get_oauth_client() -> OAuth:
         else:
             logger.info("ORCID OAuth not configured (ORCID_CLIENT_ID not set)")
 
+        oidc_client_id = settings.auth.oidc_client_id
+        if oidc_client_id:
+            issuer = str(settings.auth.oidc_issuer_url).rstrip("/")
+            _oauth.register(
+                name="oidc",
+                client_id=oidc_client_id,
+                client_secret=settings.auth.oidc_client_secret,
+                server_metadata_url=f"{issuer}/.well-known/openid-configuration",
+                client_kwargs={"scope": "openid email profile", "code_challenge_method": "S256"},
+            )
+            logger.info("OpenID Connect provider registered for %s", issuer)
+        else:
+            logger.info("OpenID Connect login not configured (OIDC_CLIENT_ID not set)")
+
     return _oauth
 
 

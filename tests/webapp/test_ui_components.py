@@ -2,6 +2,7 @@
 
 import html
 import re
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -475,14 +476,17 @@ class TestRenderDeleteDialog:
             # dialog becomes visible.
             await dialog.open()
 
-        # The dialog warns that the running job is cancelled before deletion.
+        # The running job is offered the ways to end it besides deletion.
         labels = [c.args[0] for c in mock_ui.label.call_args_list if c.args]
-        assert "Delete Job" in labels
-        assert "This job is currently active and will be cancelled before deletion." in labels
+        assert "End or delete job" in labels
+        titles = [c.args[0] for c in mock_ui.item_label.call_args_list if c.args]
+        assert "Stop and write report" in titles
+        assert "Cancel without report" in titles
+        assert "Delete" in titles
         manager.get_job.assert_awaited_once_with(job_id)
 
     async def test_confirm_cancels_the_active_job_before_deleting_it(self):
-        from openscientist.webapp_components.components import dialogs
+        from openscientist.webapp_components.components import badges, dialogs
         from openscientist.webapp_components.utils import client_guard
 
         job_id = str(uuid4())
@@ -490,7 +494,7 @@ class TestRenderDeleteDialog:
         mock_ui = self._mock_ui()
         manager = self._running_manager(job_id)
         deleted = {"value": False}
-        actions: dict[str, object] = {}
+        choices: dict[str, Callable[[], Awaitable[None]]] = {}
 
         from openscientist.webapp_components.utils.permissions import JobAccess
 
@@ -503,16 +507,20 @@ class TestRenderDeleteDialog:
                 "current_job_access",
                 AsyncMock(return_value=JobAccess(is_owner=True, can_edit=True)),
             ),
+            patch.object(badges, "ui", mock_ui),
             patch.object(
                 dialogs,
-                "render_dialog_actions",
-                side_effect=lambda **kwargs: actions.update(kwargs),
+                "_render_choice",
+                side_effect=lambda _icon, _color, title, _caption, on_click: choices.update(
+                    {title: on_click}
+                ),
             ),
         ):
-            dialogs.render_delete_dialog(
+            dialog = dialogs.render_delete_dialog(
                 job_id, manager, on_deleted=lambda: deleted.update(value=True)
             )
-            await actions["on_confirm"]()  # type: ignore[arg-type]
+            await dialog.open()
+            await choices["Delete"]()
 
         manager.cancel_job.assert_awaited_once_with(job_id)
         manager.delete_job.assert_awaited_once_with(job_id)

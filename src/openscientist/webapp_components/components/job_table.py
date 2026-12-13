@@ -197,7 +197,7 @@ def render_actions_slot_with_delete() -> str:
                     icon="delete"
                     @click="$parent.$emit('delete-job', props.row.job_id)"
                 >
-                    <q-tooltip>Delete job</q-tooltip>
+                    <q-tooltip>{{ ['completed', 'failed', 'cancelled'].includes(props.row.status) ? 'Delete job' : 'End or delete job' }}</q-tooltip>
                 </q-btn>
             </div>
         </q-td>
@@ -208,6 +208,7 @@ def render_job_action_buttons(
     on_share: Callable[[], None | Awaitable[None]] | None = None,
     on_delete: Callable[[], None | Awaitable[None]] | None = None,
     on_notifications: Callable[[], None | Awaitable[None]] | None = None,
+    delete_tooltip: str = "Delete job",
 ) -> None:
     """Render job action buttons (share, delete, notifications) in table-action style.
 
@@ -230,4 +231,4 @@ def render_job_action_buttons(
             with ui.button(icon="delete", on_click=on_delete).props(
                 "round flat dense size=sm color=negative"
             ):
-                ui.tooltip("Delete job")
+                ui.tooltip(delete_tooltip)
