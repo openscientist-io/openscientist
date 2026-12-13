@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import ASGIApp
 
 from openscientist import llm_proxy
+from openscientist.billed_spend import Billing
 from openscientist.database.models import CostRecord, Job, LlmCallTiming
 from openscientist.llm_proxy import create_llm_proxy_app
 from openscientist.providers.base import LlmUpstream, StaticHeadersSigning
@@ -31,15 +33,11 @@ _STOP = {"type": "message_stop"}
 @pytest.fixture(autouse=True)
 async def no_limits(test_engine, monkeypatch):
     await set_admin_settings_row(test_engine)
-    monkeypatch.setattr("openscientist.budget._provider_billing", _no_billing)
+    monkeypatch.setattr("openscientist.budget.read_billing", AsyncMock(return_value=Billing()))
     try:
         yield
     finally:
         await reset_admin_settings_row(test_engine)
-
-
-async def _no_billing():
-    return None
 
 
 def _events(*events: dict) -> bytes:

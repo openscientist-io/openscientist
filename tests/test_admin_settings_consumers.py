@@ -26,7 +26,6 @@ from openscientist.file_loader import validate_uploaded_file
 from openscientist.job_container.db_login import AgentLogin
 from openscientist.job_container.runner import JobContainerRunner
 from openscientist.job_manager import JobManager, JobStatus
-from openscientist.providers.base import CostInfo
 from openscientist.settings import clear_settings_cache
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.helpers import DEFAULT_JOB_PROFILE
@@ -343,16 +342,9 @@ async def test_a_budget_check_honours_the_rows_limits(
 ) -> None:
     """A NULL limit means no limit, and a lowered cap refuses the next check."""
     from openscientist.budget import check_budget, warning_limit_reached
+    from tests.test_budget import billing_patch
 
-    cost = CostInfo(
-        provider_name="stub",
-        month_spend_usd=600.0,
-        recent_spend_usd=95.0,
-        recent_period_hours=24,
-    )
-    provider = SimpleNamespace(id="stub", get_cost_info=lambda lookback_hours=24: cost)
-
-    with patch("openscientist.budget.provider_for", return_value=provider):
+    with billing_patch(total=600.0, recent=95.0):
         await set_admin_settings_row(
             test_engine,
             max_project_spend_month_usd=500.0,

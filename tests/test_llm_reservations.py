@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import budget, llm_metering, llm_reservations
 from openscientist.agent.base import TokenUsage
+from openscientist.billed_spend import Billing
 from openscientist.database.models import CostRecord, Job
 from openscientist.llm_metering import _ObservedCall
 from openscientist.llm_reservations import (
@@ -25,6 +26,7 @@ from openscientist.llm_reservations import (
     reserve_model_call,
 )
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.test_budget import billing_patch, default_month
 
 MODEL = "reservation-model"
 ESTIMATE = TokenUsage(input_tokens=100, output_tokens=100)
@@ -37,7 +39,7 @@ async def settings(test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch):
         "openscientist.providers.pricing._get_litellm_pricing",
         lambda: {MODEL: {"input_cost_per_token": 0.001, "output_cost_per_token": 0.002}},
     )
-    monkeypatch.setattr(budget, "_provider_billing", AsyncMock(return_value=None))
+    monkeypatch.setattr(budget, "read_billing", AsyncMock(return_value=Billing()))
     yield
     await reset_admin_settings_row(test_engine)
 
@@ -423,30 +425,15 @@ async def test_cancelled_admission_leaves_no_reservation(
     await reservation.cancel()
 
 
-async def test_pending_cost_adds_to_provider_billed_baseline(
-    test_engine: AsyncEngine, jobs, monkeypatch
-):
-    from openscientist.providers.base import CostInfo
-
+async def test_pending_cost_adds_to_provider_billed_baseline(test_engine: AsyncEngine, jobs):
     _, baseline, _ = await budget._ledger_totals()
     await set_admin_settings_row(test_engine, max_project_spend_month_usd=baseline + 0.6)
-    monkeypatch.setattr(
-        budget,
-        "_provider_billing",
-        AsyncMock(
-            return_value=CostInfo(
-                provider_name="anthropic",
-                month_spend_usd=baseline + 0.4,
-                recent_spend_usd=0.0,
-                recent_period_hours=24,
-            )
-        ),
-    )
-    # Billed $0.40 plus the first call's $0.30 in flight reaches the limit,
-    # which the ledger plus that call alone would not.
-    in_flight = await reserve(jobs[0])
-    assert isinstance(in_flight, ModelCallReservation)
-    refused = await reserve(jobs[1])
+    with billing_patch(total=await default_month() + 0.4, recent=0.0):
+        # Billed $0.40 past the ledger plus the first call's $0.30 in flight
+        # reaches the limit, which the ledger plus that call alone would not.
+        in_flight = await reserve(jobs[0])
+        assert isinstance(in_flight, ModelCallReservation)
+        refused = await reserve(jobs[1])
     assert isinstance(refused, ModelCallRefused)
     assert refused.limit == "project_month"
     await in_flight.cancel()

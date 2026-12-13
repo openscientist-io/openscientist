@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import AsyncExitStack
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from openscientist import budget
+from openscientist.billed_spend import Billing
 from openscientist.llm_proxy import _Admissions, create_llm_proxy_app
 from openscientist.providers.base import LlmUpstream, StaticHeadersSigning
 from tests import test_llm_proxy as proxy_fixtures
@@ -25,15 +27,11 @@ placeholder_for = proxy_fixtures.placeholder_for
 @pytest.fixture(autouse=True)
 async def reset_limits(test_engine, monkeypatch):
     await set_admin_settings_row(test_engine)
-    monkeypatch.setattr("openscientist.budget._provider_billing", _no_billing)
+    monkeypatch.setattr("openscientist.budget.read_billing", AsyncMock(return_value=Billing()))
     try:
         yield
     finally:
         await reset_admin_settings_row(test_engine)
-
-
-async def _no_billing():
-    return None
 
 
 @pytest.mark.parametrize(

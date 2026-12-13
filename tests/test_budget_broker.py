@@ -15,15 +15,13 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.testclient import TestClient
 
-from openscientist import budget as budget_mod
 from openscientist.database.models import Job
 from openscientist.exec_broker import create_exec_broker_app
 from openscientist.exec_broker_client import EXEC_TOKEN_HEADER
 from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
-from openscientist.providers.base import CostInfo
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.helpers import DEFAULT_JOB_PROFILE
-from tests.test_budget import job_with_costs
+from tests.test_budget import billing_patch, job_with_costs
 
 MODEL = "claude-sonnet-4-6"
 
@@ -36,16 +34,6 @@ async def admin_settings_row(test_engine: AsyncEngine):
         yield
     finally:
         await reset_admin_settings_row(test_engine)
-
-
-@pytest.fixture(autouse=True)
-def fresh_billing_cache():
-    """The per-process billing cache starts empty, as a fresh web process would."""
-    budget_mod._billed = None
-    budget_mod._billed_at = 0.0
-    yield
-    budget_mod._billed = None
-    budget_mod._billed_at = 0.0
 
 
 @pytest.fixture
@@ -74,16 +62,6 @@ def client() -> TestClient:
 async def committed(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
     async with async_sessionmaker(engine, expire_on_commit=False)() as session:
         yield session
-
-
-def _billing(total: float, recent: float) -> SimpleNamespace:
-    info = CostInfo(
-        provider_name="stub",
-        month_spend_usd=total,
-        recent_spend_usd=recent,
-        recent_period_hours=24,
-    )
-    return SimpleNamespace(id="anthropic", get_cost_info=lambda lookback_hours=24: info)
 
 
 class TestBudgetRoute:
@@ -134,7 +112,7 @@ class TestBudgetRoute:
         async with job_with_costs(test_engine, [(10.0, None)]) as job:
             job_id = str(job.id)
             await set_admin_settings_row(test_engine, max_project_spend_month_usd=1.0)
-            with patch("openscientist.budget.provider_for", return_value=_billing(0.0, 0.0)):
+            with billing_patch(total=0.0, recent=0.0):
                 resp = client.post(
                     "/budget",
                     json={"job_id": job_id, "request_id": "req-3"},
@@ -151,7 +129,7 @@ class TestBudgetRoute:
         async with job_with_costs(test_engine, [(10.0, None)]) as job:
             job_id = str(job.id)
             await set_admin_settings_row(test_engine, max_project_spend_24h_usd=1.0)
-            with patch("openscientist.budget.provider_for", return_value=_billing(0.0, 0.0)):
+            with billing_patch(total=0.0, recent=0.0):
                 resp = client.post(
                     "/budget",
                     json={"job_id": job_id, "request_id": "req-4"},

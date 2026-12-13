@@ -4,12 +4,14 @@ import logging
 import os
 import threading
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from openscientist.exceptions import ProviderError
 from openscientist.providers.base import (
     AirgapEgress,
     AirgapPosture,
     Alternatives,
+    BillingAccount,
     ClaudeCompatible,
     CostInfo,
     LiveCheckResult,
@@ -313,15 +315,37 @@ class BedrockProvider(ClaudeCompatible):
 
         logger.info("Bedrock provider initialized (using AWS credentials)")
 
+    def _holds_aws_credentials(self) -> bool:
+        p = self.settings
+        return bool((p.aws_access_key_id and p.aws_secret_access_key) or p.aws_profile)
+
+    def _aws_client(self, service: str) -> Any:
+        import boto3  # type: ignore[import-untyped]
+
+        session = boto3.Session(botocore_session=aws_session(self.settings))
+        return session.client(service, region_name=self.settings.aws_region or "us-east-1")
+
+    def billing_account(self) -> BillingAccount | None:
+        """The AWS account the profile's keys or AWS profile belong to, from
+        STS. A Bedrock API key cannot read Cost Explorer, so it has none."""
+        if not self._holds_aws_credentials():
+            return None
+        identity = self._aws_client("sts").get_caller_identity()
+        return BillingAccount(("bedrock", identity["Account"]), self)
+
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
         """Get Bedrock cost information from AWS Cost Explorer."""
         now = datetime.now(UTC)
+        if not self._holds_aws_credentials():
+            return CostInfo.unavailable(
+                self.display_name,
+                "A Bedrock API key cannot read AWS Cost Explorer.",
+                lookback_hours,
+            )
 
         # AWS Cost Explorer requires ce:GetCostAndUsage permission
         try:
-            import boto3  # type: ignore[import-untyped]
-
-            ce_client = boto3.client("ce", region_name=self.settings.aws_region or "us-east-1")
+            ce_client = self._aws_client("ce")
 
             # Cost Explorer takes dates and leaves the End day out
             end_date = now.strftime("%Y-%m-%d")

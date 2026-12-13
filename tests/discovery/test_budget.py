@@ -26,9 +26,10 @@ from openscientist.exec_broker_client import ask_budget
 from openscientist.orchestrator import discovery
 from openscientist.orchestrator.discovery import run_discovery_async
 from openscientist.orchestrator.report import _begin_report_phase, _ReportOutcome
-from openscientist.providers.base import CostInfo, Provider
+from openscientist.providers.base import Provider
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.discovery.conftest import MODEL, DiscoveryRun, committed
+from tests.test_budget import billing_patch
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -39,18 +40,6 @@ async def admin_settings_row(test_engine: AsyncEngine):
         yield
     finally:
         await reset_admin_settings_row(test_engine)
-
-
-@pytest_asyncio.fixture(autouse=True)
-def fresh_billing_cache():
-    """The per-process billing cache starts empty, as a fresh web process would."""
-    from openscientist import budget as budget_mod
-
-    budget_mod._billed = None
-    budget_mod._billed_at = 0.0
-    yield
-    budget_mod._billed = None
-    budget_mod._billed_at = 0.0
 
 
 def _executor(run: DiscoveryRun, growing: bool = False) -> MagicMock:
@@ -171,17 +160,6 @@ async def _wait_for_status(run: DiscoveryRun, status: str, timeout: float = 15.0
     raise AssertionError(f"the job never reached {status}")
 
 
-def _billing_zero() -> SimpleNamespace:
-    """The provider billing boundary, reporting no billed spend."""
-    info = CostInfo(
-        provider_name="stub",
-        month_spend_usd=0.0,
-        recent_spend_usd=0.0,
-        recent_period_hours=24,
-    )
-    return SimpleNamespace(id="anthropic", get_cost_info=lambda lookback_hours=24: info)
-
-
 async def _cost_row(run: DiscoveryRun, cost: float) -> None:
     async with committed(run.engine) as session:
         session.add(
@@ -232,7 +210,7 @@ class TestDiscoveryBudgetGate:
     ) -> None:
         """Iteration 1's ledger row spends past the limit, so the iteration-2
         check stops the run."""
-        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
+        with billing_patch(total=0.0, recent=0.0):
             await set_admin_settings_row(run.engine, max_project_spend_month_usd=0.5)
             executor = _executor(run, growing=True)
             result = await _run_discovery(run, executor)
@@ -246,7 +224,7 @@ class TestDiscoveryBudgetGate:
     async def test_a_project_24h_stops_a_later_iteration(
         self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
-        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
+        with billing_patch(total=0.0, recent=0.0):
             await set_admin_settings_row(run.engine, max_project_spend_24h_usd=0.5)
             executor = _executor(run, growing=True)
             result = await _run_discovery(run, executor)
@@ -261,7 +239,7 @@ class TestDiscoveryBudgetGate:
     ) -> None:
         # The job pauses between iterations for the user's feedback.
         await _set_column(run, "investigation_mode", "coinvestigate")
-        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
+        with billing_patch(total=0.0, recent=0.0):
             executor = _executor(run, growing=True)
             task = asyncio.create_task(_run_discovery(run, executor))
             # The loop pauses after iteration 1, its cost row already written.
@@ -469,7 +447,7 @@ class TestDiscoveryBudgetGate:
     async def test_a_report_refused_by_a_project_limit_fails_with_the_limit(
         self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
     ) -> None:
-        with patch("openscientist.budget.provider_for", return_value=_billing_zero()):
+        with billing_patch(total=0.0, recent=0.0):
             await set_admin_settings_row(run.engine, max_project_spend_month_usd=0.5)
             result = await _run_discovery(run, _executor(run, growing=True), report_written=False)
         assert result["status"] == "failed"

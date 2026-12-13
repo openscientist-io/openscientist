@@ -1,5 +1,6 @@
 """CBORG provider (model access and cost tracking via the CBORG API)."""
 
+import hashlib
 import logging
 import os
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from openscientist.exceptions import ProviderError
 from openscientist.providers.base import (
     AirgapEgress,
     AirgapPosture,
+    BillingAccount,
     ClaudeCompatible,
     CostInfo,
     LiveCheckResult,
@@ -147,6 +149,13 @@ class CborgProvider(ClaudeCompatible):
         """CBORG environment should be configured via .env and docker-compose.yml."""
         super().setup_environment()
         logger.info("CBORG provider initialized (configuration from environment)")
+
+    def billing_account(self) -> BillingAccount | None:
+        """The CBORG key, as a digest, since the bill is the key's spend."""
+        token = self.settings.anthropic_auth_token
+        if not token:
+            return None
+        return BillingAccount(("cborg", hashlib.sha256(token.encode()).hexdigest()), self)
 
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
         """Get CBORG cost information."""
