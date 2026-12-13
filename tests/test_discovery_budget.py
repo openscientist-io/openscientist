@@ -504,7 +504,7 @@ class TestDiscoveryBudgetGate:
                 new_callable=AsyncMock,
             ),
             patch(
-                "openscientist.orchestrator.report._try_generate_report_pdf",
+                "openscientist.orchestrator.report._write_report_html",
                 new_callable=AsyncMock,
             ),
         ):

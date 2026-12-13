@@ -15,7 +15,6 @@ from openscientist.artifact_packager import TRANSCRIPT_SUFFIX
 from openscientist.database.models import CostRecord
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import async_session_local
-from openscientist.exceptions import OpenScientistError
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import (
     build_consensus_prompt,
@@ -112,52 +111,22 @@ async def _recorded_run_environment(job_dir: Path) -> str | None:
     return run_environment_text(version_info)
 
 
-async def _try_generate_report_pdf(report_path: Path) -> None:
-    """Generate HTML and PDF from the markdown report.
+async def _write_report_html(report_path: Path) -> None:
+    """Write ``final_report.html`` from the markdown report. The PDF is
+    rendered on each download, so the report phase writes none."""
+    from openscientist.report.renderer import render_report_html
 
-    Falls back to fpdf2 if WeasyPrint is unavailable or fails.
-    """
-    job_dir = report_path.parent
-    html_path = job_dir / "final_report.html"
-    pdf_path = job_dir / "final_report.pdf"
-    run_environment = await _recorded_run_environment(job_dir)
-
-    try:
-        from openscientist.report.pdf import render_report_pdf
-        from openscientist.report.renderer import render_report_html
-
-        # Render HTML with file:// image paths (for WeasyPrint)
-        html_content = render_report_html(
+    html_path = report_path.parent / "final_report.html"
+    html_path.write_text(
+        render_report_html(
             report_path,
-            job_dir,
-            run_environment=run_environment,
+            report_path.parent,
+            run_environment=await _recorded_run_environment(report_path.parent),
             public_reader=True,
-        )
-        html_path.write_text(html_content, encoding="utf-8")
-        logger.info("HTML report written: %s", html_path)
-
-        await render_report_pdf(html_path, pdf_path, job_dir)
-        return
-
-    except Exception as exc:
-        logger.warning("WeasyPrint PDF generation failed, falling back to fpdf2: %s", exc)
-
-    try:
-        from openscientist.pdf_generator import markdown_to_pdf
-        from openscientist.report.processor import strip_figure_tags
-
-        raw_md = report_path.read_text(encoding="utf-8")
-        stripped = strip_figure_tags(raw_md)
-        stripped_path = job_dir / "_final_report_stripped.md"
-        stripped_path.write_text(stripped, encoding="utf-8")
-        try:
-            markdown_to_pdf(
-                stripped_path, pdf_path, add_footer=True, run_environment=run_environment
-            )
-        finally:
-            stripped_path.unlink(missing_ok=True)
-    except Exception as fallback_exc:
-        logger.warning("fpdf2 fallback also failed: %s", fallback_exc)
+        ),
+        encoding="utf-8",
+    )
+    logger.info("HTML report written: %s", html_path)
 
 
 # A weak model sometimes ends a turn without producing the deliverable (it
@@ -348,9 +317,9 @@ async def _run_report_generation_phase(
         await _set_consensus_answer(executor, job_dir, research_question)
 
         try:
-            await _try_generate_report_pdf(report_path)
-        except (ValueError, OSError, OpenScientistError) as exc:
-            logger.warning("PDF generation failed: %s", exc)
+            await _write_report_html(report_path)
+        except Exception as exc:
+            logger.warning("HTML report rendering failed: %s", exc)
 
     return _ReportOutcome(success=report_success, error=report_result.error)
 
