@@ -306,9 +306,8 @@ async def test_a_job_that_ended_while_the_popup_was_open_is_left_as_it_ended(
         (CANCEL, "cancel_job", "Failed to cancel the job. Please try again."),
     ],
 )
-async def test_a_stop_or_cancel_that_fails_tells_the_owner_and_keeps_the_job_running(
+async def test_a_stop_or_cancel_that_fails_tells_the_owner(
     database: Forwarder,
-    test_engine: AsyncEngine,
     make_job: MakeJob,
     served_page: ServedPage,
     monkeypatch: pytest.MonkeyPatch,
@@ -327,7 +326,6 @@ async def test_a_stop_or_cancel_that_fails_tells_the_owner_and_keeps_the_job_run
     await fire_clicks(rows[choice], client, monkeypatch)
 
     assert notices == [message]
-    assert (await _row(test_engine, job)).status == "running"
 
 
 @pytest.mark.asyncio

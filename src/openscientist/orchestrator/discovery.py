@@ -26,6 +26,7 @@ from openscientist.agent.factory import agent_class_for_provider_id, get_agent
 from openscientist.artifact_packager import ITERATION_LOG_FILE, TRANSCRIPT_SUFFIX
 from openscientist.database.models import JobDataFile
 from openscientist.database.models.job import Job as JobModel
+from openscientist.database.retry import is_connection_error
 from openscientist.database.session import async_session_local
 from openscientist.exceptions import OpenScientistError
 from openscientist.exec_broker_client import ask_budget
@@ -137,10 +138,17 @@ async def _after_iteration(job_id: str, iteration: int, max_iterations: int) -> 
 
 
 async def _wait_for_stop_request(job_id: str) -> str:
-    """Why the job was asked to stop, once someone asks."""
+    """Why the job was asked to stop, once someone asks. A poll the database
+    misses delays the stop and never ends the turn."""
     while True:
         await asyncio.sleep(_STOP_POLL_SECONDS)
-        reason = await get_stop_request(job_id)
+        try:
+            reason = await get_stop_request(job_id)
+        except Exception as error:
+            if not is_connection_error(error):
+                raise
+            logger.warning("Job %s stop request unreadable, polling again: %s", job_id, error)
+            continue
         if reason is not None:
             return reason
 
@@ -484,6 +492,7 @@ async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:
         "use_hypotheses": bool(job.use_hypotheses),
         "investigation_mode": job.investigation_mode,
         "data_files": resolved_files,
+        "stop_note": getattr(job, "stop_note", None),
     }
 
 
@@ -496,9 +505,10 @@ async def _finalize_executor(executor: AbstractAgent[Provider]) -> None:
 
 
 async def _build_and_prepare_executor(
-    job_dir: Path, runtime: dict[str, Any]
+    job_dir: Path, runtime: dict[str, Any], status: str
 ) -> AbstractAgent[Provider]:
-    """Build the agent executor and run backend setup, marking the job running.
+    """Build the agent executor and run backend setup, once the job still
+    holds ``status``, the one the web started the run in.
 
     Shared by the full discovery run and the report-only regeneration path.
     The backend applies its runtime env and materialises the per-job workspace
@@ -513,8 +523,8 @@ async def _build_and_prepare_executor(
         data_files=all_data_files,
     )
     executor.apply_runtime_environment()
-    if not await update_job_status(job_dir, "running", allowed_from=("running",)):
-        raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
+    if not await update_job_status(job_dir, status, allowed_from=(status,)):
+        raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer {status}")
     await executor.prepare_job_workspace(use_hypotheses=use_hypotheses)
     # Resolve the model's context window once per job, off the event loop (the
     # Ollama probe is blocking I/O). Cached on the agent for the report budget.
@@ -536,13 +546,14 @@ async def regenerate_report_async(job_dir: Path) -> dict[str, Any]:
     job_id = runtime["job_id"]
     logger.info("Regenerating report for job %s", job_id)
 
-    executor = await _build_and_prepare_executor(job_dir, runtime)
+    executor = await _build_and_prepare_executor(job_dir, runtime, "generating_report")
     try:
         report_outcome = await _run_report_generation_phase(
             executor=executor,
             job_dir=job_dir,
             research_question=runtime["research_question"],
             description=runtime.get("description"),
+            ended_early=runtime.get("stop_note") is not None,
         )
         report_outcome = await _explained(job_id, report_outcome)
         final_status = await _persist_final_status(job_dir, report_outcome)
@@ -603,7 +614,7 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
     job_id = runtime["job_id"]
     logger.info("Starting discovery for job %s (mode=%s)", job_id, runtime["investigation_mode"])
 
-    executor = await _build_and_prepare_executor(job_dir, runtime)
+    executor = await _build_and_prepare_executor(job_dir, runtime, "running")
     logger.info("Created agent executor for job %s", job_id)
 
     provenance_dir = job_dir / "provenance"

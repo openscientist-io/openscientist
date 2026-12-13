@@ -530,7 +530,7 @@ class TestDiscoveryCancellationAndFailure:
             ),
         ):
             with pytest.raises(_DiscoveryCancelledError, match="no longer running"):
-                await _build_and_prepare_executor(job_dir, runtime)
+                await _build_and_prepare_executor(job_dir, runtime, "running")
 
         executor.prepare_job_workspace.assert_not_awaited()
 

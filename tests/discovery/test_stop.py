@@ -17,11 +17,12 @@ from sqlalchemy import select, text
 
 from openscientist.agent.base import IterationResult, TurnOutcome
 from openscientist.database.models import Job
+from openscientist.database.retry import DatabaseUnavailableError
 from openscientist.job.types import STOPPED_BY_USER
 from openscientist.job_manager import JobManager
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator import discovery
-from openscientist.orchestrator.discovery import run_discovery_async
+from openscientist.orchestrator.discovery import regenerate_report_async, run_discovery_async
 from tests.discovery.conftest import MODEL, DiscoveryRun, committed
 
 _REPORT_OPENINGS = ("All iterations are complete.", "The investigation ended before")
@@ -149,6 +150,26 @@ def _start(run: DiscoveryRun, agent: _Agent) -> asyncio.Task[dict[str, str]]:
             return await run_discovery_async(run.job_dir)
 
     return asyncio.create_task(go())
+
+
+async def _regenerate(run: DiscoveryRun, agent: _Agent) -> dict[str, str]:
+    """The report-only run of ``run``, its job already writing its report."""
+    async with run.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE jobs SET status = 'generating_report' WHERE id = :job"),
+            {"job": run.job_id},
+        )
+    with (
+        patch(
+            "openscientist.orchestrator.discovery._build_agent_executor",
+            return_value=_executor(agent),
+        ),
+        patch(
+            "openscientist.orchestrator.discovery._sync_version_metadata",
+            new_callable=AsyncMock,
+        ),
+    ):
+        return await regenerate_report_async(run.job_dir)
 
 
 async def _row(run: DiscoveryRun) -> Job:
@@ -350,6 +371,51 @@ class TestStopAndWriteReport:
         job_id = str(uuid4())
         with pytest.raises(ValueError, match=f"Job {job_id} not found"):
             await manager.finish_early(job_id, STOPPED_BY_USER)
+
+    async def test_a_stop_poll_that_cannot_reach_the_database_leaves_the_turn_running(
+        self, run: DiscoveryRun
+    ) -> None:
+        await _configure(run, max_iterations=1)
+        agent = _Agent(run.job_dir, hold=1)
+        polled = discovery.get_stop_request
+        outage = asyncio.Event()
+        missed = asyncio.Event()
+
+        async def poll(job_id: str) -> str | None:
+            if outage.is_set():
+                missed.set()
+                raise DatabaseUnavailableError("the database is unreachable")
+            return await polled(job_id)
+
+        with patch.object(discovery, "get_stop_request", poll):
+            task = _start(run, agent)
+            await asyncio.wait_for(agent.held.wait(), timeout=15.0)
+            outage.set()
+            await asyncio.wait_for(missed.wait(), timeout=15.0)
+            outage.clear()
+            agent.release.set()
+            result = await asyncio.wait_for(task, timeout=30.0)
+
+        assert result["status"] == "completed"
+        assert not agent.cut.is_set()
+        assert (await _row(run)).stop_note is None
+
+    async def test_a_regenerated_report_of_a_stopped_job_says_it_ended_early(
+        self, run: DiscoveryRun, manager: JobManager
+    ) -> None:
+        await _configure(run, max_iterations=3)
+        agent = _Agent(run.job_dir, hold=2)
+        task = _start(run, agent)
+        await asyncio.wait_for(agent.held.wait(), timeout=15.0)
+        await manager.finish_early(run.job_id, STOPPED_BY_USER)
+        await asyncio.wait_for(task, timeout=30.0)
+
+        regenerated = _Agent(run.job_dir)
+        result = await _regenerate(run, regenerated)
+
+        assert result["status"] == "completed"
+        [(report_prompt, _fresh)] = regenerated.report_turns
+        assert report_prompt.startswith("The investigation ended before")
 
 
 class TestCancel:

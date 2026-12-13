@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from openscientist import web_app
 from openscientist.database.models import Job, User
 from openscientist.job.repository import set_job_status
+from openscientist.job.types import STOPPED_BY_USER
 from openscientist.job_container.runner import ContainerGone
 from openscientist.job_manager import (
     JobInfo,
@@ -897,7 +898,9 @@ async def test_a_regenerated_report_shows_no_label_from_the_original_run(
     job = await make_job(JobStatus.GENERATING_REPORT)
     await _set_label(test_engine, job, "Writing the final report")
     await _persist_final_status(tmp_path / str(job), _ReportOutcome(success=True, error=""))
-    result = await set_job_status(str(job), JobStatus.RUNNING, allowed_from={JobStatus.COMPLETED})
+    result = await set_job_status(
+        str(job), JobStatus.GENERATING_REPORT, allowed_from={JobStatus.COMPLETED}
+    )
     assert result.applied
     assert await _label(test_engine, job) == (None, None)
 
@@ -1060,7 +1063,9 @@ async def test_a_report_that_crashes_fails_the_job(
 ) -> None:
     """A crash while the report is written ends the job, rather than leaving it
     in generating_report until the next restart."""
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(
+        JobStatus.GENERATING_REPORT if run is regenerate_report_async else JobStatus.RUNNING
+    )
     with _report_run(job, RuntimeError("report exploded")):
         result = await run(tmp_path / str(job))
     assert result["status"] == "failed"
@@ -1076,7 +1081,7 @@ async def test_a_report_that_crashes_fails_the_job(
 async def test_a_regeneration_that_fails_before_its_report_phase_is_a_report_failure(
     make_job: MakeJob, test_engine: AsyncEngine, tmp_path: Path
 ) -> None:
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(JobStatus.GENERATING_REPORT)
     with (
         _report_run(job, None),
         patch(
@@ -1100,7 +1105,9 @@ async def test_a_written_report_completes_the_job(
     tmp_path: Path,
     run: Callable[[Path], Awaitable[dict[str, object]]],
 ) -> None:
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(
+        JobStatus.GENERATING_REPORT if run is regenerate_report_async else JobStatus.RUNNING
+    )
     with _report_run(job, None):
         result = await run(tmp_path / str(job))
     assert result["status"] == "completed"
@@ -1110,7 +1117,7 @@ async def test_a_written_report_completes_the_job(
 async def test_a_regeneration_cancelled_before_its_report_reports_cancelled(
     make_job: MakeJob, test_engine: AsyncEngine, tmp_path: Path
 ) -> None:
-    job = await make_job(JobStatus.RUNNING)
+    job = await make_job(JobStatus.GENERATING_REPORT)
 
     async def cancelled_then_phase(*, job_dir: Path, **_: object) -> _ReportOutcome:
         await set_job_status(str(job), JobStatus.CANCELLED, allowed_from=JobManager.ACTIVE_STATUSES)
@@ -1233,3 +1240,40 @@ async def test_a_regeneration_that_crashes_leaves_a_report_failure_regenerable(
     runner.launch.assert_called_once()
     assert await _status(test_engine, job) == "failed"
     assert await _phase(test_engine, job) == "report"
+
+
+@pytest.mark.parametrize("ended", [JobStatus.COMPLETED, JobStatus.FAILED])
+async def test_a_report_regeneration_writes_the_report_so_a_stop_is_refused(
+    make_job: MakeJob,
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    runner: MagicMock,
+    ended: JobStatus,
+) -> None:
+    """The regeneration never iterates, so a stop asked while its container
+    starts would be accepted and never read. The start takes a slot like a
+    run does, clearing the error of the report that failed before."""
+    from openscientist.async_tasks import run_sync
+    from openscientist.job.repository import get_job
+
+    job = await make_job(ended, error="Report generation failed: stalled")
+    if ended is JobStatus.FAILED:
+        await _set_phase(test_engine, job, "report")
+    manager = await _manager(tmp_path, test_engine)
+    starts: list[tuple[str, str | None, bool]] = []
+    refusals: list[str] = []
+
+    def launch(job_id: str, job_dir: Path, **_: object) -> None:
+        row = run_sync(get_job(job_id))
+        assert row is not None
+        starts.append((row.status, row.error_message, row.started_at is not None))
+        try:
+            run_sync(manager.finish_early(job_id, STOPPED_BY_USER))
+        except ValueError as refusal:
+            refusals.append(str(refusal))
+
+    runner.launch.side_effect = launch
+    with patch.object(manager, "_start_next_queued_job"):
+        await asyncio.to_thread(manager._run_job_in_container, str(job), run_mode="report_only")
+    assert starts == [("generating_report", None, True)]
+    assert refusals == ["This job is already writing its report."]

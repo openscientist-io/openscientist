@@ -115,7 +115,8 @@ async def set_job_status(
 ) -> JobStatusUpdateResult:
     """Move the job to ``status`` if it is in one of ``allowed_from`` (thread-safe)."""
     result = JobStatusUpdateResult()
-    # Only the worker moves a job to running, so this is when it takes a slot.
+    # Only the worker moves a job to running, or a report regeneration to
+    # generating_report, so this is when it takes a slot.
     stmt = status_update_statement(
         UUID(job_id),
         status,
@@ -123,7 +124,7 @@ async def set_job_status(
         error_message=error_message,
         failed_phase=failed_phase,
         cancellation_reason=cancellation_reason,
-        takes_slot=status == JobStatus.RUNNING,
+        takes_slot=status in (JobStatus.RUNNING, JobStatus.GENERATING_REPORT),
         stamps_end=status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED),
     ).returning(JobModel)
 

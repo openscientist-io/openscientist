@@ -448,15 +448,17 @@ class JobManager:
         if report_only:
             before = self._load_job_info(job_id)
             keeps_report = before is not None and before.status is JobStatus.COMPLETED
-        running_from = (
-            {JobStatus.COMPLETED, JobStatus.FAILED} if report_only else self.WAITING_STATUSES
+        # A regeneration never iterates, so it starts as writing the report and
+        # no stop is accepted for it.
+        started, start_from = (
+            (JobStatus.GENERATING_REPORT, {JobStatus.COMPLETED, JobStatus.FAILED})
+            if report_only
+            else (JobStatus.RUNNING, self.WAITING_STATUSES)
         )
         launched = False
 
         try:
-            if not self._update_job_status(
-                job_id, JobStatus.RUNNING, allowed_from=running_from, retry=True
-            ):
+            if not self._update_job_status(job_id, started, allowed_from=start_from, retry=True):
                 logger.info("Job %s stopped waiting to start, so it is not launched", job_id)
                 return
             launched = True
@@ -476,7 +478,7 @@ class JobManager:
             timeout_seconds = current_admin_settings_sync().agent_timeout_seconds
             timeout_hours = timeout_seconds / 3600
             elapsed = 0
-            last_status = JobStatus.RUNNING
+            last_status = started
             while elapsed < timeout_seconds:
                 time.sleep(poll_interval)
                 elapsed += poll_interval

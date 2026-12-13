@@ -294,10 +294,13 @@ async def _set_consensus_answer(
 
 
 async def _begin_report_phase(job_dir: Path) -> None:
-    """Move the job to generating_report, unless it stopped running meanwhile."""
+    """Move the job to generating_report, unless it stopped meanwhile. A report
+    regeneration starts there."""
     from openscientist.orchestrator.discovery import _DiscoveryCancelledError
 
-    if not await update_job_status(job_dir, "generating_report", allowed_from=("running",)):
+    if not await update_job_status(
+        job_dir, "generating_report", allowed_from=("running", "generating_report")
+    ):
         raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
 
 
