@@ -339,7 +339,8 @@ def build_content(root: Path, file: str, values: Mapping[str, str]) -> list[str]
 
 
 def is_configured(root: Path) -> bool:
-    """A checkout is configured when the three files hold the five secrets and a provider."""
+    """A checkout is configured when the three files hold the five secrets and a
+    provider or a model profiles file."""
     for file in ENV_FILES:
         if not _file_path(root, file).is_file():
             return False
@@ -351,4 +352,4 @@ def is_configured(root: Path) -> bool:
     values: dict[str, str] = {}
     for file in ENV_FILES:
         values.update(parse_values(_file_path(root, file).read_text(encoding="utf-8").splitlines()))
-    return bool(values.get("OPENSCIENTIST_PROVIDER"))
+    return bool(values.get("OPENSCIENTIST_PROVIDER") or values.get("MODEL_PROFILES_FILE"))
