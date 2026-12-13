@@ -52,11 +52,11 @@ async def test_http_budget_gate(limit, spent, test_engine, placeholder_for, visi
     async with job_with_costs(test_engine, [(spent, None)]) as job:
         recorded = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "anthropic",
+            provider_id=lambda _run: "anthropic",
         )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -246,11 +246,11 @@ class TestWebsocketBudget:
 
             async with httpx.AsyncClient() as client:
                 app = create_llm_proxy_app(
-                    upstream=lambda: LlmUpstream(
+                    upstream=lambda _run: LlmUpstream(
                         f"http://127.0.0.1:{stub_upstream.port}", StaticHeadersSigning({})
                     ),
                     client=client,
-                    provider_id=lambda: "openai",
+                    provider_id=lambda _run: "openai",
                 )
                 async with asyncio.timeout(5):
                     await app(
@@ -302,9 +302,11 @@ async def test_http_parallel_admission_holds_until_metered(test_engine, placehol
     async with job_with_costs(test_engine, []) as job:
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
             app = create_llm_proxy_app(
-                upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+                upstream=lambda _run: LlmUpstream(
+                    "https://upstream.test", StaticHeadersSigning({})
+                ),
                 client=upstream_client,
-                provider_id=lambda: "anthropic",
+                provider_id=lambda _run: "anthropic",
             )
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -546,9 +548,11 @@ async def test_http_cancellation_before_headers_releases_admission(
     async with job_with_costs(test_engine, []) as job:
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
             app = create_llm_proxy_app(
-                upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+                upstream=lambda _run: LlmUpstream(
+                    "https://upstream.test", StaticHeadersSigning({})
+                ),
                 client=upstream_client,
-                provider_id=lambda: "anthropic",
+                provider_id=lambda _run: "anthropic",
             )
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -591,9 +595,9 @@ async def test_http_cancellation_before_headers_releases_admission(
 async def test_admission_precedes_every_body_read(method, path, test_engine, placeholder_for):
     async with job_with_costs(test_engine, []) as job:
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+            upstream=lambda _run: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
             client=_recording_upstream([]),
-            provider_id=lambda: "anthropic",
+            provider_id=lambda _run: "anthropic",
         )
         scope = {
             "type": "http",
@@ -665,9 +669,11 @@ async def test_aborted_http_calls_exhaust_reserved_budget(ending, test_engine, p
     async with job_with_costs(test_engine, []) as job:
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
             app = create_llm_proxy_app(
-                upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+                upstream=lambda _run: LlmUpstream(
+                    "https://upstream.test", StaticHeadersSigning({})
+                ),
                 client=upstream_client,
-                provider_id=lambda: "anthropic",
+                provider_id=lambda _run: "anthropic",
             )
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -709,9 +715,11 @@ async def test_transport_failure_settlement(failure, charged, test_engine, place
     async with job_with_costs(test_engine, []) as job:
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
             app = create_llm_proxy_app(
-                upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+                upstream=lambda _run: LlmUpstream(
+                    "https://upstream.test", StaticHeadersSigning({})
+                ),
                 client=upstream_client,
-                provider_id=lambda: "anthropic",
+                provider_id=lambda _run: "anthropic",
             )
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -776,9 +784,11 @@ async def test_error_status_settlement(
                 transport=httpx.MockTransport(upstream)
             ) as upstream_client:
                 app = create_llm_proxy_app(
-                    upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+                    upstream=lambda _run: LlmUpstream(
+                        "https://upstream.test", StaticHeadersSigning({})
+                    ),
                     client=upstream_client,
-                    provider_id=lambda: provider,
+                    provider_id=lambda _run: provider,
                 )
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -833,9 +843,11 @@ async def test_error_response_with_usage_retains_estimate(
     async with job_with_costs(test_engine, []) as job:
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
             app = create_llm_proxy_app(
-                upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+                upstream=lambda _run: LlmUpstream(
+                    "https://upstream.test", StaticHeadersSigning({})
+                ),
                 client=upstream_client,
-                provider_id=lambda: provider,
+                provider_id=lambda _run: provider,
             )
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://proxy"
@@ -861,9 +873,9 @@ async def test_http_invalid_output_limit_never_reaches_upstream(
     async with job_with_costs(test_engine, []) as job:
         recorded = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
+            upstream=lambda _run: LlmUpstream("https://upstream.test", StaticHeadersSigning({})),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "anthropic",
+            provider_id=lambda _run: "anthropic",
         )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://proxy"

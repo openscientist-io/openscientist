@@ -31,7 +31,7 @@ from openscientist.job_container.utils import HostPathSettings, to_container_pat
 from openscientist.job_manager import _effective_model
 from openscientist.listener import bind_listener
 from openscientist.request_body import read_request_body
-from openscientist.settings import get_settings
+from openscientist.settings import JobProfile, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +244,11 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
                 job_id=job_uuid,
                 provider_id=job.llm_provider,
                 model=(job.llm_config or {}).get("model")
-                or _effective_model(get_settings().provider),
+                or _effective_model(
+                    JobProfile(
+                        profile_id=job.model_profile_id, recorded=job.llm_config or {}
+                    ).settings()
+                ),
                 include_unpriced=False,
             )
         except Exception:

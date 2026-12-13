@@ -14,6 +14,7 @@ from starlette.types import Message, Scope
 from openscientist.exec_broker import create_exec_broker_app
 from openscientist.exec_broker_client import EXEC_TOKEN_HEADER
 from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
+from tests.helpers import DEFAULT_JOB_PROFILE
 
 _ROUTES = [("/execute", 1024 * 1024), ("/budget", 4096)]
 
@@ -21,7 +22,9 @@ _ROUTES = [("/execute", 1024 * 1024), ("/budget", 4096)]
 @pytest.fixture
 def token() -> Iterator[str]:
     role = f"agent_{uuid4().hex}"
-    yield issue_run_credentials("job-1", role, "discovery", airgapped=False).exec_token
+    yield issue_run_credentials(
+        "job-1", role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+    ).exec_token
     revoke_run_credentials(role)
 
 
@@ -109,7 +112,9 @@ async def test_unauthenticated_request_never_reads_body(path: str, credential: s
 @pytest.mark.parametrize("path", ["/execute", "/budget"])
 async def test_revoked_token_never_reads_body(path: str) -> None:
     role = f"agent_{uuid4().hex}"
-    credential = issue_run_credentials("job-1", role, "discovery", airgapped=False).exec_token
+    credential = issue_run_credentials(
+        "job-1", role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+    ).exec_token
     revoke_run_credentials(role)
     status, reads = await _post(
         path, token=credential, chunks=[b'{"job_id":"job-1","request_id":"req-1"}']

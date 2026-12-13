@@ -18,6 +18,7 @@ from openscientist.job_container.secrets import (
     proxy_run,
     revoke_run_credentials,
 )
+from tests.helpers import DEFAULT_JOB_PROFILE
 
 
 class StartRun(Protocol):
@@ -34,7 +35,9 @@ def start_run() -> Iterator[StartRun]:
     def start(job_id: str, kind: RunKind = "discovery") -> tuple[str, RunCredentials]:
         role = f"agent_{uuid4().hex}"
         roles.append(role)
-        return role, issue_run_credentials(job_id, role, kind, airgapped=False)
+        return role, issue_run_credentials(
+            job_id, role, kind, airgapped=False, profile=DEFAULT_JOB_PROFILE
+        )
 
     yield start
     for role in roles:

@@ -29,6 +29,7 @@ from openscientist.settings import (
     get_settings,
 )
 from openscientist_launcher.validation import AGENT_ENV_ALLOWLIST
+from tests.helpers import DEFAULT_JOB_PROFILE
 from tests.omp_vault import make_jwt, make_vault, now_ms
 from tests.test_provider_vertex import write_service_account
 
@@ -125,6 +126,7 @@ def _launch_env(
             job_id=JOB_ID,
             kind="chat" if run_mode == "chat" else "discovery",
             airgapped=False,
+            profile=DEFAULT_JOB_PROFILE,
             llm_placeholder=f"{JOB_ID}.placeholder",
             exec_token=f"{JOB_ID}.exec",
         )
@@ -132,7 +134,7 @@ def _launch_env(
             settings,
             job_id=JOB_ID,
             job_mount=f"/app/jobs/{JOB_ID}",
-            provider_env=JobContainerRunner._provider_environment(settings, credentials),
+            provider_env=JobContainerRunner._provider_environment(settings.provider, credentials),
             database_url="postgresql://agent@db/openscientist",
             exec_token=credentials.exec_token,
             airgapped=airgapped,

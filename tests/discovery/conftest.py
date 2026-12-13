@@ -25,6 +25,7 @@ from openscientist.job_container.secrets import issue_run_credentials, revoke_ru
 from openscientist.orchestrator import discovery
 from openscientist.settings import clear_settings_cache
 from tests.db_logins import ADMIN_PASSWORD, login_url
+from tests.helpers import DEFAULT_JOB_PROFILE
 
 MODEL = "claude-sonnet-4-6"
 _LOGIN_PASSWORD = "budget-test-login"
@@ -92,7 +93,9 @@ async def run(
     )
     monkeypatch.setenv(
         "OPENSCIENTIST_EXEC_TOKEN",
-        issue_run_credentials(job_id, role, "discovery", airgapped=False).exec_token,
+        issue_run_credentials(
+            job_id, role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+        ).exec_token,
     )
     monkeypatch.setenv("OPENSCIENTIST_MODEL", MODEL)
     clear_settings_cache()

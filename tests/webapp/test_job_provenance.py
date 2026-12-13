@@ -10,6 +10,7 @@ from unittest.mock import patch
 from openscientist.database.models import Job
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.run_environment import run_environment_text
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID
 from openscientist.webapp_components.pages.job_detail import timeline
 
 _RECORDED = {
@@ -68,7 +69,13 @@ def test_a_run_that_recorded_an_unknown_harness_shows_the_recorded_id() -> None:
 
 def test_job_info_carries_the_recorded_environment() -> None:
     now = datetime.now(UTC)
-    job = Job(research_question="Q?", status="completed", max_iterations=3, version_info=_RECORDED)
+    job = Job(
+        research_question="Q?",
+        status="completed",
+        max_iterations=3,
+        version_info=_RECORDED,
+        model_profile_id=DEFAULT_MODEL_PROFILE_ID,
+    )
     job.created_at = now
     job.updated_at = now
     assert JobInfo.from_db_model(job).version_info == _RECORDED

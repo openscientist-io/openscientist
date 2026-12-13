@@ -30,6 +30,7 @@ from openscientist.job_container.runner import JobContainerRunner
 from openscientist.job_manager import JobStatus
 from openscientist.settings import clear_settings_cache
 from tests.admin_row import set_admin_settings_row
+from tests.helpers import DEFAULT_JOB_PROFILE
 from tests.launcher import LAUNCHER_INSTANCE_ID, Launcher, image_digest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -259,7 +260,13 @@ class TestAgentPathThroughLauncher:
         docker_client = docker.from_env()
         try:
             turn = asyncio.ensure_future(
-                asyncio.to_thread(runner.run_chat_turn, job, jobs_root / job, "A chat turn")
+                asyncio.to_thread(
+                    runner.run_chat_turn,
+                    job,
+                    jobs_root / job,
+                    "A chat turn",
+                    profile=DEFAULT_JOB_PROFILE,
+                )
             )
 
             async def marked_chat() -> bool:
@@ -315,7 +322,9 @@ class TestAgentPathThroughLauncher:
         home, instead of failing on the daemon's name conflict."""
         docker_client = docker.from_env()
         try:
-            first = await asyncio.to_thread(omp_runner.launch, job, jobs_root / job)
+            first = await asyncio.to_thread(
+                omp_runner.launch, job, jobs_root / job, profile=DEFAULT_JOB_PROFILE
+            )
             first_id = first["id"]
             first_entry = await asyncio.to_thread(omp_runner._find_container, job)
             assert first_entry is not None
@@ -327,7 +336,9 @@ class TestAgentPathThroughLauncher:
 
             await _wait_for("the first agent container to exit", exited, 60)
 
-            second = await asyncio.to_thread(omp_runner.launch, job, jobs_root / job)
+            second = await asyncio.to_thread(
+                omp_runner.launch, job, jobs_root / job, profile=DEFAULT_JOB_PROFILE
+            )
             assert second["id"] != first_id
             assert second["name"] == f"openscientist-agent-{job[:12]}"
 
@@ -359,13 +370,17 @@ class TestAgentPathThroughLauncher:
         name conflict and leaves the container and its login in place."""
         docker_client = docker.from_env()
         try:
-            first = await asyncio.to_thread(omp_runner.launch, job, jobs_root / job)
+            first = await asyncio.to_thread(
+                omp_runner.launch, job, jobs_root / job, profile=DEFAULT_JOB_PROFILE
+            )
             first_entry = await asyncio.to_thread(omp_runner._find_container, job)
             assert first_entry is not None
             assert first_entry["id"] == first["id"]
             try:
                 with pytest.raises(LauncherDockerError):
-                    await asyncio.to_thread(omp_runner.launch, job, jobs_root / job)
+                    await asyncio.to_thread(
+                        omp_runner.launch, job, jobs_root / job, profile=DEFAULT_JOB_PROFILE
+                    )
                 entry = await asyncio.to_thread(omp_runner._find_container, job)
                 assert entry is not None
                 assert entry["id"] == first["id"]

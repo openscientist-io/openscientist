@@ -46,6 +46,7 @@ from openscientist.job_container.run_home import (
 from openscientist.job_container.runner import JobContainerRunner
 from openscientist.providers.base import AirgapEgress, AirgapPosture
 from tests.admin_row import default_admin_settings_values
+from tests.helpers import DEFAULT_JOB_PROFILE
 
 _MARKER = "operator-login-marker"
 
@@ -111,7 +112,7 @@ class _Launches:
     def launch(self, job_id: str) -> _Run:
         job_dir = self.jobs_dir / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
-        self.runner.launch(job_id, job_dir)
+        self.runner.launch(job_id, job_dir, profile=DEFAULT_JOB_PROFILE)
         return self.runs[-1]
 
 
@@ -273,7 +274,7 @@ def test_a_chat_turn_removes_its_home_when_it_ends(
     job_dir = launches.jobs_dir / "job-1"
     job_dir.mkdir(parents=True)
     launches.client.wait.return_value = {"exit_code": 0, "timeout": False}
-    launches.runner.run_chat_turn("job-1", job_dir, "t1")
+    launches.runner.run_chat_turn("job-1", job_dir, "t1", profile=DEFAULT_JOB_PROFILE)
     request = cast(dict[str, Any], launches.client.create_agent.call_args.args[0])
     assert request["mode"] == "chat"
     assert not Path(str(request["run_home"]["path"])).exists()

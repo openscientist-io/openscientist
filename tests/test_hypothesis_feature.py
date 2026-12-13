@@ -21,6 +21,8 @@ from openscientist.agent.base import AgentConfig
 from openscientist.database.models import User
 from openscientist.database.models.job import Job as JobModel
 from openscientist.job.types import JobInfo, JobStatus
+from openscientist.settings import DEFAULT_MODEL_PROFILE_ID, JobProfile
+from tests.helpers import DEFAULT_JOB_PROFILE
 from tests.helpers import StubClaudeProvider as _StubProvider
 
 # ---------------------------------------------------------------------------
@@ -448,6 +450,7 @@ class TestStatsBadgesHypotheses:
         findings: int = 0,
         llm_provider: str | None = None,
         llm_model: str | None = None,
+        profile: JobProfile = DEFAULT_JOB_PROFILE,
     ) -> JobInfo:
         return JobInfo(
             job_id="hypo-job",
@@ -459,6 +462,7 @@ class TestStatsBadgesHypotheses:
             findings_count=findings,
             llm_provider=llm_provider,
             llm_model=llm_model,
+            profile=profile,
         )
 
     def test_no_hypotheses_badge_when_count_is_zero(self) -> None:
@@ -596,6 +600,24 @@ class TestStatsBadgesHypotheses:
         labels = self._get_labels(badges)
         assert "Agent" not in labels
         assert "Provider" not in labels
+        assert "Model profile" not in labels
+
+    def test_a_job_shows_the_harness_it_recorded(self) -> None:
+        from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
+
+        profile = JobProfile(profile_id=DEFAULT_MODEL_PROFILE_ID, recorded={"harness": "omp"})
+        badges = _stats_badges(
+            self._make_job(llm_provider="anthropic", profile=profile), lit_count=0
+        )
+        assert self._badge_value(badges, "Agent") == "Oh My Pi"
+
+    def test_a_job_on_a_removed_profile_says_so(self) -> None:
+        from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
+
+        profile = JobProfile(profile_id="retired", recorded={})
+        badges = _stats_badges(self._make_job(llm_provider="openai", profile=profile), lit_count=0)
+        assert self._badge_value(badges, "Model profile") == "retired unavailable"
+        assert self._badge_value(badges, "Agent") == "Codex"
 
     def test_model_badge_uses_human_readable_label(self) -> None:
         from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges

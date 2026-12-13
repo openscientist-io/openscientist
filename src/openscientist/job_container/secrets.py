@@ -11,6 +11,8 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Literal
 
+from openscientist.settings import JobProfile
+
 #: The work one container run does, recorded at credential issuance so the
 #: proxy can attribute a forwarded call without reading the database.
 RunKind = Literal["discovery", "report", "chat"]
@@ -35,11 +37,13 @@ class RunCredentials:
     broker, each ``"<job_id>.<random token>"``, for the run of ``job_id``
     whose kind is ``kind`` (discovery, report or chat). ``airgapped`` is the
     posture the run's firewall was built with, which the proxy enforces on the
-    run's requests even if the setting changes while the run lives."""
+    run's requests even if the setting changes while the run lives.
+    ``profile`` is the model profile the proxy signs and meters the run with."""
 
     job_id: str
     kind: RunKind
     airgapped: bool
+    profile: JobProfile
     llm_placeholder: str
     exec_token: str
 
@@ -51,15 +55,16 @@ _runs_lock = threading.Lock()
 
 
 def issue_run_credentials(
-    job_id: str, role: str, kind: RunKind, *, airgapped: bool
+    job_id: str, role: str, kind: RunKind, *, airgapped: bool, profile: JobProfile
 ) -> RunCredentials:
-    """New credentials for the air-gapped or open run of ``job_id`` whose
-    database login is ``role`` and whose kind is ``kind``, accepted until
-    :func:`revoke_run_credentials` ends them."""
+    """New credentials for the air-gapped or open run of ``job_id`` on
+    ``profile`` whose database login is ``role`` and whose kind is ``kind``,
+    accepted until :func:`revoke_run_credentials` ends them."""
     credentials = RunCredentials(
         job_id=job_id,
         kind=kind,
         airgapped=airgapped,
+        profile=profile,
         llm_placeholder=f"{job_id}{_SEP}{secrets.token_hex(32)}",
         exec_token=f"{job_id}{_SEP}{secrets.token_hex(32)}",
     )

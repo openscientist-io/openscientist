@@ -392,21 +392,27 @@ class TestContainerStatusNotifications:
         tmp_path: Path,
         statuses: list[tuple[JobStatus, str | None]],
         stop_notes: list[str | None] | None = None,
+        *,
+        vanished: bool = False,
     ) -> list[Mapping[str, object]]:
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         owner_id = uuid4()
-        polls = [
+        # The first load is the job as queued, read once before the launch,
+        # and None for a job deleted before it.
+        polls: list[JobInfo | None] = [
             JobInfo(
                 job_id=job_id,
                 research_question="Q?",
                 status=status,
                 created_at="2026-02-01T00:00:00+00:00",
                 error=error,
-                stop_note=stop_notes[i] if stop_notes is not None else None,
+                stop_note=stop_notes[i - 1] if stop_notes is not None and i else None,
             )
-            for i, (status, error) in enumerate(statuses)
+            for i, (status, error) in enumerate([(JobStatus.PENDING, None), *statuses])
         ]
+        if vanished:
+            polls[0] = None
         target = JobStatusUpdateResult(
             applied=True,
             ntfy_enabled=True,
@@ -436,7 +442,14 @@ class TestContainerStatusNotifications:
             patch("openscientist.job_manager.notify_job_status_change", notify),
         ):
             manager._run_job_in_container(job_id)
+        if vanished:
+            runner.launch.assert_not_called()
         return [call.kwargs for call in notify.await_args_list]
+
+    def test_a_job_deleted_before_its_launch_fails_without_a_container(self, tmp_path):
+        sent = self._run(tmp_path, [], vanished=True)
+        assert [s["new_status"] for s in sent] == ["running", "failed"]
+        assert str(sent[1]["error_message"]).endswith("not found")
 
     def test_feedback_wait_and_completion_notify_once_each(self, tmp_path):
         sent = self._run(

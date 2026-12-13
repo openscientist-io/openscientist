@@ -38,8 +38,8 @@ from openscientist.job_chat import (
 )
 from openscientist.providers.base import Provider
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.helpers import DEFAULT_JOB_PROFILE, enable_rls
 from tests.helpers import StubClaudeProvider as _ChatProvider
-from tests.helpers import enable_rls
 
 
 def _build_agent_recorder(
@@ -64,7 +64,7 @@ def _chat_runner_writing(response):
     """Run the chat turn against a fake container that writes the given response
     file, with a stubbed provider for building the request."""
 
-    def _run(job_id, job_dir, chat_turn, *, timeout=300):
+    def _run(job_id, job_dir, chat_turn, *, profile, timeout=300):
         _chat_turn_files(Path(job_dir), chat_turn)[1].write_text(json.dumps(response))
 
     runner = MagicMock()
@@ -93,7 +93,7 @@ def _chat_runner_writing_sparse(apparent: int):
     """Chat turn against a fake container whose response file is a sparse
     file of ``apparent`` bytes, past the web's read cap."""
 
-    def _run(job_id, job_dir, chat_turn, *, timeout=300):
+    def _run(job_id, job_dir, chat_turn, *, profile, timeout=300):
         response = _chat_turn_files(Path(job_dir), chat_turn)[1]
         response.write_bytes(b"")
         os.truncate(response, apparent)
@@ -482,7 +482,9 @@ async def test_build_chat_request_carries_the_recent_history(
     await _insert_numbered_messages(db_session, test_job, 30)
 
     with patch("openscientist.providers.provider_for", return_value=_ChatProvider()):
-        request = await _build_chat_request(db_session, test_job.id, "What next?")
+        request = await _build_chat_request(
+            db_session, test_job.id, "What next?", DEFAULT_JOB_PROFILE
+        )
 
     prompt = request["prompt"]
     assert prompt is not None
@@ -923,7 +925,9 @@ async def test_build_chat_request_keeps_system_prompt_small(
             AsyncMock(return_value=large_ks),
         ),
     ):
-        request = await _build_chat_request(db_session, test_job.id, "Summarize findings")
+        request = await _build_chat_request(
+            db_session, test_job.id, "Summarize findings", DEFAULT_JOB_PROFILE
+        )
 
     system_prompt = request["system_prompt"]
     prompt = request["prompt"]
@@ -947,7 +951,7 @@ async def test_build_chat_request_codex_folds_guidance(
     from tests.helpers import StubCodexProvider
 
     with patch("openscientist.providers.provider_for", return_value=StubCodexProvider()):
-        request = await _build_chat_request(db_session, test_job.id, "hi")
+        request = await _build_chat_request(db_session, test_job.id, "hi", DEFAULT_JOB_PROFILE)
 
     system_prompt = request["system_prompt"]
     assert request["model_override"] is None
@@ -1058,7 +1062,9 @@ async def test_chat_harness_receives_writing_style(
     provider = StubCodexProvider() if harness == "codex" else _ChatProvider()
     provider.settings.harness = harness
     with patch("openscientist.providers.provider_for", return_value=provider):
-        request = await _build_chat_request(db_session, test_job.id, "What did the analysis find?")
+        request = await _build_chat_request(
+            db_session, test_job.id, "What did the analysis find?", DEFAULT_JOB_PROFILE
+        )
         prompt = request["prompt"]
         assert prompt is not None
         assert WRITING_STYLE in prompt
@@ -1163,7 +1169,7 @@ async def test_overlapping_jobs_each_get_their_own_reply(
     both_requested = threading.Barrier(2, timeout=10)
     both_replied = threading.Barrier(2, timeout=10)
 
-    def _container(job_id, job_dir, chat_turn, *, timeout=300):
+    def _container(job_id, job_dir, chat_turn, *, profile, timeout=300):
         both_requested.wait()
         asyncio.run(run_chat_turn_async(Path(job_dir), chat_turn, job_id))
         both_replied.wait()
@@ -1186,7 +1192,7 @@ async def test_overlapping_jobs_each_get_their_own_reply(
         agent.run_iteration = _answer  # type: ignore[method-assign]
         return agent
 
-    async def _request(session, job_id, message):
+    async def _request(session, job_id, message, profile):
         return {"system_prompt": "SP", "model_override": None, "prompt": message}
 
     runner = MagicMock()
@@ -1199,8 +1205,12 @@ async def test_overlapping_jobs_each_get_their_own_reply(
     ):
         session = MagicMock(spec=AsyncSession)
         replies = await asyncio.gather(
-            _send_message_via_container(session, UUID(int=1), "question A", job_dir),
-            _send_message_via_container(session, UUID(int=2), "question B", job_dir),
+            _send_message_via_container(
+                session, UUID(int=1), "question A", job_dir, DEFAULT_JOB_PROFILE
+            ),
+            _send_message_via_container(
+                session, UUID(int=2), "question B", job_dir, DEFAULT_JOB_PROFILE
+            ),
         )
 
     assert replies == ["answer to question A", "answer to question B"]

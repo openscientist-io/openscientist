@@ -28,13 +28,13 @@ logger = logging.getLogger(__name__)
 
 
 class SigV4Signing(UpstreamSigning):
-    """Signs each forwarded request with the web-side AWS credential (SigV4).
+    """Signs each forwarded request with a web-side AWS credential (SigV4).
 
-    The credential is resolved through botocore's default chain and refreshed
-    as botocore does: each request reads its frozen value, renewing a
-    refreshable credential past its staleness window. Region and service come
-    from the provider settings, since the Bedrock host is fixed by them, not
-    named by the request path.
+    The credential is resolved through the botocore session and refreshed as
+    botocore does: each request reads its frozen value, renewing a refreshable
+    credential past its staleness window. Region and service come from the
+    provider settings, since the Bedrock host is fixed by them, not named by
+    the request path.
     """
 
     def __init__(
@@ -76,28 +76,54 @@ class SigV4Signing(UpstreamSigning):
             credentials = self._session.get_credentials()  # type: ignore[attr-defined]
             if credentials is None:
                 raise ProviderError(
-                    "AWS credentials are not available in the web process, so the LLM proxy "
-                    "cannot sign Bedrock SigV4 requests. Set AWS_ACCESS_KEY_ID and "
-                    "AWS_SECRET_ACCESS_KEY (or AWS_PROFILE) in the web environment."
+                    "AWS credentials are not available, so the LLM proxy cannot sign Bedrock "
+                    "SigV4 requests. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (or "
+                    "AWS_PROFILE) on the model profile."
                 )
             # get_frozen_credentials renews a refreshable credential past its
             # staleness window, the way botocore itself refreshes it.
             return credentials.get_frozen_credentials()
 
 
-#: The web-side AWS SigV4 signing, cached per (service, region) for the
-#: process's life, so botocore's credential chain is resolved once.
-_sigv4_signings: dict[str, "SigV4Signing"] = {}
+def aws_session(provider: ProviderSettings) -> object:
+    """A botocore session on the profile's own AWS credentials, its access keys
+    or else its named AWS profile, never the web process's environment keys."""
+    import botocore.session  # type: ignore[import-untyped]
+
+    if provider.aws_access_key_id and provider.aws_secret_access_key:
+        session = botocore.session.Session()
+        session.set_credentials(
+            provider.aws_access_key_id,
+            provider.aws_secret_access_key,
+            provider.aws_session_token,
+        )
+        return session
+    return botocore.session.Session(profile=provider.aws_profile)
+
+
+#: The web-side AWS SigV4 signing, cached per service, region and credential
+#: for the process's life, so botocore's credential chain is resolved once.
+_sigv4_signings: dict[tuple[str | None, ...], "SigV4Signing"] = {}
 _sigv4_signings_lock = threading.Lock()
 
 
-def sigv4_signing_for(region: str, *, service: str = "bedrock-runtime") -> "SigV4Signing":
-    """The web-side AWS SigV4 signing for ``region``, built once per process."""
-    key = f"{service}:{region}"
+def sigv4_signing_for(
+    region: str, provider: ProviderSettings, *, service: str = "bedrock-runtime"
+) -> "SigV4Signing":
+    """The SigV4 signing in ``region`` with ``provider``'s AWS credentials,
+    built once per process."""
+    key = (
+        service,
+        region,
+        provider.aws_access_key_id,
+        provider.aws_secret_access_key,
+        provider.aws_session_token,
+        provider.aws_profile,
+    )
     with _sigv4_signings_lock:
         signing = _sigv4_signings.get(key)
         if signing is None:
-            signing = SigV4Signing(region=region, service=service)
+            signing = SigV4Signing(region=region, service=service, session=aws_session(provider))
             _sigv4_signings[key] = signing
         return signing
 
@@ -208,7 +234,7 @@ class BedrockProvider(ClaudeCompatible):
                 _bedrock_base_url(p.aws_region),
                 StaticHeadersSigning({"authorization": f"Bearer {p.aws_bearer_token_bedrock}"}),
             )
-        signing = sigv4_signing_for(p.aws_region)
+        signing = sigv4_signing_for(p.aws_region, p)
         return LlmUpstream(signing.base_url, signing)
 
     def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:

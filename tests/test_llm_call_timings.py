@@ -66,11 +66,11 @@ class _PacedStream(httpx.AsyncByteStream):
 
 def _proxy(handler) -> ASGIApp:
     return create_llm_proxy_app(
-        upstream=lambda: LlmUpstream(
+        upstream=lambda _run: LlmUpstream(
             "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
         ),
         client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        provider_id=lambda: "anthropic",
+        provider_id=lambda _run: "anthropic",
     )
 
 

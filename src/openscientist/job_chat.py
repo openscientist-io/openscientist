@@ -23,7 +23,7 @@ from openscientist.job_container.identity import apply_job_ownership
 from openscientist.job_files import job_file_exists, read_job_file_text, write_job_file
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.prompts.common import WRITING_STYLE
-from openscientist.settings import get_settings
+from openscientist.settings import JobProfile, get_settings
 
 logger = logging.getLogger(__name__)
 _active_chat_turns: dict[UUID, asyncio.Task[str] | None] = {}
@@ -297,26 +297,27 @@ async def send_chat_message(
         Exception: If executor call fails
     """
     from openscientist.budget import check_budget
-    from openscientist.exceptions import BudgetExceededError, ModelProfileUnavailableError
-    from openscientist.job_manager import _effective_model, registered_model_profile
-    from openscientist.settings import get_settings
+    from openscientist.exceptions import BudgetExceededError
+    from openscientist.job_manager import _effective_model
 
     job = await session.get(Job, job_id)
     if job is None:
         raise ValueError(f"Job {job_id} not found")
-    if registered_model_profile(job.model_profile_id) is None:
-        raise ModelProfileUnavailableError(job.model_profile_id)
+    profile = JobProfile(profile_id=job.model_profile_id, recorded=job.llm_config or {})
+    provider = profile.settings()
     verdict = await check_budget(
         job_id=job_id,
         provider_id=job.llm_provider,
-        model=(job.llm_config or {}).get("model") or _effective_model(get_settings().provider),
+        model=(job.llm_config or {}).get("model") or _effective_model(provider),
         include_unpriced=True,
     )
     if not verdict.ok:
         raise BudgetExceededError(verdict.message or "A budget limit is reached")
 
     # Use executor (context is read on-demand by the agent from job_dir files)
-    assistant_message = await _send_message_via_container(session, job_id, message, job_dir)
+    assistant_message = await _send_message_via_container(
+        session, job_id, message, job_dir, profile
+    )
 
     user_msg = JobChatMessage(
         job_id=job_id,
@@ -355,6 +356,7 @@ async def _build_chat_request(
     session: AsyncSession,
     job_id: UUID,
     message: str,
+    profile: JobProfile,
 ) -> dict[str, str | None]:
     """Build the web-side chat request with writing rules after the history."""
     from openscientist.agent.factory import agent_class_for_provider
@@ -411,7 +413,7 @@ Be concise, accurate, and cite specific papers or findings when relevant. Focus 
     prompt_parts.append(f"User: {message}")
     prompt = "\n".join(prompt_parts)
 
-    provider = provider_for(get_settings().provider)
+    provider = provider_for(profile.settings())
     agent_cls = agent_class_for_provider(provider)
     return {
         "system_prompt": agent_cls.chat_system_prompt(system_prompt),
@@ -426,6 +428,7 @@ async def _send_message_via_container(
     job_id: UUID,
     message: str,
     job_dir: Path,
+    profile: JobProfile,
 ) -> str:
     """Admit one chat turn and retain its slot until the container worker exits."""
     if job_id in _active_chat_turns:
@@ -444,10 +447,10 @@ async def _send_message_via_container(
             completed.exception()
 
     try:
-        request = await _build_chat_request(session, job_id, message)
+        request = await _build_chat_request(session, job_id, message, profile)
         write_job_file(job_dir, request_path.name, json.dumps(request))
         apply_job_ownership(request_path)
-        task = asyncio.create_task(_run_chat_container(job_id, job_dir, chat_turn))
+        task = asyncio.create_task(_run_chat_container(job_id, job_dir, chat_turn, profile))
         _active_chat_turns[job_id] = task
         task.add_done_callback(finished)
         return await asyncio.shield(task)
@@ -458,7 +461,9 @@ async def _send_message_via_container(
             response_path.unlink(missing_ok=True)
 
 
-async def _run_chat_container(job_id: UUID, job_dir: Path, chat_turn: str) -> str:
+async def _run_chat_container(
+    job_id: UUID, job_dir: Path, chat_turn: str, profile: JobProfile
+) -> str:
     """Run the blocking container and clean up its files after it exits."""
     from openscientist.job_container.runner import JobContainerRunner
 
@@ -466,7 +471,13 @@ async def _run_chat_container(job_id: UUID, job_dir: Path, chat_turn: str) -> st
     logger.info("Running chat turn for job %s in a hardened container", job_id)
     try:
         # run_chat_turn blocks on the container, so run it off the event loop.
-        await asyncio.to_thread(JobContainerRunner().run_chat_turn, str(job_id), job_dir, chat_turn)
+        await asyncio.to_thread(
+            JobContainerRunner().run_chat_turn,
+            str(job_id),
+            job_dir,
+            chat_turn,
+            profile=profile,
+        )
         response_text = read_job_file_text(
             job_dir, response_path.name, max_size=MAX_ARTIFACT_FILE_SIZE_BYTES
         )

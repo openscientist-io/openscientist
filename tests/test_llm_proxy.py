@@ -30,6 +30,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from openscientist.job_container.runner import JobContainerRunner
 from openscientist.job_container.secrets import (
+    RunCredentials,
     derive_job_secret,
     issue_run_credentials,
     revoke_run_credentials,
@@ -47,6 +48,7 @@ from openscientist.providers.openai import ChatgptSigning
 from openscientist.providers.vertex import GoogleAdcSigning
 from openscientist.settings import Settings, get_settings
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.helpers import DEFAULT_JOB_PROFILE
 from tests.test_budget import job_with_costs
 from tests.test_provider_bedrock import verify_sigv4
 from tests.test_provider_foundry import FakeAzureCredential
@@ -116,7 +118,9 @@ async def placeholder_for(test_engine):
                 job_id = str(job.id)
             role = f"agent_{uuid4().hex}"
             roles.append(role)
-            return issue_run_credentials(job_id, role, "discovery", airgapped=False).llm_placeholder
+            return issue_run_credentials(
+                job_id, role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+            ).llm_placeholder
 
         yield issue
         for role in roles:
@@ -627,11 +631,11 @@ async def test_upstream_stream_failure_keeps_transport_abort_without_traceback(
     async with _job(test_engine) as job:
         upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=upstream,
-            provider_id=lambda: "anthropic",
+            provider_id=lambda _run: "anthropic",
         )
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -709,11 +713,11 @@ class TestProxyForwarding:
     def test_allows_harness_endpoints(self, provider, method, path, placeholder_for):
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: provider,
+            provider_id=lambda _run: provider,
         )
         with TestClient(app) as client:
             resp = client.request(
@@ -727,11 +731,11 @@ class TestProxyForwarding:
         since the metering decoders read the raw bytes."""
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "anthropic",
+            provider_id=lambda _run: "anthropic",
         )
         with TestClient(app) as client:
             resp = client.post(
@@ -761,11 +765,11 @@ class TestProxyForwarding:
     def test_refuses_other_provider_endpoints(self, provider, path, placeholder_for):
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: provider,
+            provider_id=lambda _run: provider,
         )
         with TestClient(app) as client:
             resp = client.post(path, headers={"x-api-key": placeholder_for("run")}, json={})
@@ -791,11 +795,11 @@ class TestProxyForwarding:
         recorded: list[dict] = []
         job_id = str(uuid4())
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test/base", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: provider,
+            provider_id=lambda _run: provider,
         )
         with TestClient(app) as client:
             resp = client.post(path, headers={"x-api-key": placeholder_for(job_id)}, json={})
@@ -808,11 +812,11 @@ class TestProxyForwarding:
     def test_refuses_non_inference_methods(self, method, placeholder_for):
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test", StaticHeadersSigning({"x-api-key": "REAL"})
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "anthropic",
+            provider_id=lambda _run: "anthropic",
         )
         with TestClient(app) as client:
             resp = client.request(
@@ -825,7 +829,7 @@ class TestProxyForwarding:
         placeholder = placeholder_for("job-1")
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test",
                 StaticHeadersSigning({"x-api-key": "REAL-KEY"}),
             ),
@@ -855,7 +859,7 @@ class TestProxyForwarding:
         placeholder = placeholder_for("job-x")
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://cborg.test",
                 StaticHeadersSigning({"authorization": "Bearer REAL-TOK"}),
             ),
@@ -874,12 +878,12 @@ class TestProxyForwarding:
         placeholder = placeholder_for("job-c")
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://api.openai.com/v1",
                 StaticHeadersSigning({"authorization": "Bearer REAL"}),
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "openai",
+            provider_id=lambda _run: "openai",
         )
         with TestClient(app) as client:
             resp = client.post(
@@ -896,7 +900,7 @@ class TestProxyForwarding:
     def test_rejects_invalid_token_without_forwarding(self):
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test",
                 StaticHeadersSigning({"x-api-key": "REAL-KEY"}),
             ),
@@ -914,12 +918,12 @@ class TestProxyForwarding:
     def test_refuses_a_run_that_has_ended_without_forwarding(self):
         role = f"agent_{uuid4().hex}"
         placeholder = issue_run_credentials(
-            "job-1", role, "discovery", airgapped=False
+            "job-1", role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
         ).llm_placeholder
         revoke_run_credentials(role)
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test",
                 StaticHeadersSigning({"x-api-key": "REAL-KEY"}),
             ),
@@ -933,7 +937,7 @@ class TestProxyForwarding:
     def test_unsupported_provider_returns_502(self, placeholder_for):
         placeholder = placeholder_for("job-1")
 
-        def _raise() -> LlmUpstream:
+        def _raise(_run: RunCredentials) -> LlmUpstream:
             raise ValueError("not supported")
 
         app = create_llm_proxy_app(
@@ -955,9 +959,9 @@ def test_foundry_entra_calls_reach_foundry_with_the_bearer_and_no_placeholder(pl
         "https://res.services.ai.azure.com/anthropic", EntraTokenSigning(FakeAzureCredential())
     )
     app = create_llm_proxy_app(
-        upstream=lambda: upstream,
+        upstream=lambda _run: upstream,
         client=_recording_upstream(recorded),
-        provider_id=lambda: "foundry",
+        provider_id=lambda _run: "foundry",
     )
     with TestClient(app) as client:
         resp = client.post(
@@ -996,9 +1000,9 @@ class TestVertexProxyForwarding:
             GoogleAdcSigning(credentials),
         )
         return create_llm_proxy_app(
-            upstream=lambda: upstream,
+            upstream=lambda _run: upstream,
             client=_recording_upstream(recorded),
-            provider_id=lambda: "vertex",
+            provider_id=lambda _run: "vertex",
         )
 
     def test_discards_caller_google_billing_and_routing_headers(self, placeholder_for):
@@ -1152,9 +1156,9 @@ class TestBedrockSigV4ProxyForwarding:
             SigV4Signing(region="us-east-1"),
         )
         return create_llm_proxy_app(
-            upstream=lambda: upstream,
+            upstream=lambda _run: upstream,
             client=_recording_bedrock_upstream(recorded, payload),
-            provider_id=lambda: "bedrock",
+            provider_id=lambda _run: "bedrock",
         )
 
     @pytest.mark.parametrize("action", ["invoke", "invoke-with-response-stream"])
@@ -1351,11 +1355,11 @@ class TestVaultProxyForwarding:
             assert upstream is not None
             recorded: list[dict] = []
 
-            def provider_id(provider: str = provider) -> str:
+            def provider_id(_run: RunCredentials, provider: str = provider) -> str:
                 return "openai" if provider == "openai-codex" else provider
 
             app = create_llm_proxy_app(
-                upstream=lambda: upstream,  # noqa: B023  resolved before the next iteration
+                upstream=lambda _run: upstream,  # noqa: B023  resolved before the next iteration
                 client=_recording_upstream(recorded),
                 provider_id=provider_id,
             )
@@ -1397,7 +1401,9 @@ class TestVaultProxyForwarding:
         assert upstream is not None
         placeholder = placeholder_for("job-1")
         recorded: list[dict] = []
-        app = create_llm_proxy_app(upstream=lambda: upstream, client=_recording_upstream(recorded))
+        app = create_llm_proxy_app(
+            upstream=lambda _run: upstream, client=_recording_upstream(recorded)
+        )
         with TestClient(app) as client:
             resp = client.post(
                 "/v1/messages",
@@ -1439,7 +1445,7 @@ class TestVaultProxyRefusal:
         assert upstream is not None
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: upstream,
+            upstream=lambda _run: upstream,
             client=_recording_upstream(recorded),
         )
         with TestClient(app) as client:
@@ -1966,12 +1972,12 @@ class TestChatgptResponsesWebsocket:
         """The real proxy app on a real local port, serving the stub upstream."""
         client = httpx.AsyncClient(timeout=httpx.Timeout(None))
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 f"http://127.0.0.1:{stub_upstream.port}",
                 StaticHeadersSigning({"authorization": "Bearer REAL-TOK"}),
             ),
             client=client,
-            provider_id=lambda: "openai",
+            provider_id=lambda _run: "openai",
         )
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -2063,12 +2069,12 @@ class TestChatgptResponsesWebsocket:
         token = json.loads(login.read_text())["tokens"]["access_token"]
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://chatgpt.com/backend-api/codex",
                 ChatgptSigning(str(login)),
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "openai",
+            provider_id=lambda _run: "openai",
         )
         with TestClient(app) as client:
             resp = client.post(
@@ -2090,12 +2096,12 @@ class TestChatgptResponsesWebsocket:
     def test_the_rest_fallback_refuses_when_the_login_is_unusable(self, tmp_path, placeholder_for):
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://chatgpt.com/backend-api/codex",
                 ChatgptSigning(str(tmp_path / "missing.json")),
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: "openai",
+            provider_id=lambda _run: "openai",
         )
         with TestClient(app) as client:
             resp = client.post(
@@ -2147,12 +2153,12 @@ class TestUnpricedModelRefusal:
     async def _rest_post(self, provider_id: str, model: str, placeholder: str) -> httpx.Response:
         recorded: list[dict] = []
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 "https://upstream.test",
                 StaticHeadersSigning({"x-api-key": "REAL-KEY"}),
             ),
             client=_recording_upstream(recorded),
-            provider_id=lambda: provider_id,
+            provider_id=lambda _run: provider_id,
         )
         # A base_url gives the relative path a scheme for the ASGI scope.
         async with httpx.AsyncClient(
@@ -2212,12 +2218,12 @@ class TestUnpricedModelRefusal:
         """The real proxy app on a real local port, serving the stub upstream."""
         client = httpx.AsyncClient(timeout=httpx.Timeout(None))
         app = create_llm_proxy_app(
-            upstream=lambda: LlmUpstream(
+            upstream=lambda _run: LlmUpstream(
                 f"http://127.0.0.1:{stub_upstream.port}",
                 StaticHeadersSigning({"authorization": "Bearer REAL-TOK"}),
             ),
             client=client,
-            provider_id=lambda: "openai",
+            provider_id=lambda _run: "openai",
         )
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))

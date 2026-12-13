@@ -22,6 +22,7 @@ from openscientist.exec_broker_client import EXEC_TOKEN_HEADER
 from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
 from openscientist.providers.base import CostInfo
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
+from tests.helpers import DEFAULT_JOB_PROFILE
 from tests.test_budget import job_with_costs
 
 MODEL = "claude-sonnet-4-6"
@@ -55,7 +56,9 @@ def token_for() -> Iterator[Callable[[str], str]]:
     def issue(job_id: str) -> str:
         role = f"agent_{uuid4().hex}"
         roles.append(role)
-        return issue_run_credentials(job_id, role, "discovery", airgapped=False).exec_token
+        return issue_run_credentials(
+            job_id, role, "discovery", airgapped=False, profile=DEFAULT_JOB_PROFILE
+        ).exec_token
 
     yield issue
     for role in roles:
