@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 import openscientist.budget as budget_mod
 from openscientist.budget import BudgetVerdict
 from openscientist.database.models import CostRecord, Job, User
-from openscientist.exceptions import BudgetExceededError
+from openscientist.exceptions import BudgetExceededError, ModelProfileUnavailableError
 from openscientist.job.types import completed_iterations
 from openscientist.job_manager import (
     JobInfo,
@@ -289,6 +289,17 @@ class TestJobManagerRegenerateReport:
         assert kwargs["target"] == manager._run_job
         assert kwargs["args"] == (job_id,)
         assert kwargs["kwargs"] == {"run_mode": "report_only"}
+
+    async def test_a_job_on_an_unavailable_profile_is_refused(self, manager):
+        db_job = _make_db_job("completed", "2026-02-01T00:00:00", model_profile_id="retired")
+        with patch(
+            "openscientist.job_manager.get_job", new_callable=AsyncMock, return_value=db_job
+        ):
+            with pytest.raises(
+                ModelProfileUnavailableError, match="Model profile retired is not available"
+            ):
+                await manager.regenerate_report(str(db_job.id))
+        assert manager._running_jobs == {}
 
 
 class TestJobManagerDelete:
@@ -994,7 +1005,13 @@ class TestQueuedJobBudgetHold:
         return user
 
     async def _job(
-        self, session: AsyncSession, owner: User, model: str, *, clear: bool = True
+        self,
+        session: AsyncSession,
+        owner: User,
+        model: str,
+        *,
+        clear: bool = True,
+        model_profile_id: str = "default",
     ) -> Job:
         # Drop queued rows other tests left behind so the pick takes this job.
         if clear:
@@ -1006,6 +1023,7 @@ class TestQueuedJobBudgetHold:
             llm_provider="bedrock",
             llm_config={"model": model},
             short_title="Budget hold",
+            model_profile_id=model_profile_id,
         )
         session.add(job)
         await session.commit()
@@ -1149,6 +1167,32 @@ class TestQueuedJobBudgetHold:
                 await self._cleanup(test_engine, owner, second)
                 budget_mod._billed = None
         budget_mod._billed_at = 0.0
+
+    async def test_a_job_on_an_unavailable_profile_waits_and_the_next_one_starts(
+        self, tmp_path, test_engine: AsyncEngine
+    ):
+        manager = _new_manager(tmp_path)
+        with (
+            patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send,
+            patch.object(manager, "_run_job"),
+        ):
+            async with self._committed(test_engine) as session:
+                owner = await self._owner(session)
+                held = await self._job(
+                    session, owner, "claude-sonnet-4-6", model_profile_id="retired"
+                )
+                behind = await self._job(session, owner, "claude-sonnet-4-6", clear=False)
+            try:
+                assert await self._pick(manager) is True
+                assert str(held.id) not in manager._running_jobs
+                assert str(behind.id) in manager._running_jobs
+                row = await self._row(test_engine, held.id)
+                assert row["status"] == "queued"
+                assert row["queue_reason"] == "Model profile retired is not available"
+                assert send.call_count == 0
+            finally:
+                await self._cleanup(test_engine, owner, held)
+                await self._cleanup(test_engine, owner, behind)
 
     async def test_cancelling_a_held_job_clears_the_reason(
         self, tmp_path, test_engine: AsyncEngine

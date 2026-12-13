@@ -311,7 +311,7 @@ async def request_finish_early(job_id: str, reason: str) -> bool:
 
 
 async def any_queued_job_held() -> bool:
-    """Whether some queued job waits on a budget limit."""
+    """Whether some queued job waits on a budget limit or an unavailable model profile."""
     stmt = (
         select(JobModel.id)
         .where(JobModel.status == JobStatus.QUEUED.value, JobModel.queue_reason.is_not(None))
