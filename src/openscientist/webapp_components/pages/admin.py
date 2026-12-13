@@ -47,6 +47,7 @@ from openscientist.webapp_components.components.navigation import render_navigat
 from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.pages.billing import render_billing_panel
 from openscientist.webapp_components.pages.feedback_panel import render_feedback_panel
+from openscientist.webapp_components.pages.queue_panel import render_queue_panel
 from openscientist.webapp_components.pages.settings_panel import render_settings_panel
 from openscientist.webapp_components.pages.usage_panel import render_usage_panel
 from openscientist.webapp_components.utils import in_page_client, session_checked_timer
@@ -155,6 +156,7 @@ async def admin_page() -> None:
                 unread_badge.set_visibility(False)
             review_tokens_tab = ui.tab("Review Tokens", icon="rate_review")
             containers_tab = ui.tab("Containers", icon="dns")
+            queue_tab = ui.tab("Queue", icon="hourglass_top")
             billing_tab = ui.tab("Billing", icon="payments")
             usage_tab = ui.tab("Usage", icon="insights")
             settings_tab = ui.tab("Settings", icon="tune")
@@ -187,6 +189,10 @@ async def admin_page() -> None:
             # Containers Panel (deferred)
             with ui.tab_panel(containers_tab):
                 ui.timer(0.1, partial(render_containers_panel, page_user_id), once=True)
+
+            # Queue Panel (deferred), refreshing itself while the page is open
+            with ui.tab_panel(queue_tab):
+                ui.timer(0.1, partial(render_queue_panel, page_user_id), once=True)
 
             # Billing Panel (deferred)
             with ui.tab_panel(billing_tab):

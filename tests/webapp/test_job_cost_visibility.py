@@ -31,5 +31,5 @@ def test_hidden_owned_rows_omit_cost_data() -> None:
     job.created_at = datetime.now(UTC)
     job.current_iteration = 0
     job.max_iterations = 5
-    rows = _owned_rows([job], {}, {job.id: 12.0}, show_costs=False)
+    rows = _owned_rows([job], {}, {job.id: 12.0}, show_costs=False, standings={})
     assert "cost" not in rows[0]
