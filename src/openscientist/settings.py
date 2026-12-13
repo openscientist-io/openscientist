@@ -586,6 +586,27 @@ class AuthSettings(BaseSettings):
         description="Client secret of the ORCID OAuth login provider.",
     )
 
+    oidc_issuer_url: str | None = Field(
+        default=None,
+        alias="OIDC_ISSUER_URL",
+        description="Issuer URL of the OpenID Connect login provider, for Keycloak https://<host>/realms/<realm>.",
+    )
+    oidc_client_id: str | None = Field(
+        default=None,
+        alias="OIDC_CLIENT_ID",
+        description="Client id of the OpenID Connect login provider.",
+    )
+    oidc_client_secret: str | None = Field(
+        default=None,
+        alias="OIDC_CLIENT_SECRET",
+        description="Client secret of the OpenID Connect login provider.",
+    )
+    oidc_display_name: str = Field(
+        default="Single sign-on",
+        alias="OIDC_DISPLAY_NAME",
+        description="Name the login page shows for the OpenID Connect provider.",
+    )
+
     bootstrap_admin_emails: str | None = Field(
         default=None,
         alias="BOOTSTRAP_ADMIN_EMAILS",
@@ -638,6 +659,20 @@ class AuthSettings(BaseSettings):
         if self.orcid_client_secret and not self.orcid_client_id:
             errors.append("ORCID_CLIENT_ID is required when ORCID_CLIENT_SECRET is set")
 
+        oidc = {
+            "OIDC_ISSUER_URL": self.oidc_issuer_url,
+            "OIDC_CLIENT_ID": self.oidc_client_id,
+            "OIDC_CLIENT_SECRET": self.oidc_client_secret,
+        }
+        if any(oidc.values()):
+            errors.extend(
+                f"{env} is required for the OpenID Connect login"
+                for env, value in oidc.items()
+                if not value
+            )
+        if self.oidc_issuer_url and not is_secure_or_local_url(self.oidc_issuer_url):
+            errors.append("OIDC_ISSUER_URL must use https unless it is on this machine")
+
         if errors:
             raise ValueError(
                 "OAuth configuration errors:\n" + "\n".join(f"  - {e}" for e in errors)
@@ -648,7 +683,12 @@ class AuthSettings(BaseSettings):
     @property
     def is_oauth_configured(self) -> bool:
         """Check if at least one OAuth provider is configured."""
-        return bool(self.google_client_id or self.github_client_id or self.orcid_client_id)
+        return bool(
+            self.google_client_id
+            or self.github_client_id
+            or self.orcid_client_id
+            or self.oidc_client_id
+        )
 
     @property
     def bootstrap_admin_emails_set(self) -> set[str]:
@@ -732,8 +772,18 @@ class FileSettings(BaseSettings):
         return v
 
 
-class PublicReportSettings(BaseSettings):
-    """Resource limits for public PDF rendering."""
+#: Variables the PDF limits are no longer read from, each with the one to set.
+_RETIRED_PDF_VARIABLES = {
+    "OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB": "OPENSCIENTIST_REPORT_PDF_MEMORY_MB",
+    "OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS": "OPENSCIENTIST_REPORT_PDF_CPU_SECONDS",
+    "OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS": "OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS",
+    "OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT": "OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT",
+}
+
+
+class ReportPdfSettings(BaseSettings):
+    """Resource limits for rendering report PDFs. Public readers and the
+    viewers with direct access render in separate slot pools."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -741,12 +791,46 @@ class PublicReportSettings(BaseSettings):
         extra="ignore",
     )
 
-    memory_mb: int = Field(default=1024, gt=0, alias="OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB")
-    cpu_seconds: int = Field(default=15, gt=0, alias="OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS")
+    memory_mb: int = Field(default=1024, gt=0, alias="OPENSCIENTIST_REPORT_PDF_MEMORY_MB")
+    cpu_seconds: int = Field(default=15, gt=0, alias="OPENSCIENTIST_REPORT_PDF_CPU_SECONDS")
     timeout_seconds: float = Field(
-        default=30, gt=0, allow_inf_nan=False, alias="OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS"
+        default=30, gt=0, allow_inf_nan=False, alias="OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS"
     )
-    max_concurrent: int = Field(default=2, gt=0, alias="OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT")
+    public_max_concurrent: int = Field(
+        default=2, gt=0, alias="OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT"
+    )
+    owner_max_concurrent: int = Field(
+        default=2, gt=0, alias="OPENSCIENTIST_REPORT_PDF_OWNER_MAX_CONCURRENT"
+    )
+    retired_memory_mb: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB", exclude=True
+    )
+    retired_cpu_seconds: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS", exclude=True
+    )
+    retired_timeout_seconds: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS", exclude=True
+    )
+    retired_max_concurrent: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT", exclude=True
+    )
+
+    @model_validator(mode="after")
+    def refuse_retired_variables(self) -> "ReportPdfSettings":
+        """Refuse a retired variable, which would otherwise be ignored silently
+        and leave its limit at the default."""
+        values = {
+            field.alias: getattr(self, name) for name, field in type(self).model_fields.items()
+        }
+        retired = [name for name in _RETIRED_PDF_VARIABLES if values.get(name) is not None]
+        if retired:
+            raise ValueError(
+                " ".join(
+                    f"{name} is no longer read, set {_RETIRED_PDF_VARIABLES[name]} instead."
+                    for name in retired
+                )
+            )
+        return self
 
 
 class ContainerSettings(BaseSettings):
@@ -1098,7 +1182,7 @@ class Settings(BaseSettings):
     auth: AuthSettings = Field(default_factory=AuthSettings)
     budget: BudgetSettings = Field(default_factory=BudgetSettings)
     file: FileSettings = Field(default_factory=FileSettings)
-    public_report: PublicReportSettings = Field(default_factory=PublicReportSettings)
+    report_pdf: ReportPdfSettings = Field(default_factory=ReportPdfSettings)
     container: ContainerSettings = Field(default_factory=ContainerSettings)
     phenix: PhenixSettings = Field(default_factory=PhenixSettings)
     berkeley_lab: BerkeleyLabSettings = Field(default_factory=BerkeleyLabSettings)
@@ -1137,6 +1221,11 @@ def is_local_http_url(url: str) -> bool:
     """Whether a URL is plain http on this machine, the only safe home for the dev-mode mock login."""
     parts = urlsplit(url)
     return parts.scheme == "http" and parts.hostname in _LOCAL_URL_HOSTS
+
+
+def is_secure_or_local_url(url: str) -> bool:
+    """Whether a URL is https, or plain http on this machine."""
+    return urlsplit(url).scheme == "https" or is_local_http_url(url)
 
 
 def is_loopback_address(address: str) -> bool:

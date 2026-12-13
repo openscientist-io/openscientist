@@ -3,13 +3,13 @@
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
 
 from openscientist.database.session import thread_safe_user_session
-from openscientist.job.types import JobStatus
+from openscientist.job.types import JobInfo, JobStatus
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import update_job_status
 from openscientist.webapp_components.utils import (
@@ -17,6 +17,9 @@ from openscientist.webapp_components.utils import (
     in_page_client,
 )
 from openscientist.webapp_components.utils.permissions import current_job_access
+
+if TYPE_CHECKING:
+    from openscientist.job_manager import JobManager
 
 
 def _next_iteration_for_feedback(ks_data: dict[str, Any] | None) -> int:
@@ -87,7 +90,7 @@ def _render_feedback_countdown(awaiting_since: str | None) -> None:
 
     timeout_minutes = 15
     countdown_label = ui.label("").classes("text-xs text-gray-500 mt-2")
-    timer_ref: list[Any] = [None]
+    timer_ref: list[ui.timer | None] = [None]
 
     @guard_client
     def update_countdown() -> None:
@@ -109,7 +112,7 @@ def _render_feedback_countdown(awaiting_since: str | None) -> None:
 
 def _render_feedback_panel(
     feedback_container: ui.column,
-    latest_job: Any,
+    latest_job: JobInfo,
     can_edit: bool,
     job_dir: Path,
     job_id: str,
@@ -182,7 +185,7 @@ def _render_feedback_panel(
 
 async def _refresh_feedback_panel(
     feedback_container: ui.column,
-    job_manager: Any,
+    job_manager: "JobManager",
     job_id: str,
     user_id: str,
     can_edit: bool,

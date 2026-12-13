@@ -218,8 +218,10 @@ async def test_a_users_rights_on_the_job_page_follow_their_share(
     if rights is None:
         assert job is None
     else:
+        assert job is not None
         assert await job_detail._resolve_job_permissions(alices_job.job_id, bob, job) == rights
     own = await job_detail._load_db_job_for_user(alices_job.job_id, str(alices_job.owner))
+    assert own is not None
     assert await job_detail._resolve_job_permissions(
         alices_job.job_id, str(alices_job.owner), own
     ) == (True, True, True)

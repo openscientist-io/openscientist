@@ -173,7 +173,7 @@ async def render_feedback_panel(
     with ui.column().classes("w-full gap-4"):
         ui.markdown("## Feedback")
         summary = ui.label().classes("text-sm text-gray-600")
-        render_table_search(
+        search_box = render_table_search(
             "Search feedback by message, sender name or email", on_search=lambda text: find(text)
         )
         entries_container = ui.column().classes("w-full gap-3")
@@ -215,6 +215,7 @@ async def render_feedback_panel(
                 )
             return
         summary.set_text(f"{unread} unread of {total}")
+        search_box.set_visibility(total > 0)
         if on_unread is not None:
             on_unread(unread)
         pages.max = last_page

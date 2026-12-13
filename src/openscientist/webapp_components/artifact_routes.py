@@ -21,7 +21,7 @@ from openscientist.database.models import Job, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
 from openscientist.job_files import job_file_exists, read_job_file_text, serve_job_file
-from openscientist.report.download import report_download_response
+from openscientist.report.download import report_download_response, report_pdf_for_archive
 from openscientist.run_environment import run_environment_text
 from openscientist.share_service import viewer_has_direct_access
 from openscientist.webapp_components.share_routes import get_current_user_from_session
@@ -95,6 +95,9 @@ async def download_job_artifacts(
     # A job readable only because it is public comes without the owner's uploads
     # and the agent's raw tool output.
     public_reader = not await viewer_has_direct_access(session, job, user.id)
+    report_pdf = await report_pdf_for_archive(
+        job_dir, run_environment_text(job.version_info), public_reader=public_reader
+    )
 
     with tempfile.NamedTemporaryFile(
         suffix="_artifacts.zip",
@@ -111,6 +114,7 @@ async def download_job_artifacts(
             job_id=job_dir.name,
             version_info=job.version_info,
             public_reader=public_reader,
+            report_pdf=report_pdf,
         )
     except Exception:
         archive_path.unlink(missing_ok=True)
