@@ -4,6 +4,7 @@ that reach the job manager."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import runpy
 import socket
@@ -14,16 +15,17 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from openscientist import web_app
-from openscientist.database.models import Job, Session, User
+from openscientist.database.models import Job, Session, Skill, SkillSource, User
 from tests.db_logins import ADMIN_PASSWORD, WEB_PASSWORD, login_url
 
 _STARTUP_SECONDS = 60
@@ -82,6 +84,29 @@ async def signed_in(test_engine: AsyncEngine) -> AsyncIterator[_SignedIn]:
         await db.commit()
 
 
+async def _skill_ids(database_url: str) -> tuple[set[UUID], set[UUID]]:
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as db:
+            skills = set(await db.scalars(select(Skill.id)))
+            sources = set(await db.scalars(select(SkillSource.id)))
+    finally:
+        await engine.dispose()
+    return skills, sources
+
+
+async def _remove_skills_since(database_url: str, skills: set[UUID], sources: set[UUID]) -> None:
+    """Delete the skills and skill sources created after the ids were read."""
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as db:
+            await db.execute(delete(Skill).where(Skill.id.not_in(skills)))
+            await db.execute(delete(SkillSource).where(SkillSource.id.not_in(sources)))
+            await db.commit()
+    finally:
+        await engine.dispose()
+
+
 @dataclass(frozen=True)
 class _Web:
     base_url: str
@@ -92,7 +117,10 @@ class _Web:
 def container_started_web(
     test_database_url: str, _apply_migrations_once: None, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[_Web]:
-    """A web process started with ``python -m openscientist.web_app``."""
+    """A web process started with ``python -m openscientist.web_app``. Its
+    startup seeds the default skill sources and syncs their skills, which
+    later tests reading every enabled skill must not see."""
+    skills_before, sources_before = asyncio.run(_skill_ids(test_database_url))
     tmp_path = tmp_path_factory.mktemp("web")
     port = _free_port()
     environment = {
@@ -145,6 +173,7 @@ def container_started_web(
         except subprocess.TimeoutExpired:
             web.kill()
             web.wait(timeout=_REQUEST_SECONDS)
+        asyncio.run(_remove_skills_since(test_database_url, skills_before, sources_before))
 
 
 @pytest.mark.parametrize("page", ["/jobs", "/new", "/job/{job_id}"])

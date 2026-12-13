@@ -125,12 +125,12 @@ def test_a_dash_clears_saved_text_path_and_secret_answers(
     phenix = _phenix_install(tmp_path)
     tail = wizard_tail()
     tail[6], tail[7] = "google-id", "google-secret"  # GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
-    tail[15] = str(phenix)  # PHENIX_HOST_PATH
+    tail[19] = str(phenix)  # PHENIX_HOST_PATH
     _setup("\n".join(["5", "res", "", "key", "claude-x", *NO_BILLING, "n", *tail]) + "\n")
     assert env_value(checkout, ".env", "GOOGLE_CLIENT_SECRET") == "google-secret"
 
     rerun_tail = [""] * len(tail)
-    rerun_tail[6], rerun_tail[7], rerun_tail[15] = "-", "-", "-"
+    rerun_tail[6], rerun_tail[7], rerun_tail[19] = "-", "-", "-"
     _rerun(["", "", "", "-", *NO_BILLING, "n"], rerun_tail)
 
     saved = envfiles.current_values(checkout)
@@ -155,7 +155,7 @@ def test_a_dash_on_a_setting_with_a_default_restores_the_default(checkout: Path,
     assert env_value(checkout, ".env", "OPENSCIENTIST_DEV_MODE") == "true"
 
     rerun_tail = [""] * len(tail)
-    rerun_tail[0], rerun_tail[12], rerun_tail[14] = "-", "-", "-"
+    rerun_tail[0], rerun_tail[16], rerun_tail[18] = "-", "-", "-"
     _rerun(["", "", "", "", *NO_BILLING, "n"], rerun_tail)
 
     assert env_value(checkout, ".env", "OPENSCIENTIST_BASE_URL") == "http://localhost:8080"
