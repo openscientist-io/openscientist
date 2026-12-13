@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "jobs_model_profile_id"
-down_revision: str | None = "table_search_indexes"
+down_revision: str | None = "job_stop_request"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

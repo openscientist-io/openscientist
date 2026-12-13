@@ -9,8 +9,10 @@ import os
 import signal
 import time
 import traceback
-from contextlib import redirect_stderr, redirect_stdout
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import matplotlib
@@ -20,6 +22,8 @@ import pandas as pd
 matplotlib.use("Agg")  # Non-interactive backend
 import matplotlib.pyplot as plt
 import seaborn as sns
+from matplotlib.figure import Figure
+from matplotlib.text import Text
 
 from openscientist.exceptions import CodeExecutionTimeoutError, ForbiddenImportError
 from openscientist.file_loader import (
@@ -33,6 +37,25 @@ from openscientist.file_loader import (
 NON_TABULAR_EXTENSIONS = (
     HDF5_EXTENSIONS | STRUCTURE_EXTENSIONS | SEQUENCE_EXTENSIONS | IMAGE_EXTENSIONS
 )
+
+# matplotlib loads only the first face of a TTC collection, so SC and KR are unreachable.
+CJK_FALLBACK_FAMILY = "Noto Sans CJK JP"
+
+
+def _add_cjk_fallback(figure: Figure) -> None:
+    """Give every text in the figure the CJK font for the glyphs its own font lacks."""
+    for text in figure.findobj(Text):
+        families = text.get_fontfamily()
+        if CJK_FALLBACK_FAMILY not in families:
+            text.set_fontfamily([*families, CJK_FALLBACK_FAMILY])
+
+
+def _without_cjk_fallback(families: list[str]) -> list[str]:
+    """``families`` without a trailing CJK fallback, keeping a family list of one."""
+    if len(families) > 1 and families[-1] == CJK_FALLBACK_FAMILY:
+        return families[:-1]
+    return families
+
 
 # Allowed imports for sandboxed Python execution.
 ALLOWED_IMPORTS = [
@@ -67,7 +90,7 @@ ALLOWED_IMPORTS = [
 ]
 
 
-def timeout_handler(_signum: int, _frame: Any) -> None:
+def timeout_handler(_signum: int, _frame: FrameType | None) -> None:
     """Signal handler for execution timeout."""
     raise CodeExecutionTimeoutError("Code execution timed out")
 
@@ -211,7 +234,8 @@ def _plot_metadata(
     }
 
 
-def _install_plot_hooks(
+@contextmanager
+def _plot_hooks(
     *,
     plots_dir: Path,
     code: str,
@@ -219,9 +243,17 @@ def _install_plot_hooks(
     iteration: int,
     save_code_with_plots: bool,
     plot_counter: list[int],
-) -> tuple[Any, Any]:
+) -> Iterator[None]:
+    """Save shown and saved figures into ``plots_dir`` with their metadata, and
+    give every text the CJK fallback font while it is measured and drawn."""
     original_show = plt.show
     original_savefig = plt.savefig
+    original_figure_savefig = Figure.savefig
+    original_family_validator = matplotlib.RcParams.validate["font.family"]
+
+    def family_with_cjk_fallback(value: object) -> list[str]:
+        families: list[str] = original_family_validator(value)
+        return families if CJK_FALLBACK_FAMILY in families else [*families, CJK_FALLBACK_FAMILY]
 
     def save_plot_hook() -> None:
         """Hook to intercept plt.show() and save plots instead."""
@@ -244,13 +276,13 @@ def _install_plot_hooks(
         with open(metadata_path, "w", encoding="utf-8") as f:
             json.dump(metadata, f, indent=2)
 
-    def savefig_hook(filename: str, *args: Any, **kwargs: Any) -> Any:
+    def savefig_hook(filename: str, *args: Any, **kwargs: Any) -> None:
         """Hook to intercept plt.savefig() and save to plots_dir with metadata."""
         plot_path = Path(filename)
         if not plot_path.is_absolute():
             plot_path = plots_dir / plot_path.name
 
-        result = original_savefig(str(plot_path), *args, **kwargs)
+        original_savefig(str(plot_path), *args, **kwargs)
 
         metadata_path = plot_path.with_suffix(".json")
         metadata = _plot_metadata(
@@ -264,16 +296,27 @@ def _install_plot_hooks(
         with open(metadata_path, "w", encoding="utf-8") as f:
             json.dump(metadata, f, indent=2)
 
-        return result
+    def figure_savefig_hook(figure: Figure, *args: Any, **kwargs: Any) -> None:
+        _add_cjk_fallback(figure)
+        original_figure_savefig(figure, *args, **kwargs)
 
     plt.show = save_plot_hook
     plt.savefig = savefig_hook
-    return original_show, original_savefig
-
-
-def _restore_plot_hooks(original_show: Any, original_savefig: Any) -> None:
-    plt.show = original_show
-    plt.savefig = original_savefig
+    # Themes and styles reset font.family, so the fallback rides on its validator.
+    matplotlib.RcParams.validate["font.family"] = family_with_cjk_fallback
+    matplotlib.rcParams["font.family"] = matplotlib.rcParams["font.family"]
+    # Text given its own family misses the rc fallback, so it gets it on saving.
+    Figure.savefig = figure_savefig_hook  # type: ignore[method-assign, assignment]
+    try:
+        yield
+    finally:
+        plt.show = original_show
+        plt.savefig = original_savefig
+        Figure.savefig = original_figure_savefig  # type: ignore[method-assign]
+        matplotlib.RcParams.validate["font.family"] = original_family_validator
+        matplotlib.rcParams["font.family"] = _without_cjk_fallback(
+            matplotlib.rcParams["font.family"]
+        )
 
 
 def execute_code(
@@ -305,54 +348,52 @@ def execute_code(
 
     plots_dir.mkdir(parents=True, exist_ok=True)
     plot_counter = [_next_plot_number(plots_dir)]
-    original_show, original_savefig = _install_plot_hooks(
+    start_time = time.time()
+    # The container workdir is root-owned, so relative writes must land in
+    # the mounted output dir instead.
+    original_cwd = os.getcwd()
+
+    with _plot_hooks(
         plots_dir=plots_dir,
         code=code,
         description=description,
         iteration=iteration,
         save_code_with_plots=save_code_with_plots,
         plot_counter=plot_counter,
-    )
+    ):
+        try:
+            _set_timeout_alarm(timeout)
+            os.chdir(plots_dir)
 
-    start_time = time.time()
-    # The container workdir is root-owned, so relative writes must land in
-    # the mounted output dir instead.
-    original_cwd = os.getcwd()
+            with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
+                exec(code, namespace)
 
-    try:
-        _set_timeout_alarm(timeout)
-        os.chdir(plots_dir)
+            execution_time = time.time() - start_time
+            return {
+                "success": True,
+                "output": stdout_capture.getvalue(),
+                "plots": [str(p) for p in plots_dir.glob("plot_*.png")],
+                "error": None,
+                "execution_time": execution_time,
+            }
 
-        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-            exec(code, namespace)
+        except CodeExecutionTimeoutError:
+            return _execution_failure(
+                error=f"Code execution timed out after {timeout} seconds",
+                output=stdout_capture.getvalue(),
+                execution_time=float(timeout),
+            )
 
-        execution_time = time.time() - start_time
-        return {
-            "success": True,
-            "output": stdout_capture.getvalue(),
-            "plots": [str(p) for p in plots_dir.glob("plot_*.png")],
-            "error": None,
-            "execution_time": execution_time,
-        }
-
-    except CodeExecutionTimeoutError:
-        return _execution_failure(
-            error=f"Code execution timed out after {timeout} seconds",
-            output=stdout_capture.getvalue(),
-            execution_time=float(timeout),
-        )
-
-    except Exception as e:
-        return _execution_failure(
-            error=f"{type(e).__name__}: {e!s}",
-            output=stdout_capture.getvalue(),
-            execution_time=time.time() - start_time,
-            trace=traceback.format_exc(),
-        )
-    finally:
-        os.chdir(original_cwd)
-        _clear_timeout_alarm()
-        _restore_plot_hooks(original_show, original_savefig)
+        except Exception as e:
+            return _execution_failure(
+                error=f"{type(e).__name__}: {e!s}",
+                output=stdout_capture.getvalue(),
+                execution_time=time.time() - start_time,
+                trace=traceback.format_exc(),
+            )
+        finally:
+            os.chdir(original_cwd)
+            _clear_timeout_alarm()
 
 
 # Public SPARQL endpoints such as Wikidata require a descriptive User-Agent

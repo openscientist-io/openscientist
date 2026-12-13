@@ -97,6 +97,15 @@ def _row_ids(table: ui.table) -> set[str]:
     return {row["job_id"] for row in table.rows}
 
 
+def _search_box(client: Client, *, shared: bool) -> ui.input:
+    placeholder = "Search shared jobs" if shared else "Search your jobs"
+    return next(
+        e
+        for e in client.elements.values()
+        if isinstance(e, ui.input) and str(e.props.get("placeholder")).startswith(placeholder)
+    )
+
+
 @pytest.mark.asyncio
 async def test_the_first_html_already_holds_the_users_jobs(
     database: Forwarder,
@@ -108,6 +117,8 @@ async def test_the_first_html_already_holds_the_users_jobs(
     assert sent_ids == jobs_owner["owned"]
     assert _row_ids(_table(client, shared=True)) == jobs_owner["shared"]
     assert not _marked(client, "owned-jobs-empty").visible
+    assert _search_box(client, shared=False).visible
+    assert _search_box(client, shared=True).visible
 
 
 @pytest.mark.asyncio
@@ -125,6 +136,8 @@ async def test_a_user_without_jobs_gets_the_empty_state_instead_of_an_empty_tabl
     assert any(isinstance(e, ui.button) for e in owned_empty.descendants())
     assert _marked(client, "shared-jobs-empty").visible
     assert not _table(client, shared=True).visible
+    assert not _search_box(client, shared=False).visible
+    assert not _search_box(client, shared=True).visible
 
 
 @pytest.mark.asyncio
