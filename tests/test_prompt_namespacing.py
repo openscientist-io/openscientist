@@ -46,6 +46,19 @@ def test_the_iteration_prompt_leaves_feedback_alone() -> None:
     assert f"`{_PREFIX}update_knowledge_state`" in prompt
 
 
+def test_the_iteration_prompt_tells_the_agent_to_say_it_cannot_stop() -> None:
+    """Feedback asking to stop gets an answer instead of being silently ignored."""
+    prompt = build_iteration_prompt(
+        2, 10, _ks(), pending_feedback="stop", description=_QUESTION, tool_prefix=_PREFIX
+    )
+    assert "you cannot stop\nthe run yourself" in prompt
+    assert '"Stop and write report"' in prompt
+    assert f"`{_PREFIX}save_iteration_summary`" in prompt
+    assert "Stop and write report" not in build_iteration_prompt(
+        2, 10, _ks(), description=_QUESTION, tool_prefix=_PREFIX
+    )
+
+
 def test_the_consensus_prompt_namespaces_only_its_own_instruction() -> None:
     prompt = build_consensus_prompt(_QUESTION, tool_prefix=_PREFIX)
     assert f"`{_PREFIX}set_consensus_answer`" in prompt

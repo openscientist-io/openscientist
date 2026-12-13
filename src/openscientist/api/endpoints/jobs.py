@@ -36,7 +36,8 @@ from openscientist.database.session import get_session
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
 from openscientist.job.types import JobStatus
 from openscientist.job_manager import JobManager
-from openscientist.report.download import report_download_response
+from openscientist.report.download import report_download_response, report_pdf_for_archive
+from openscientist.run_environment import run_environment_text
 from openscientist.share_service import set_job_public, viewer_has_direct_access
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
 
@@ -711,7 +712,12 @@ async def download_report(
     download_label = (job.short_title or job.research_question[:50]).replace(" ", "_")
 
     public_reader = not await viewer_has_direct_access(session, job, user.id)
-    return await report_download_response(job_dir, download_label, public_reader=public_reader)
+    return await report_download_response(
+        job_dir,
+        download_label,
+        public_reader=public_reader,
+        run_environment=run_environment_text(job.version_info),
+    )
 
 
 @router.get("/{job_id}/artifacts")
@@ -741,6 +747,9 @@ async def download_artifacts(
     # A job readable only because it is public comes without the owner's uploads
     # and the agent's raw tool output.
     public_reader = not await viewer_has_direct_access(session, job, user.id)
+    report_pdf = await report_pdf_for_archive(
+        job_dir, run_environment_text(job.version_info), public_reader=public_reader
+    )
 
     # Build ZIP archive on disk to avoid holding large archives in memory.
     with tempfile.NamedTemporaryFile(
@@ -758,6 +767,7 @@ async def download_artifacts(
             job_id=str(job.id),
             version_info=job.version_info,
             public_reader=public_reader,
+            report_pdf=report_pdf,
         )
     except Exception:
         archive_path.unlink(missing_ok=True)
