@@ -10,18 +10,20 @@ from unittest.mock import patch
 import pytest
 from cryptography.fernet import Fernet
 from nicegui import ui
+from nicegui.elements.upload_files import SmallFileUpload
 from nicegui.testing import User as Browser
 from nicegui.testing import user_simulation
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from openscientist import stored_model_profiles
-from openscientist.providers.base import ServedModelsError
+from openscientist.providers.base import LLM_PROXY_URL_ENV, ServedModelsError
 from openscientist.settings import ModelProfile, ProviderSettings
 from openscientist.stored_model_profiles import load_stored_model_profiles
 from openscientist.webapp_components.pages import models_section
 from openscientist.webapp_components.pages.admin import admin_page
 from tests.admin_row import set_admin_settings_row, set_model_profile_choice
+from tests.test_provider_vertex import service_account_key
 
 _LAB = ModelProfile(
     id="lab",
@@ -295,3 +297,49 @@ async def test_a_profile_created_in_the_dialog_joins_the_section(
             await conn.execute(
                 text("DELETE FROM model_profile_choices WHERE profile_id = 'gateway'")
             )
+
+
+@pytest.mark.asyncio
+async def test_a_vertex_profile_takes_its_key_as_an_upload(
+    admin_token: str,
+    test_engine: AsyncEngine,
+    registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(LLM_PROXY_URL_ENV, raising=False)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    key = service_account_key("uploaded@p.iam.gserviceaccount.com")
+    try:
+        async with user_simulation(root=admin_page) as browser:
+            browser.http_client.cookies.set("session_token", admin_token)
+            await browser.open("/")
+            await browser.should_see("New profile", retries=50)
+            browser.find("New profile").click()
+            await browser.should_see("New model profile", retries=50)
+            browser.find(kind=ui.input, content="Id").type("gcp")
+            for select_field in browser.find(kind=ui.select, content="Provider").elements:
+                select_field.value = "vertex"
+            await browser.should_see("GOOGLE_APPLICATION_CREDENTIALS_JSON", retries=50)
+            browser.find(kind=ui.input, content="Models, comma separated").type(
+                "claude-sonnet-4-5@20250929"
+            )
+            browser.find(kind=ui.input, content="ANTHROPIC_VERTEX_PROJECT_ID").type("my-project")
+            browser.find(kind=ui.input, content="GCP_BILLING_ACCOUNT_ID").type("012345-ABCDEF")
+            browser.find(kind=ui.input, content="CLOUD_ML_REGION").type("us-east5")
+            for upload in browser.find(kind=ui.upload).elements:
+                await upload.handle_uploads(
+                    [SmallFileUpload("key.json", "application/json", key.encode())]
+                )
+            browser.find("Create profile").click()
+            assert await _notified(browser) == ["Model profile gcp created."]
+            await browser.should_see("gcp, created here on Vertex AI", retries=50)
+
+            browser.find("Edit gcp").click()
+            await browser.should_see(
+                "Set to uploaded@p.iam.gserviceaccount.com. Upload a key to replace it.",
+                retries=50,
+            )
+    finally:
+        async with test_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM admin_model_profiles"))
+            await conn.execute(text("DELETE FROM model_profile_choices WHERE profile_id = 'gcp'"))

@@ -285,6 +285,24 @@ class ProviderSettings(BaseSettings):
         alias="GOOGLE_APPLICATION_CREDENTIALS",
         description="Path to the GCP service account credentials file.",
     )
+    google_application_credentials_json: str | None = Field(
+        default=None,
+        alias="GOOGLE_APPLICATION_CREDENTIALS_JSON",
+        description=(
+            "GCP service account key of a Vertex profile created in the admin page, "
+            "stored encrypted and never written to disk."
+        ),
+    )
+
+    @field_validator("google_application_credentials_json")
+    @classmethod
+    def _service_account_key(cls, value: str | None) -> str | None:
+        from openscientist.providers.vertex import service_account_key_error
+
+        if value and (error := service_account_key_error(value)):
+            raise ValueError(error)
+        return value
+
     codex_auth_host_path: str | None = Field(
         default=None,
         alias="CODEX_AUTH_HOST_PATH",
@@ -473,6 +491,11 @@ class ProviderSettings(BaseSettings):
 PROVIDER_VARIABLES = frozenset(
     info.alias for info in ProviderSettings.model_fields.values() if info.alias
 )
+#: Why an operator profile may not hold an uploaded service account key.
+_ADMIN_ONLY_REFUSAL = (
+    "GOOGLE_APPLICATION_CREDENTIALS_JSON, which only a profile created in the admin page "
+    "holds. Name the key file with GOOGLE_APPLICATION_CREDENTIALS."
+)
 
 
 class _DeclaredProviderSettings(ProviderSettings):
@@ -552,6 +575,8 @@ class JobProfile(BaseModel):
 def _env_model_profile() -> ModelProfile:
     """The one profile the provider variables in the env declare."""
     settings = ProviderSettings()
+    if settings.google_application_credentials_json:
+        raise ValueError(f"The env sets {_ADMIN_ONLY_REFUSAL}")
     models = (getattr(settings, field) for field in MODEL_ROLE_FIELDS)
     return ModelProfile(
         id=DEFAULT_MODEL_PROFILE_ID,
@@ -616,6 +641,8 @@ def declared_model_profile(
         )
     if unknown := sorted(table.keys() - _PROFILE_KEYS - PROVIDER_VARIABLES):
         raise ValueError(f"{where} has unknown keys {', '.join(unknown)}")
+    if source == "operator" and "GOOGLE_APPLICATION_CREDENTIALS_JSON" in table:
+        raise ValueError(f"{where} sets {_ADMIN_ONLY_REFUSAL}")
     label = table.get("label", profile_id)
     if not isinstance(label, str) or not label:
         raise ValueError(f"{where} needs a label that is a non-empty string")

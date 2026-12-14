@@ -21,6 +21,7 @@ NOT_ASKED = {
     "AZURE_OPENAI_API_VERSION": "optional API version, edited in .env",
     "AWS_SESSION_TOKEN": "token of temporary AWS keys, which expire, edited in .env",
     "OMP_AUTH_HOST_PATH": "omp vault path, set when the harness is omp",
+    "GOOGLE_APPLICATION_CREDENTIALS_JSON": "Vertex key uploaded in the admin page, refused in the env",
     "VERTEX_REGION_CLAUDE_4_5_SONNET": "optional per-model region, edited in .env",
     "VERTEX_REGION_CLAUDE_4_5_HAIKU": "optional per-model region, edited in .env",
     "PHENIX_PATH": "container path, derived from PHENIX_HOST_PATH by compose, never asked",

@@ -10,6 +10,7 @@ from openscientist.database.models.admin_settings import AdminModelProfile
 from openscientist.database.session import get_admin_session
 from openscientist.providers import provider_class
 from openscientist.providers.base import SetupQuestion
+from openscientist.providers.vertex import retain_key_signings
 from openscientist.settings import (
     MODEL_ROLE_FIELDS,
     ModelProfile,
@@ -25,6 +26,7 @@ FLOOR_REASON = "Profiles created here are locked by OPENSCIENTIST_ADMIN_MODEL_PR
 STORED_PROFILE_PROVIDERS = (
     "anthropic",
     "cborg",
+    "vertex",
     "foundry",
     "bedrock",
     "openai",
@@ -33,8 +35,18 @@ STORED_PROFILE_PROVIDERS = (
     "vllm",
     "llamacpp",
 )
+#: The kinds of variable whose stored value never returns to the browser.
+SECRET_KINDS = frozenset({"secret", "file"})
 #: Variables naming a host path or a pasted login, which only the operator sets.
 _OPERATOR_ONLY = frozenset({"AWS_PROFILE", "CLAUDE_CODE_OAUTH_TOKEN"})
+#: The uploaded GCP service account key of a stored Vertex profile.
+SERVICE_ACCOUNT_KEY = "GOOGLE_APPLICATION_CREDENTIALS_JSON"
+#: The upload a stored profile takes in place of a host path question.
+_UPLOADS = {
+    "GCP_CREDENTIALS_FILE": SetupQuestion(
+        SERVICE_ACCOUNT_KEY, kind="file", help="the GCP service account key, a JSON file"
+    ),
+}
 _MODEL_ROLE_ALIASES = frozenset(
     ProviderSettings.model_fields[field].alias for field in MODEL_ROLE_FIELDS
 )
@@ -54,11 +66,14 @@ def unavailable_stored_profiles() -> dict[str, str]:
 def profile_fields(provider_id: str) -> tuple[SetupQuestion, ...]:
     """The variables a stored profile on ``provider_id`` takes, in the wizard's order."""
     return tuple(
-        question
+        _UPLOADS.get(question.env, question)
         for question in provider_class(provider_id).setup_questions()
-        if question.kind != "path"
-        and question.env not in _OPERATOR_ONLY
-        and question.env not in _MODEL_ROLE_ALIASES
+        if question.env in _UPLOADS
+        or (
+            question.kind != "path"
+            and question.env not in _OPERATOR_ONLY
+            and question.env not in _MODEL_ROLE_ALIASES
+        )
     )
 
 
@@ -130,5 +145,8 @@ async def load_stored_model_profiles() -> None:
         except ValueError as error:
             unavailable[row.id] = str(error)
     set_stored_model_profiles(tuple(profiles))
+    retain_key_signings(
+        key for profile in profiles if (key := profile.settings.google_application_credentials_json)
+    )
     global _unavailable  # noqa: PLW0603
     _unavailable = unavailable

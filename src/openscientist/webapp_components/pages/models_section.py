@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID
 
-from nicegui import background_tasks, ui
+from nicegui import background_tasks, events, ui
 from sqlalchemy import select
 
 from openscientist.admin_settings import AdminSettingsValues
@@ -38,6 +38,7 @@ from openscientist.model_profile_choices import (
 )
 from openscientist.providers import provider_class
 from openscientist.providers.base import ServedModelsError
+from openscientist.providers.vertex import SERVICE_ACCOUNT_KEY_MAX_BYTES, service_account_email
 from openscientist.settings import (
     MODEL_ROLE_FIELDS,
     ModelProfile,
@@ -47,6 +48,8 @@ from openscientist.settings import (
 )
 from openscientist.stored_model_profiles import (
     FLOOR_REASON,
+    SECRET_KINDS,
+    SERVICE_ACCOUNT_KEY,
     STORED_PROFILE_PROVIDERS,
     load_stored_model_profiles,
     profile_fields,
@@ -370,6 +373,7 @@ class StoredProfileForm:
     models: tuple[str, ...]
     text_values: dict[str, str]
     secrets_set: frozenset[str]
+    service_account: str | None = None
 
 
 def _secret_variables(*provider_ids: str) -> frozenset[str]:
@@ -378,7 +382,7 @@ def _secret_variables(*provider_ids: str) -> frozenset[str]:
         for provider_id in provider_ids
         if provider_id in STORED_PROFILE_PROVIDERS
         for question in profile_fields(provider_id)
-        if question.kind == "secret"
+        if question.kind in SECRET_KINDS
     )
 
 
@@ -405,6 +409,11 @@ async def stored_profile_form(access: AdminAccess, profile_id: str) -> StoredPro
             if key not in secrets and key != "OPENSCIENTIST_PROVIDER"
         },
         secrets_set=frozenset(key for key in values if key in secrets),
+        service_account=(
+            service_account_email(values[SERVICE_ACCOUNT_KEY])
+            if SERVICE_ACCOUNT_KEY in values
+            else None
+        ),
     )
 
 
@@ -459,7 +468,7 @@ async def save_stored_model_profile(
         for question in profile_fields(provider_id):
             if value := values.get(question.env, "").strip():
                 new_values[question.env] = value
-            elif question.kind == "secret" and same_provider and question.env in old_values:
+            elif question.kind in SECRET_KINDS and same_provider and question.env in old_values:
                 new_values[question.env] = old_values[question.env]
         try:
             profile = stored_profile(profile_id, label, models, new_values)
@@ -695,13 +704,23 @@ def _open_profile_dialog(
         models_input.classes("w-full")
         fields_box = ui.column().classes("w-full gap-2")
         inputs: dict[str, ui.input] = {}
+        uploads: dict[str, str] = {}
 
         def draw_fields() -> None:
             fields_box.clear()
             inputs.clear()
+            uploads.clear()
             kept = form if form is not None and provider.value == form.provider_id else None
             with fields_box:
                 for question in profile_fields(str(provider.value)):
+                    if question.kind == "file":
+                        _render_key_upload(question.env, uploads)
+                        if kept is not None and kept.service_account is not None:
+                            hint = f"Set to {kept.service_account}. Upload a key to replace it."
+                        else:
+                            hint = question.help or ""
+                        ui.label(hint).classes("text-xs text-gray-500")
+                        continue
                     secret = question.kind == "secret"
                     value = "" if secret or kept is None else kept.text_values.get(question.env, "")
                     inputs[question.env] = (
@@ -736,7 +755,7 @@ def _open_profile_dialog(
                 label=str(label_input.value or "").strip() or new_id,
                 provider_id=str(provider.value),
                 models=[m.strip() for m in str(models_input.value or "").split(",") if m.strip()],
-                values={env: str(field.value or "") for env, field in inputs.items()},
+                values={env: str(field.value or "") for env, field in inputs.items()} | uploads,
             )
             ui.notify(message, type="positive" if success else "negative")
             if success:
@@ -749,6 +768,21 @@ def _open_profile_dialog(
                 "Create profile" if form is None else "Save profile", icon="save", on_click=save
             ).props("color=primary")
     dialog.open()
+
+
+def _render_key_upload(env: str, uploads: dict[str, str]) -> None:
+    """An upload that keeps the chosen file's text in ``uploads[env]`` for the save."""
+
+    async def keep(event: events.UploadEventArguments) -> None:
+        uploads[env] = (await event.file.read()).decode("utf-8", errors="replace")
+
+    ui.upload(
+        label=env,
+        auto_upload=True,
+        max_file_size=SERVICE_ACCOUNT_KEY_MAX_BYTES,
+        on_upload=keep,
+        on_rejected=lambda: ui.notify("The key is larger than 16 KiB.", type="negative"),
+    ).props("accept=.json,application/json flat bordered").classes("w-full")
 
 
 def _render_default_picker(

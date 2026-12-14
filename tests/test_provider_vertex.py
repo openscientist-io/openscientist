@@ -1,18 +1,23 @@
 """Tests for Vertex AI provider."""
 
+import base64
 import json
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs
 
 import pytest
 from google.auth.credentials import Credentials
 
-from openscientist.providers.base import AirgapEgress
+from openscientist.providers.base import LLM_PROXY_URL_ENV, AirgapEgress
 from openscientist.providers.vertex import GoogleAdcSigning, VertexProvider, adc_signing_for
-from openscientist.settings import clear_settings_cache, get_settings
+from openscientist.settings import ProviderSettings, clear_settings_cache, get_settings
 
 
 def _utcnow_naive() -> datetime:
@@ -48,8 +53,11 @@ class FakeVertexCredentials(Credentials):
         self._expiry = _utcnow_naive() + timedelta(seconds=self._refresh_lifetime)
 
 
-def write_service_account(path: Path) -> None:
-    """A service-account file google-auth accepts: a fresh RSA private key."""
+def service_account_key(
+    email: str = "agent@my-project.iam.gserviceaccount.com",
+    token_uri: str = "https://oauth2.googleapis.com/token",
+) -> str:
+    """A service-account key google-auth accepts: a fresh RSA private key."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -59,19 +67,60 @@ def write_service_account(path: Path) -> None:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode()
-    path.write_text(
-        json.dumps(
-            {
-                "type": "service_account",
-                "project_id": "my-project",
-                "private_key_id": "key-1",
-                "private_key": pem,
-                "client_email": "agent@my-project.iam.gserviceaccount.com",
-                "client_id": "1234",
-                "token_uri": "https://oauth2.googleapis.com/token",
-            }
-        )
+    return json.dumps(
+        {
+            "type": "service_account",
+            "project_id": "my-project",
+            "private_key_id": "key-1",
+            "private_key": pem,
+            "client_email": email,
+            "client_id": "1234",
+            "token_uri": token_uri,
+        }
     )
+
+
+def write_service_account(path: Path) -> None:
+    """A service-account file google-auth accepts."""
+    path.write_text(service_account_key())
+
+
+@contextmanager
+def token_endpoint() -> Iterator[tuple[str, list[str]]]:
+    """A local OAuth token endpoint granting every service-account assertion.
+
+    Yields its URL and the issuer of each assertion it granted, in order."""
+    issuers: list[str] = []
+
+    class Grant(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            form = parse_qs(self.rfile.read(int(self.headers["content-length"])).decode())
+            claims = form["assertion"][0].split(".")[1]
+            decoded = base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4))
+            issuers.append(json.loads(decoded)["iss"])
+            body = json.dumps(
+                {
+                    "access_token": f"token-{len(issuers)}",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Grant)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/token", issuers
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 class TestGoogleAdcSigning:
@@ -199,6 +248,56 @@ class TestVertexUpstream:
         assert provider.llm_upstream() is None
 
 
+class TestVertexUploadedKey:
+    """A Vertex profile created in the admin page signs and bills with its uploaded key."""
+
+    @pytest.fixture(autouse=True)
+    def web_without_a_key_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(LLM_PROXY_URL_ENV, raising=False)
+        monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+
+    @staticmethod
+    def _settings(key: str) -> ProviderSettings:
+        return ProviderSettings.model_validate(
+            {
+                "OPENSCIENTIST_PROVIDER": "vertex",
+                "ANTHROPIC_VERTEX_PROJECT_ID": "my-project",
+                "GCP_BILLING_ACCOUNT_ID": "012345-ABCDEF",
+                "CLOUD_ML_REGION": "us-east5",
+                "GOOGLE_APPLICATION_CREDENTIALS_JSON": key,
+            }
+        )
+
+    def test_the_proxy_signs_with_the_uploaded_account(self) -> None:
+        with token_endpoint() as (url, issuers):
+            key = service_account_key("uploaded@p.iam.gserviceaccount.com", url)
+            upstream = VertexProvider(self._settings(key)).llm_upstream()
+            assert upstream is not None
+            headers = upstream.signing.credential_headers(
+                method="POST", path="/x", query="", body=b"{}"
+            )
+        assert upstream.base_url == "https://us-east5-aiplatform.googleapis.com/v1"
+        assert headers == {"authorization": "Bearer token-1"}
+        assert issuers == ["uploaded@p.iam.gserviceaccount.com"]
+
+    def test_the_key_needs_no_file_and_names_the_billing_account(self) -> None:
+        settings = self._settings(service_account_key())
+        assert VertexProvider.required_config_errors(settings) == []
+        account = VertexProvider(settings).billing_account()
+        assert account is not None
+        assert account.key == ("vertex", "012345-ABCDEF", "my-project")
+
+    def test_the_bill_is_read_with_the_uploaded_account(self) -> None:
+        settings = self._settings(service_account_key("biller@p.iam.gserviceaccount.com"))
+        bq_client = MagicMock()
+        bq_client.query.side_effect = RuntimeError("billing export table not found")
+        with patch("google.cloud.bigquery.Client", return_value=bq_client) as client_class:
+            info = VertexProvider(settings).get_cost_info(lookback_hours=6)
+        credentials = client_class.call_args.kwargs["credentials"]
+        assert credentials.service_account_email == "biller@p.iam.gserviceaccount.com"
+        assert info.month_spend_usd is None
+
+
 class TestVertexProviderValidation:
     """Tests for Vertex AI provider configuration validation."""
 
@@ -276,6 +375,7 @@ class TestVertexProviderValidation:
         mock_settings = MagicMock()
         mock_settings.provider.anthropic_vertex_project_id = "proj"
         mock_settings.provider.google_application_credentials = None
+        mock_settings.provider.google_application_credentials_json = None
         mock_settings.provider.gcp_billing_account_id = "id"
         mock_settings.provider.cloud_ml_region = "us-east5"
         mock_settings.provider.model = "model"
@@ -373,6 +473,7 @@ def _mock_settings(
     mock_settings = MagicMock()
     mock_settings.provider.anthropic_vertex_project_id = project
     mock_settings.provider.google_application_credentials = creds
+    mock_settings.provider.google_application_credentials_json = None
     mock_settings.provider.gcp_billing_account_id = billing
     mock_settings.provider.cloud_ml_region = region
     mock_settings.provider.vertex_region_claude_4_5_sonnet = sonnet
