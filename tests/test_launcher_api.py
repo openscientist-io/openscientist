@@ -886,7 +886,8 @@ class TestExecutor:
         self, launcher: Launcher, jobs_root: Path
     ) -> None:
         out_dir = jobs_root / JOB_ID / "out"
-        out_dir.mkdir()
+        out_dir.mkdir(mode=0o777)
+        out_dir.chmod(0o777)
         script = (
             "import threading\n"
             "release = threading.Event()\n"
@@ -934,7 +935,8 @@ class TestExecutor:
         data_dir = job_dir / "data"
         data_dir.rmdir()
         out_dir = job_dir / "out"
-        out_dir.mkdir()
+        out_dir.mkdir(mode=0o777)
+        out_dir.chmod(0o777)
         if data_kind == "directory":
             data_dir.mkdir()
             (data_dir / "input.txt").write_text("original")
