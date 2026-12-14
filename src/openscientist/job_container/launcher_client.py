@@ -1,7 +1,7 @@
 """The web's client for the container launcher, over its guarded unix socket.
 
 One synchronous method per launcher endpoint, each raising a typed error the
-call sites catch the way they catch Docker errors today.
+call sites catch by kind.
 """
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ class LauncherImageMissingError(LauncherError):
     """The launcher answers 409: a template image is not on the host."""
 
 
-class LauncherDockerError(LauncherError):
-    """The launcher answers 502: the daemon answered but the operation failed."""
+class LauncherRuntimeError(LauncherError):
+    """The launcher answers 502: the container runtime answered but the operation failed."""
 
 
 class LauncherStorageError(LauncherError):
@@ -60,7 +60,7 @@ _STATUS_TO_ERROR: dict[int, type[LauncherError]] = {
     400: LauncherBadRequestError,
     404: LauncherNotFoundError,
     409: LauncherImageMissingError,
-    502: LauncherDockerError,
+    502: LauncherRuntimeError,
     507: LauncherStorageError,
 }
 
@@ -73,8 +73,14 @@ def _failure(exc: httpx.HTTPError, timeout: float) -> str:
 
 
 class HealthResponse(TypedDict):
-    docker: bool
+    runtime: bool
     images: dict[str, bool]
+
+
+class StatsResponse(TypedDict):
+    cpu_percent: float
+    memory_bytes: int
+    memory_limit_bytes: int
 
 
 class ContainerEntry(TypedDict):
@@ -149,7 +155,7 @@ class LauncherClient:
         return response.json()
 
     def health(self) -> HealthResponse:
-        """The daemon's state and the presence of both template images."""
+        """The runtime's state and the presence of both template images."""
         return cast(
             "HealthResponse",
             self._request("GET", "/v1/health", timeout=_CONTROL_TIMEOUT_SECONDS),
@@ -224,9 +230,9 @@ class LauncherClient:
         )
         return raw["logs"]
 
-    def stats(self, ref: str) -> dict[str, object]:
+    def stats(self, ref: str) -> StatsResponse:
         """One-shot CPU and memory stats for the dashboard."""
         return cast(
-            "dict[str, object]",
+            "StatsResponse",
             self._request("GET", f"/v1/containers/{ref}/stats", timeout=_CONTROL_TIMEOUT_SECONDS),
         )

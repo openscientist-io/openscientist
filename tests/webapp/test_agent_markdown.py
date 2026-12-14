@@ -13,6 +13,8 @@ from nicegui.slot import Slot
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.database.models import Job, JobChatMessage, User
+from openscientist.job.types import JobInfo
+from openscientist.job_manager import JobManager
 from openscientist.report.icons import REPORT_ICONS
 from openscientist.webapp_components.components.agent_markdown import _CLEANER, _filter_url
 from openscientist.webapp_components.components.badges import transform_pmid_references
@@ -89,32 +91,32 @@ async def test_agent_markdown_removes_active_html_and_preserves_markdown(
     message = JobChatMessage(job_id=job.id, role="assistant", content=_PAYLOAD)
     db_session.add(message)
     await db_session.flush()
-    context = _JobDetailContext(
-        job_id=str(job.id),
-        user_id=str(webapp_user.id),
-        job_manager=None,
-        job_info=job,
-        is_owner=True,
-        can_edit=True,
-        owner_name=None,
-        job_dir=tmp_path,
-        ks_data=None,
-        action_counts={},
-        ks_load_error=None,
-        spend=0,
-        direct_access=False,
-        state={},
-        share_dialog=None,
-        delete_dialog=None,
-        notifications_dialog=None,
-        attachments=[],
-    )
     report_path = tmp_path / "final_report.md"
     report_path.write_text(message.content)
 
     client = Client(page("/"))
     try:
         with client:
+            context = _JobDetailContext(
+                job_id=str(job.id),
+                user_id=str(webapp_user.id),
+                job_manager=JobManager(jobs_dir=tmp_path / "jobs"),
+                job_info=JobInfo.from_db_model(job),
+                is_owner=True,
+                can_edit=True,
+                owner_name=None,
+                job_dir=tmp_path,
+                ks_data=None,
+                action_counts={},
+                ks_load_error=None,
+                spend=0,
+                direct_access=False,
+                state={},
+                share_dialog=None,
+                delete_dialog=None,
+                notifications_dialog=ui.dialog(),
+                attachments=[],
+            )
             if renderer == "assistant":
                 _ChatTabController(context)._render_message_bubble(message.role, message.content)
             else:

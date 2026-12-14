@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,6 @@ FAKE_AGENT_DIGEST = "sha256:" + "a" * 64
 FAKE_EXECUTOR_DIGEST = "sha256:" + "b" * 64
 
 AGENT_TAG = "openscientist-agent:latest"
-EXECUTOR_TAG = "openscientist-executor:latest"
 
 
 @pytest.fixture()
@@ -76,13 +76,8 @@ def test_stack_records_fails_when_the_image_is_missing(checkout: Path) -> None:
 
 @pytest.fixture()
 def docker_client() -> Iterator[docker.DockerClient]:
-    try:
-        client = docker.from_env()
-        client.ping()
-        client.images.get(EXECUTOR_TAG)
-    except docker.errors.DockerException as exc:
-        pytest.skip(f"Docker or the executor image not available: {exc}")
-    yield client
+    with closing(docker.from_env()) as client:
+        yield client
 
 
 @pytest.fixture()
@@ -96,6 +91,7 @@ def _build_agent_stand_in(client: docker.DockerClient) -> str:
     return _build_test_agent_image(client)
 
 
+@pytest.mark.requires_executor_image
 def test_launcher_accepts_exactly_the_cli_recorded_digests(
     checkout: Path, docker_client: docker.DockerClient, test_agent_image: str
 ) -> None:

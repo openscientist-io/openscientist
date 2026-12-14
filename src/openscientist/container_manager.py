@@ -20,9 +20,9 @@ from openscientist.job_container.identity import apply_job_ownership
 from openscientist.job_container.launcher_client import (
     LauncherBadRequestError,
     LauncherClient,
-    LauncherDockerError,
     LauncherError,
     LauncherImageMissingError,
+    LauncherRuntimeError,
     LauncherUnavailableError,
 )
 from openscientist.job_container.utils import to_host_path
@@ -216,9 +216,9 @@ class ContainerManager:
         except LauncherBadRequestError as e:
             logger.error("The launcher refused the executor request: %s", e)
             return _container_error_result(error=f"Executor request refused: {e}")
-        except LauncherDockerError as e:
-            logger.error("Docker API error from the launcher: %s", e)
-            return _container_error_result(error=f"Docker API error: {e}")
+        except LauncherRuntimeError as e:
+            logger.error("Container runtime error from the launcher: %s", e)
+            return _container_error_result(error=f"Container runtime error: {e}")
         except LauncherUnavailableError as e:
             logger.error("The container launcher is not reachable: %s", e)
             return _container_error_result(error=f"Container launcher unavailable: {e}")
@@ -336,13 +336,13 @@ class ContainerManager:
 
     def is_available(self) -> bool:
         """
-        Check if the launcher answers and its Docker daemon is up.
+        Check if the launcher answers and its container runtime is up.
 
         Returns:
             True if the launcher is reachable and working
         """
         try:
-            return bool(self.client.health().get("docker"))
+            return bool(self.client.health().get("runtime"))
         except LauncherError as exc:
             logger.debug("Launcher health check failed: %s", exc)
             return False

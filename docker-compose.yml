@@ -110,6 +110,7 @@ services:
       # Written by the wizard and by `uv run openscientist` after each build.
       AGENT_IMAGE_DIGESTS: ${AGENT_IMAGE_DIGESTS:?run uv run openscientist to record the image digests in .env}
       EXECUTOR_IMAGE_DIGESTS: ${EXECUTOR_IMAGE_DIGESTS:?run uv run openscientist to record the image digests in .env}
+      LAUNCHER_BACKEND: docker
       LAUNCHER_INSTANCE_ID: ${LAUNCHER_INSTANCE_ID:?run uv run openscientist to generate the launcher's marker label in .env}
       LAUNCHER_NETWORK: ${OPENSCIENTIST_AGENT_NETWORK:-}
       LAUNCHER_AGENT_PLATFORM: ${OPENSCIENTIST_AGENT_PLATFORM:-}

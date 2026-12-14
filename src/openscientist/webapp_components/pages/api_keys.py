@@ -19,6 +19,7 @@ from openscientist.webapp_components.components.common import (
     format_relative_time,
     render_dialog_actions,
     render_empty_state,
+    render_field_row,
     render_table_search,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
@@ -380,6 +381,7 @@ def _make_create_key_handler(
 def _make_load_keys_handler(
     *,
     keys_table_container: ui.element,
+    search_box: ui.input,
     state: dict[str, str],
     is_admin: bool,
     user_id: str,
@@ -390,15 +392,19 @@ def _make_load_keys_handler(
         keys_table_container.clear()
         try:
             api_keys = await _query_api_keys(state["search"], is_admin, user_id)
+            has_keys = bool(api_keys)
+            if not has_keys and state["search"].strip():
+                has_keys = bool(await _query_api_keys("", is_admin, user_id))
         except Exception as exc:
             logger.error("Failed to load API keys: %s", exc, exc_info=True)
             with keys_table_container:
                 ui.label("Failed to load API keys. Check server logs.").classes("text-red-500")
             return
 
+        search_box.set_visibility(has_keys)
         if not api_keys:
             with keys_table_container:
-                if state["search"].strip():
+                if has_keys:
                     render_empty_state(NO_MATCH_MESSAGE)
                 else:
                     render_empty_state("No API keys yet. Create one to get started.")
@@ -446,7 +452,7 @@ async def api_keys_page() -> None:
 
         with ui.card().classes("w-full"):
             ui.label("Create New API Key").classes("text-lg font-bold mb-2")
-            with ui.row().classes("w-full gap-4 items-end"):
+            with render_field_row():
                 key_name_input = ui.input(
                     label="Key Name",
                     placeholder="e.g., my-script, ci-pipeline",
@@ -467,10 +473,11 @@ async def api_keys_page() -> None:
             state["search"] = text
             await load_keys()
 
-        render_table_search(_search_placeholder(is_admin), on_search=on_search)
+        search_box = render_table_search(_search_placeholder(is_admin), on_search=on_search)
         keys_table_container = ui.column().classes("w-full")
         load_keys = _make_load_keys_handler(
             keys_table_container=keys_table_container,
+            search_box=search_box,
             state=state,
             is_admin=is_admin,
             user_id=user_id,

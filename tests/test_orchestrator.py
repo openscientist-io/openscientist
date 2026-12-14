@@ -319,6 +319,11 @@ class TestDiscoveryCancellationAndFailure:
             ),
             patch("openscientist.orchestrator.discovery.increment_ks_iteration"),
             patch(
+                "openscientist.orchestrator.discovery.get_stop_request",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
                 "openscientist.orchestrator.discovery._get_job_status",
                 new_callable=AsyncMock,
                 side_effect=["running", "cancelled"],
@@ -402,6 +407,11 @@ class TestDiscoveryCancellationAndFailure:
                 return_value=ks,
             ),
             patch("openscientist.orchestrator.discovery.increment_ks_iteration"),
+            patch(
+                "openscientist.orchestrator.discovery.get_stop_request",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
             patch(
                 "openscientist.orchestrator.discovery._get_job_status",
                 new_callable=AsyncMock,
@@ -520,7 +530,7 @@ class TestDiscoveryCancellationAndFailure:
             ),
         ):
             with pytest.raises(_DiscoveryCancelledError, match="no longer running"):
-                await _build_and_prepare_executor(job_dir, runtime)
+                await _build_and_prepare_executor(job_dir, runtime, "running")
 
         executor.prepare_job_workspace.assert_not_awaited()
 
@@ -626,6 +636,11 @@ class TestDiscoveryCompletion:
                 return_value=ks,
             ),
             patch("openscientist.orchestrator.discovery.increment_ks_iteration") as mock_increment,
+            patch(
+                "openscientist.orchestrator.discovery.get_stop_request",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
             patch(
                 "openscientist.orchestrator.discovery._get_job_status",
                 new_callable=AsyncMock,
@@ -1591,7 +1606,7 @@ class TestReportGenerationPhase:
             patch.object(report, "build_report_prompt", return_value="R"),
             patch.object(report, "_save_report_transcript"),
             patch.object(report, "_ensure_report_written", return_value=True),
-            patch.object(report, "_try_generate_report_pdf", new=AsyncMock()) as pdf,
+            patch.object(report, "_write_report_html", new=AsyncMock()) as write_html,
             patch.object(report, "_begin_report_phase", new=AsyncMock()),
         ):
             outcome = await report._run_report_generation_phase(
@@ -1606,7 +1621,7 @@ class TestReportGenerationPhase:
                 "Q?",
             )
         assert outcome.success is True
-        pdf.assert_awaited_once()
+        write_html.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_phase_fails_when_report_never_written(self, tmp_path: Path):

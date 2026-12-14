@@ -38,6 +38,7 @@ from openscientist.webapp_components.components.common import (
     render_container_status_badge,
     render_dialog_actions,
     render_empty_state,
+    render_field_row,
     render_stat_badges,
     render_user_search,
 )
@@ -1292,7 +1293,7 @@ async def render_review_tokens_panel() -> None:
         # Create section
         with ui.card().classes("w-full"):
             ui.label("Create Review Token").classes("text-lg font-bold mb-2")
-            with ui.row().classes("w-full gap-4 items-center"):
+            with render_field_row():
                 label_input = ui.input(
                     label="Reviewer Label",
                     placeholder="e.g., Reviewer 1, Nature Review Panel",

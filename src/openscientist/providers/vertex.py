@@ -19,6 +19,7 @@ from openscientist.providers.base import (
     LlmUpstream,
     OmpModelCatalog,
     SetupQuestion,
+    UpstreamCredentialError,
     UpstreamSigning,
     env_from_pairs,
     month_start,
@@ -59,12 +60,16 @@ class GoogleAdcSigning(UpstreamSigning):
 
     def _access_token(self) -> str:
         from google.auth.credentials import TokenState
+        from google.auth.exceptions import RefreshError
         from google.auth.transport.requests import Request
 
         credentials = self._credentials
         with self._lock:
             if credentials.token_state != TokenState.FRESH:
-                credentials.refresh(Request())  # type: ignore[no-untyped-call]
+                try:
+                    credentials.refresh(Request())  # type: ignore[no-untyped-call]
+                except RefreshError as exc:
+                    raise UpstreamCredentialError(f"GCP access token failed: {exc}") from exc
             return str(credentials.token)
 
     def upstream_url(self, *, base_url: str, path: str, query: str) -> str:

@@ -15,7 +15,6 @@ from openscientist.artifact_packager import TRANSCRIPT_SUFFIX
 from openscientist.database.models import CostRecord
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import async_session_local
-from openscientist.exceptions import OpenScientistError
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import (
     build_consensus_prompt,
@@ -112,52 +111,22 @@ async def _recorded_run_environment(job_dir: Path) -> str | None:
     return run_environment_text(version_info)
 
 
-async def _try_generate_report_pdf(report_path: Path) -> None:
-    """Generate HTML and PDF from the markdown report.
+async def _write_report_html(report_path: Path) -> None:
+    """Write ``final_report.html`` from the markdown report. The PDF is
+    rendered on each download, so the report phase writes none."""
+    from openscientist.report.renderer import render_report_html
 
-    Falls back to fpdf2 if WeasyPrint is unavailable or fails.
-    """
-    job_dir = report_path.parent
-    html_path = job_dir / "final_report.html"
-    pdf_path = job_dir / "final_report.pdf"
-    run_environment = await _recorded_run_environment(job_dir)
-
-    try:
-        from openscientist.report.pdf import render_report_pdf
-        from openscientist.report.renderer import render_report_html
-
-        # Render HTML with file:// image paths (for WeasyPrint)
-        html_content = render_report_html(
+    html_path = report_path.parent / "final_report.html"
+    html_path.write_text(
+        render_report_html(
             report_path,
-            job_dir,
-            run_environment=run_environment,
+            report_path.parent,
+            run_environment=await _recorded_run_environment(report_path.parent),
             public_reader=True,
-        )
-        html_path.write_text(html_content, encoding="utf-8")
-        logger.info("HTML report written: %s", html_path)
-
-        await render_report_pdf(html_path, pdf_path, job_dir)
-        return
-
-    except Exception as exc:
-        logger.warning("WeasyPrint PDF generation failed, falling back to fpdf2: %s", exc)
-
-    try:
-        from openscientist.pdf_generator import markdown_to_pdf
-        from openscientist.report.processor import strip_figure_tags
-
-        raw_md = report_path.read_text(encoding="utf-8")
-        stripped = strip_figure_tags(raw_md)
-        stripped_path = job_dir / "_final_report_stripped.md"
-        stripped_path.write_text(stripped, encoding="utf-8")
-        try:
-            markdown_to_pdf(
-                stripped_path, pdf_path, add_footer=True, run_environment=run_environment
-            )
-        finally:
-            stripped_path.unlink(missing_ok=True)
-    except Exception as fallback_exc:
-        logger.warning("fpdf2 fallback also failed: %s", fallback_exc)
+        ),
+        encoding="utf-8",
+    )
+    logger.info("HTML report written: %s", html_path)
 
 
 # A weak model sometimes ends a turn without producing the deliverable (it
@@ -222,14 +191,18 @@ async def _run_report_turn(
     research_question: str,
     ks: KnowledgeState,
     description: str | None,
+    *,
+    ended_early: bool = False,
+    fresh_session: bool = False,
 ) -> tuple[IterationResult, bool]:
     """Run the report turn, re-asking until the model creates final_report.md.
 
     The turn continues the agent's existing session, because a weak model drops
     into chat mode when handed a large "write this" prompt as its first message.
-    A regeneration run, which has no prior session, starts one here. A turn
-    refused for overflowing the context retries in a fresh session, its outline
-    budgeted for half the context the job's last measured call carried.
+    A regeneration run, which has no prior session, starts one here, and so
+    does ``fresh_session`` after an interrupted turn. A turn refused for
+    overflowing the context retries in a fresh session, its outline budgeted
+    for half the context the job's last measured call carried.
     """
     report_path = job_dir / "final_report.md"
     # Snapshot the existing report's mtime (None if it does not exist) so a
@@ -249,12 +222,13 @@ async def _run_report_turn(
             file_write_tool=file_write_tool,
             context_window_tokens=budget_tokens,
             report_rules=report_rules,
+            ended_early=ended_early,
         )
 
     prompt = report_prompt()
     logger.info("Report generation turn (prompt: %d chars)", len(prompt))
 
-    result = await executor.run_iteration(prompt, reset_session=False)
+    result = await executor.run_iteration(prompt, reset_session=fresh_session)
     overflow: str | None = None
     for attempt in range(1, _MAX_REPORT_ATTEMPTS + 1):
         if _ensure_report_written(report_path, result, baseline_mtime_ns=baseline_mtime_ns):
@@ -292,6 +266,7 @@ async def _run_report_turn(
                 description=description,
                 file_write_tool=file_write_tool,
                 context_window_tokens=budget_tokens,
+                ended_early=ended_early,
             ),
             reset_session=False,
         )
@@ -338,10 +313,13 @@ async def _set_consensus_answer(
 
 
 async def _begin_report_phase(job_dir: Path) -> None:
-    """Move the job to generating_report, unless it stopped running meanwhile."""
+    """Move the job to generating_report, unless it stopped meanwhile. A report
+    regeneration starts there."""
     from openscientist.orchestrator.discovery import _DiscoveryCancelledError
 
-    if not await update_job_status(job_dir, "generating_report", allowed_from=("running",)):
+    if not await update_job_status(
+        job_dir, "generating_report", allowed_from=("running", "generating_report")
+    ):
         raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
 
 
@@ -350,13 +328,25 @@ async def _run_report_generation_phase(
     job_dir: Path,
     research_question: str,
     description: str | None = None,
+    *,
+    ended_early: bool = False,
+    fresh_session: bool = False,
 ) -> _ReportOutcome:
     """Run the report and consensus turns (each with bounded retries) and output
-    artifact handling, with the job in generating_report."""
+    artifact handling, with the job in generating_report.
+
+    ``ended_early`` tells the report that not every planned iteration ran, and
+    ``fresh_session`` starts it in a new agent session."""
     await _begin_report_phase(job_dir)
     ks = await KnowledgeState.load_from_database(job_dir.name)
     report_result, report_success = await _run_report_turn(
-        executor, job_dir, research_question, ks, description
+        executor,
+        job_dir,
+        research_question,
+        ks,
+        description,
+        ended_early=ended_early,
+        fresh_session=fresh_session,
     )
     _save_report_transcript(job_dir, report_result.transcript)
     report_path = job_dir / "final_report.md"
@@ -367,9 +357,9 @@ async def _run_report_generation_phase(
         await _set_consensus_answer(executor, job_dir, research_question)
 
         try:
-            await _try_generate_report_pdf(report_path)
-        except (ValueError, OSError, OpenScientistError) as exc:
-            logger.warning("PDF generation failed: %s", exc)
+            await _write_report_html(report_path)
+        except Exception as exc:
+            logger.warning("HTML report rendering failed: %s", exc)
 
     return _ReportOutcome(success=report_success, error=report_result.error)
 

@@ -7,6 +7,7 @@ calls via asyncio.run().
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from pathlib import Path
@@ -25,6 +26,7 @@ from openscientist.agent.factory import agent_class_for_provider_id, get_agent
 from openscientist.artifact_packager import ITERATION_LOG_FILE, TRANSCRIPT_SUFFIX
 from openscientist.database.models import JobDataFile
 from openscientist.database.models.job import Job as JobModel
+from openscientist.database.retry import is_connection_error
 from openscientist.database.session import async_session_local
 from openscientist.exceptions import OpenScientistError
 from openscientist.exec_broker_client import ask_budget
@@ -36,7 +38,9 @@ from openscientist.orchestrator.iteration import (
     _get_job_status,
     build_initial_prompt,
     build_iteration_prompt,
+    get_stop_request,
     increment_ks_iteration,
+    set_ks_iteration,
     update_job_status,
     wait_for_feedback_or_timeout,
 )
@@ -62,28 +66,137 @@ class _IterationFailedError(OpenScientistError, RuntimeError):
     """Raised when the agent reports an iteration turn as failed."""
 
 
-class _BudgetStopError(RuntimeError):
-    """Raised when the web's budget check says the job must stop iterating.
+_STOP_POLL_SECONDS = 5.0
+_INTERRUPT_GRACE_SECONDS = 30.0
 
-    ``note`` is the message the job ends with, naming the limit or why the
-    budget could not be checked.
+
+class _FinishEarlyError(RuntimeError):
+    """Raised when the job must stop iterating and write its report from the
+    findings so far, because it was asked to or reached a budget limit.
+
+    ``note`` is the stop note the job ends with. ``interrupted`` says a turn
+    was cut, so the report starts a fresh agent session.
     """
 
-    def __init__(self, note: str) -> None:
+    def __init__(self, note: str, *, interrupted: bool = False) -> None:
         super().__init__(note)
         self.note = note
+        self.interrupted = interrupted
 
 
-async def _check_budget_before_iteration(job_id: str) -> None:
-    """Ask the web whether the job may run its next iteration.
+def _stop_note(reason: str, completed: int, max_iterations: int, *, interrupted: bool) -> str:
+    """The stop note of a job asked to finish early for ``reason`` once
+    ``completed`` iterations ran, the next one cut when ``interrupted``."""
+    if completed == 0:
+        return f"{reason} before any of its {max_iterations} iterations completed."
+    note = f"{reason} after iteration {completed} of {max_iterations}"
+    if interrupted:
+        return f"{note}, interrupting iteration {completed + 1}."
+    return f"{note}."
+
+
+async def _rewind_counter(job_id: str, iteration: int) -> None:
+    """Move the counter, advanced to the unfinished ``iteration``, back to the
+    last iteration that ran. Iteration 1 stays, the counter's floor."""
+    if iteration > 1:
+        await set_ks_iteration(job_id, iteration - 1)
+
+
+async def _before_iteration(job_id: str, iteration: int, max_iterations: int) -> None:
+    """Finish early instead of starting ``iteration`` when the job was asked
+    to stop or the web's budget check refuses it, the request winning.
+
+    The counter, already advanced to ``iteration``, goes back to the
+    iterations that ran.
 
     Raises:
-        _BudgetStopError: A limit was reached, or the check could not be
-            answered in time, carrying the note the job ends with.
+        _FinishEarlyError: Carrying the note the job ends with.
     """
-    verdict = await ask_budget(job_id=job_id)
-    if not verdict.ok:
-        raise _BudgetStopError(verdict.message or "The budget could not be checked")
+    reason = await get_stop_request(job_id)
+    if reason is not None:
+        note = _stop_note(reason, iteration - 1, max_iterations, interrupted=False)
+    else:
+        verdict = await ask_budget(job_id=job_id)
+        if verdict.ok:
+            return
+        note = verdict.message or "The budget could not be checked"
+    await _rewind_counter(job_id, iteration)
+    raise _FinishEarlyError(note)
+
+
+async def _after_iteration(job_id: str, iteration: int, max_iterations: int) -> None:
+    """Close ``iteration``. A cancelled job stops, a job asked to stop with
+    iterations left finishes early before any feedback wait, and otherwise
+    the counter advances to the next iteration."""
+    await _assert_job_not_cancelled(job_id)
+    if iteration >= max_iterations:
+        return
+    reason = await get_stop_request(job_id)
+    if reason is not None:
+        raise _FinishEarlyError(_stop_note(reason, iteration, max_iterations, interrupted=False))
+    await increment_ks_iteration(job_id)
+
+
+async def _wait_for_stop_request(job_id: str) -> str:
+    """Why the job was asked to stop, once someone asks. A poll the database
+    misses delays the stop and never ends the turn."""
+    while True:
+        await asyncio.sleep(_STOP_POLL_SECONDS)
+        try:
+            reason = await get_stop_request(job_id)
+        except Exception as error:
+            if not is_connection_error(error):
+                raise
+            logger.warning("Job %s stop request unreadable, polling again: %s", job_id, error)
+            continue
+        if reason is not None:
+            return reason
+
+
+async def _run_turn(
+    executor: AbstractAgent[Provider],
+    prompt: str,
+    *,
+    reset_session: bool,
+    job_id: str,
+    iteration: int,
+    max_iterations: int,
+) -> IterationResult:
+    """Run the turn of ``iteration``, cutting it when the job is asked to stop.
+
+    A cut turn shuts the executor down, so no harness goes on working.
+
+    Raises:
+        _FinishEarlyError: The job was asked to stop during the turn.
+    """
+    turn = asyncio.ensure_future(executor.run_iteration(prompt, reset_session=reset_session))
+    watch = asyncio.ensure_future(_wait_for_stop_request(job_id))
+    try:
+        await asyncio.wait({turn, watch}, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        turn.cancel()
+        watch.cancel()
+        raise
+    if turn.done():
+        watch.cancel()
+        await asyncio.gather(watch, return_exceptions=True)
+        return turn.result()
+
+    turn.cancel()
+    await asyncio.wait({turn}, timeout=_INTERRUPT_GRACE_SECONDS)
+    if not turn.done():
+        logger.warning(
+            "Iteration %d did not end within %.0fs of its cut", iteration, _INTERRUPT_GRACE_SECONDS
+        )
+    elif not turn.cancelled() and (error := turn.exception()) is not None:
+        logger.warning("Iteration %d ended with %r as it was cut", iteration, error)
+    reason = watch.result()
+    logger.info("Iteration %d cut: %s", iteration, reason)
+    await executor.shutdown()
+    await _rewind_counter(job_id, iteration)
+    raise _FinishEarlyError(
+        _stop_note(reason, iteration - 1, max_iterations, interrupted=True), interrupted=True
+    )
 
 
 async def _reached_limit(job_id: str) -> str | None:
@@ -180,7 +293,7 @@ async def _check_turn_outcome(result: IterationResult, iteration: int, job_id: s
     if result.outcome is TurnOutcome.FAILED:
         limit = await _reached_limit(job_id)
         if limit is not None:
-            raise _BudgetStopError(limit)
+            raise _FinishEarlyError(limit)
         logger.error("Iteration %d failed: %s", iteration, result.error)
         raise _IterationFailedError(f"Iteration {iteration} failed: {result.error}")
     if result.outcome is TurnOutcome.TIMED_OUT:
@@ -252,8 +365,15 @@ async def _run_primary_discovery_loop(
     )
 
     logger.info("Iteration 1/%d: Starting session", max_iterations)
-    await _check_budget_before_iteration(job_id)
-    result = await executor.run_iteration(initial_prompt, reset_session=True)
+    await _before_iteration(job_id, 1, max_iterations)
+    result = await _run_turn(
+        executor,
+        initial_prompt,
+        reset_session=True,
+        job_id=job_id,
+        iteration=1,
+        max_iterations=max_iterations,
+    )
     await _check_turn_outcome(result, 1, job_id)
 
     await _sync_version_metadata(job_id)
@@ -265,9 +385,7 @@ async def _run_primary_discovery_loop(
         result=result,
         overwrite_log=True,
     )
-    if max_iterations > 1:
-        await increment_ks_iteration(job_id)
-    await _assert_job_not_cancelled(job_id)
+    await _after_iteration(job_id, 1, max_iterations)
 
     pending_feedback_result = await _wait_for_coinvestigate_feedback(
         job_dir,
@@ -286,7 +404,7 @@ async def _run_primary_discovery_loop(
 
     for iteration in range(2, max_iterations + 1):
         await _assert_job_not_cancelled(job_id)
-        await _check_budget_before_iteration(job_id)
+        await _before_iteration(job_id, iteration, max_iterations)
         ks = await KnowledgeState.load_from_database(job_id)
         if pending_feedback is None:
             pending_feedback = ks.get_feedback_for_iteration(iteration)
@@ -308,7 +426,14 @@ async def _run_primary_discovery_loop(
             "fresh session" if should_reset else "continuing",
         )
 
-        result = await executor.run_iteration(iteration_prompt, reset_session=should_reset)
+        result = await _run_turn(
+            executor,
+            iteration_prompt,
+            reset_session=should_reset,
+            job_id=job_id,
+            iteration=iteration,
+            max_iterations=max_iterations,
+        )
         await _check_turn_outcome(result, iteration, job_id)
         _append_iteration_artifacts(
             provenance_dir=provenance_dir,
@@ -317,9 +442,7 @@ async def _run_primary_discovery_loop(
             prompt=iteration_prompt,
             result=result,
         )
-        if iteration < max_iterations:
-            await increment_ks_iteration(job_id)
-        await _assert_job_not_cancelled(job_id)
+        await _after_iteration(job_id, iteration, max_iterations)
         pending_feedback_result = await _wait_for_coinvestigate_feedback(
             job_dir,
             investigation_mode,
@@ -369,6 +492,7 @@ async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:
         "use_hypotheses": bool(job.use_hypotheses),
         "investigation_mode": job.investigation_mode,
         "data_files": resolved_files,
+        "stop_note": getattr(job, "stop_note", None),
     }
 
 
@@ -381,9 +505,10 @@ async def _finalize_executor(executor: AbstractAgent[Provider]) -> None:
 
 
 async def _build_and_prepare_executor(
-    job_dir: Path, runtime: dict[str, Any]
+    job_dir: Path, runtime: dict[str, Any], status: str
 ) -> AbstractAgent[Provider]:
-    """Build the agent executor and run backend setup, marking the job running.
+    """Build the agent executor and run backend setup, once the job still
+    holds ``status``, the one the web started the run in.
 
     Shared by the full discovery run and the report-only regeneration path.
     The backend applies its runtime env and materialises the per-job workspace
@@ -398,8 +523,8 @@ async def _build_and_prepare_executor(
         data_files=all_data_files,
     )
     executor.apply_runtime_environment()
-    if not await update_job_status(job_dir, "running", allowed_from=("running",)):
-        raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer running")
+    if not await update_job_status(job_dir, status, allowed_from=(status,)):
+        raise _DiscoveryCancelledError(f"Job {job_dir.name} is no longer {status}")
     await executor.prepare_job_workspace(use_hypotheses=use_hypotheses)
     # Resolve the model's context window once per job, off the event loop (the
     # Ollama probe is blocking I/O). Cached on the agent for the report budget.
@@ -421,13 +546,14 @@ async def regenerate_report_async(job_dir: Path) -> dict[str, Any]:
     job_id = runtime["job_id"]
     logger.info("Regenerating report for job %s", job_id)
 
-    executor = await _build_and_prepare_executor(job_dir, runtime)
+    executor = await _build_and_prepare_executor(job_dir, runtime, "generating_report")
     try:
         report_outcome = await _run_report_generation_phase(
             executor=executor,
             job_dir=job_dir,
             research_question=runtime["research_question"],
             description=runtime.get("description"),
+            ended_early=runtime.get("stop_note") is not None,
         )
         report_outcome = await _explained(job_id, report_outcome)
         final_status = await _persist_final_status(job_dir, report_outcome)
@@ -488,17 +614,18 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
     job_id = runtime["job_id"]
     logger.info("Starting discovery for job %s (mode=%s)", job_id, runtime["investigation_mode"])
 
-    executor = await _build_and_prepare_executor(job_dir, runtime)
+    executor = await _build_and_prepare_executor(job_dir, runtime, "running")
     logger.info("Created agent executor for job %s", job_id)
 
     provenance_dir = job_dir / "provenance"
     provenance_dir.mkdir(parents=True, exist_ok=True)
     log_file = job_dir / ITERATION_LOG_FILE
 
-    # A budget limit (or a check the web could not answer in time) stops the
-    # iterations but not the report, so the note is captured and the report
-    # phase still runs.
+    # A budget limit, a check the web could not answer in time, or a request
+    # to stop ends the iterations but not the report, so the note is captured
+    # and the report phase still runs.
     stop_note: str | None = None
+    interrupted = False
     try:
         try:
             await _run_primary_discovery_loop(
@@ -508,14 +635,17 @@ async def run_discovery_async(job_dir: Path) -> dict[str, Any]:
                 provenance_dir=provenance_dir,
                 log_file=log_file,
             )
-        except _BudgetStopError as stopped:
+        except _FinishEarlyError as stopped:
             stop_note = stopped.note
-            logger.info("Discovery stopped at a budget limit for job %s: %s", job_id, stopped.note)
+            interrupted = stopped.interrupted
+            logger.info("Discovery for job %s finishes early: %s", job_id, stopped.note)
         report_outcome = await _run_report_generation_phase(
             executor=executor,
             job_dir=job_dir,
             research_question=runtime["research_question"],
             description=runtime.get("description"),
+            ended_early=stop_note is not None,
+            fresh_session=interrupted,
         )
         report_outcome = await _explained(job_id, report_outcome)
         final_status = await _persist_final_status(job_dir, report_outcome, stop_note=stop_note)

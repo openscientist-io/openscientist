@@ -14,6 +14,7 @@ from openscientist.settings import (
     FileSettings,
     PhenixSettings,
     ProviderSettings,
+    ReportPdfSettings,
     clear_settings_cache,
     get_settings,
     phenix_installation_ok,
@@ -608,6 +609,42 @@ class TestAuthSettings:
             )
         assert "ORCID_CLIENT_ID" in str(exc_info.value)
 
+    @pytest.mark.parametrize(
+        "missing",
+        ["OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"],
+    )
+    def test_oidc_requires_issuer_id_and_secret_together(self, missing: str):
+        """An OIDC login needs its issuer, client id and client secret together."""
+        values: dict[str, str | None] = {
+            "OIDC_ISSUER_URL": "https://sso.example.org/realms/science",
+            "OIDC_CLIENT_ID": "openscientist",
+            "OIDC_CLIENT_SECRET": "oidc-secret",
+        }
+        values[missing] = None
+        with pytest.raises(ValidationError) as exc_info:
+            AuthSettings.model_validate(values)
+        assert missing in str(exc_info.value)
+
+    def test_oidc_refuses_a_plain_http_issuer_off_this_machine(self):
+        """The client secret travels to the issuer, so a remote one needs https."""
+        with pytest.raises(ValidationError) as exc_info:
+            AuthSettings(
+                OIDC_ISSUER_URL="http://sso.example.org/realms/science",
+                OIDC_CLIENT_ID="openscientist",
+                OIDC_CLIENT_SECRET="oidc-secret",
+            )
+        assert "OIDC_ISSUER_URL" in str(exc_info.value)
+
+    def test_oidc_accepts_a_plain_http_issuer_on_this_machine(self):
+        """A Keycloak on localhost serves development over plain http."""
+        settings = AuthSettings(
+            OIDC_ISSUER_URL="http://localhost:8180/realms/science",
+            OIDC_CLIENT_ID="openscientist",
+            OIDC_CLIENT_SECRET="oidc-secret",
+        )
+        assert settings.is_oauth_configured is True
+        assert settings.oidc_display_name == "Single sign-on"
+
     def test_bootstrap_admin_emails_parses_and_normalizes(self):
         """BOOTSTRAP_ADMIN_EMAILS parses comma-separated emails into normalized set."""
         settings = AuthSettings(
@@ -890,3 +927,27 @@ class TestGetSettings:
         settings2 = get_settings()
         # Different instances (but same values)
         assert settings1 is not settings2
+
+
+class TestReportPdfSettings:
+    @pytest.mark.parametrize(
+        ("retired", "replacement"),
+        [
+            ("OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB", "OPENSCIENTIST_REPORT_PDF_MEMORY_MB"),
+            ("OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS", "OPENSCIENTIST_REPORT_PDF_CPU_SECONDS"),
+            (
+                "OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS",
+                "OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS",
+            ),
+            (
+                "OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT",
+                "OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT",
+            ),
+        ],
+    )
+    def test_a_retired_public_pdf_variable_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, retired: str, replacement: str
+    ) -> None:
+        monkeypatch.setenv(retired, "4")
+        with pytest.raises(ValidationError, match=f"{retired}.*{replacement}"):
+            ReportPdfSettings()
