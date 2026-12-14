@@ -10,8 +10,14 @@ from pathlib import Path
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _DIGEST_REFERENCE = re.compile(r"^[^@\s]+@(sha256:[0-9a-f]{64})$")
-#: A DNS-1123 label, the shape of a namespace and of a claim name.
+#: A DNS-1123 label, the shape of a namespace.
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+#: A DNS-1123 subdomain, the shape of a claim name.
+_DNS_SUBDOMAIN = re.compile(
+    r"^(?=.{1,253}$)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+)
+#: A label value, which every Job carries the instance id as.
+_LABEL_VALUE = re.compile(r"^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
 
 
 class ConfigError(Exception):
@@ -53,10 +59,10 @@ def _digests(env: Mapping[str, str], key: str) -> frozenset[str]:
     return frozenset(entries)
 
 
-def _dns_label(env: Mapping[str, str], key: str) -> str:
+def _matching(env: Mapping[str, str], key: str, pattern: re.Pattern[str], shape: str) -> str:
     value = _require(env, key)
-    if not _DNS_LABEL.match(value):
-        raise ConfigError(f"{key} is not a Kubernetes object name")
+    if not pattern.match(value):
+        raise ConfigError(f"{key} is not {shape}")
     return value
 
 
@@ -98,9 +104,10 @@ class KubernetesRuntime:
         for key in ("AGENT_IMAGE", "EXECUTOR_IMAGE"):
             if reference_digest(_require(env, key)) is None:
                 raise ConfigError(f"{key} must be a reference by digest, repo@sha256:...")
+        _matching(env, "LAUNCHER_INSTANCE_ID", _LABEL_VALUE, "a Kubernetes label value")
         return cls(
-            namespace=_dns_label(env, "JOBS_NAMESPACE"),
-            claim=_dns_label(env, "JOBS_CLAIM"),
+            namespace=_matching(env, "JOBS_NAMESPACE", _DNS_LABEL, "a Kubernetes namespace name"),
+            claim=_matching(env, "JOBS_CLAIM", _DNS_SUBDOMAIN, "a Kubernetes claim name"),
             pending_timeout_seconds=pending_timeout_seconds,
         )
 

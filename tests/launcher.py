@@ -263,6 +263,41 @@ class KubernetesCluster:
         self._pushed[tag] = reference
         return reference
 
+    def warm(self, docker_client: docker.DockerClient, tags: list[str], seconds: float) -> None:
+        """Pull the images onto every node, so no run's deadline counts a pull."""
+        references = [self.push(docker_client, tag) for tag in tags]
+        nodes = api_call(self.core.list_node)["items"]
+        names = []
+        for number, node in enumerate(nodes):
+            name = f"warm-{number}"
+            api_call(
+                self.core.create_namespaced_pod,
+                self.namespace,
+                {
+                    "metadata": {"name": name},
+                    "spec": {
+                        "nodeName": node["metadata"]["name"],
+                        "restartPolicy": "Never",
+                        "containers": [
+                            {"name": f"image-{index}", "image": reference, "command": ["true"]}
+                            for index, reference in enumerate(references)
+                        ],
+                    },
+                },
+            )
+            names.append(name)
+        deadline = time.monotonic() + seconds
+        for name in names:
+            while (
+                phase := api_call(self.core.read_namespaced_pod, name, self.namespace)[
+                    "status"
+                ].get("phase")
+            ) != "Succeeded":
+                if phase == "Failed" or time.monotonic() > deadline:
+                    raise RuntimeError(f"warming the node with pod {name} ended {phase}")
+                time.sleep(1)
+            api_call(self.core.delete_namespaced_pod, name, self.namespace)
+
     def claim(self, jobs_root: Path) -> str:
         """A claim bound to a hostPath volume of ``jobs_root``, which the
         cluster's nodes see at the same path."""

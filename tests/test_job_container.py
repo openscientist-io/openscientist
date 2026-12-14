@@ -704,6 +704,24 @@ class TestJobContainerRunner:
         assert exit_code is ContainerGone.GONE
         mock_warning.assert_not_called()
 
+    def test_get_exit_code_reports_a_run_that_ended_without_an_exit_code(self):
+        runner, client = _runner_with_client()
+        client.list_containers.return_value = [_listed_entry({})]
+        client.inspect.return_value = {"status": "dead", "exit_code": None}
+        assert runner.get_exit_code("job-123") is ContainerGone.DEAD
+
+    def test_get_exit_code_reports_an_agent_image_the_node_cannot_pull(self):
+        runner, client = _runner_with_client()
+        client.list_containers.return_value = [_listed_entry({})]
+        launcher = LauncherClient("/unused.sock")
+        client.inspect.side_effect = launcher.inspect
+        response = httpx.Response(409, json={"error": "image_missing: agent@sha256:0"})
+        try:
+            with patch("httpx.Client.request", return_value=response):
+                assert runner.get_exit_code("job-123") is ContainerGone.IMAGE_MISSING
+        finally:
+            launcher._http.close()
+
     def test_get_exit_code_reports_a_container_the_launcher_does_not_list(self):
         runner, client = _runner_with_client()
         client.list_containers.return_value = []

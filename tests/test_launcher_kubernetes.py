@@ -107,11 +107,17 @@ class TestConfiguration:
             ("JOBS_NAMESPACE", "Jobs_Namespace"),
             ("JOBS_CLAIM", "-jobs"),
             ("JOBS_PENDING_TIMEOUT_SECONDS", "0"),
+            ("LAUNCHER_INSTANCE_ID", "a" * 64),
+            ("LAUNCHER_INSTANCE_ID", "team/launcher"),
         ],
     )
     def test_malformed_settings_are_refused(self, jobs_root: Path, key: str, value: str) -> None:
         with pytest.raises(ConfigError, match=key):
             _config(jobs_root, **{key: value})
+
+    def test_a_claim_name_may_hold_dots(self, jobs_root: Path) -> None:
+        _cfg, runtime = _config(jobs_root, JOBS_CLAIM="jobs.openscientist")
+        assert runtime.claim == "jobs.openscientist"
 
     def test_phenix_is_never_mounted(self, jobs_root: Path) -> None:
         cfg, _runtime = _config(jobs_root, PHENIX_HOST_PATH="/srv/phenix")
@@ -190,7 +196,18 @@ def _job(created: datetime, **spec: object) -> dict[str, Any]:
 
 
 def _pod(phase: str, **state: dict[str, Any]) -> dict[str, Any]:
-    return {"status": {"phase": phase, "containerStatuses": [{"name": "run", "state": state}]}}
+    return {
+        "metadata": {},
+        "status": {"phase": phase, "containerStatuses": [{"name": "run", "state": state}]},
+    }
+
+
+def _deleting(pod: dict[str, Any]) -> dict[str, Any]:
+    return {**pod, "metadata": {"deletionTimestamp": NOW.isoformat()}}
+
+
+def _failed(job: dict[str, Any], **status: object) -> dict[str, Any]:
+    return {**job, "status": status}
 
 
 RECENT = NOW - timedelta(seconds=10)
@@ -218,11 +235,19 @@ class TestClassify:
             (_job(RECENT), _pod("Failed"), Observed(Phase.DEAD)),
             (_job(RECENT), _pod("Unknown"), Observed(Phase.DEAD)),
             (_job(RECENT, suspend=True), _pod("Running"), Observed(Phase.DEAD)),
+            (_failed(_job(RECENT), failed=1), None, Observed(Phase.DEAD)),
             (
-                {**_job(RECENT), "status": {"failed": 1}},
+                _failed(_job(OLD), uncountedTerminatedPods={"failed": ["uid"]}),
                 None,
                 Observed(Phase.DEAD),
             ),
+            (_job(OLD), _deleting(_pod("Running", running={})), Observed(Phase.DEAD)),
+            (
+                _job(RECENT),
+                _deleting(_pod("Failed", terminated={"exitCode": 143})),
+                Observed(Phase.DEAD),
+            ),
+            (_failed(_job(OLD), failed=1), _pod("Running", running={}), Observed(Phase.DEAD)),
         ],
         ids=[
             "no-pod-yet",
@@ -235,6 +260,10 @@ class TestClassify:
             "node-lost",
             "suspended",
             "pod-gone-job-failed",
+            "pod-gone-failure-not-yet-counted",
+            "running-pod-being-deleted",
+            "pod-ended-by-its-deletion",
+            "job-failed-under-a-silent-node",
         ],
     )
     def test_phase(

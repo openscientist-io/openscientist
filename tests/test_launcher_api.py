@@ -116,9 +116,14 @@ def launcher_backend(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="module")
-def kubernetes_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[KubernetesCluster]:
+def kubernetes_cluster(
+    tmp_path_factory: pytest.TempPathFactory,
+    docker_client: docker.DockerClient,
+    test_agent_image: str,
+) -> Iterator[KubernetesCluster]:
     cluster = KubernetesCluster(tmp_path_factory.mktemp("kubernetes"))
     try:
+        cluster.warm(docker_client, [test_agent_image, EXECUTOR_IMAGE], seconds=1200)
         yield cluster
     finally:
         cluster.close()
@@ -184,6 +189,7 @@ def _kubernetes_launcher(
 ) -> Iterator[Launcher]:
     """A Kubernetes launcher on its own claim of ``jobs_root``, as ``account``."""
     env = cluster.launcher_env(docker_client, jobs_root, agent_image=TEST_IMAGE, account=account)
+    claim = env["JOBS_CLAIM"]
     env.update(overrides)
     try:
         started = Launcher.start(
@@ -194,7 +200,7 @@ def _kubernetes_launcher(
         finally:
             started.close()
     finally:
-        cluster.release(env["JOBS_CLAIM"])
+        cluster.release(claim)
 
 
 @pytest.fixture()
@@ -1811,24 +1817,165 @@ class TestKubernetes:
             assert self._job(kubernetes_cluster, name)["spec"]["suspend"] is True
             assert client.post(f"/v1/containers/{name}/remove").status_code == 200
 
+    @pytest.mark.parametrize("grace_period_seconds", [0, None], ids=["forced", "graceful"])
     def test_a_run_whose_pod_is_lost_is_dead(
-        self, launcher: Launcher, kubernetes_cluster: KubernetesCluster
+        self,
+        launcher: Launcher,
+        kubernetes_cluster: KubernetesCluster,
+        grace_period_seconds: int | None,
     ) -> None:
-        """Deleting the running pod stands in for losing its node."""
+        """Deleting the running pod stands in for losing its node. A graceful
+        deletion ends the run while its pod still terminates, as an eviction
+        or a drain does."""
         with launcher.client() as client:
             create = client.post("/v1/containers/agent", json=_agent_body())
             assert create.status_code == 200, create.text
             name = create.json()["name"]
             _await_status(client, name, "running")
+            selector = f"batch.kubernetes.io/job-name={name}"
             api_call(
                 kubernetes_cluster.core.delete_collection_namespaced_pod,
                 kubernetes_cluster.namespace,
-                label_selector=f"batch.kubernetes.io/job-name={name}",
-                grace_period_seconds=0,
+                label_selector=selector,
+                grace_period_seconds=grace_period_seconds,
             )
-            _await_status(client, name, "dead", seconds=60)
+            _await_status(client, name, "dead", seconds=5 if grace_period_seconds is None else 60)
             assert client.get(f"/v1/containers/{name}").json()["exit_code"] is None
+            if grace_period_seconds is None:
+                pods = api_call(
+                    kubernetes_cluster.core.list_namespaced_pod,
+                    kubernetes_cluster.namespace,
+                    label_selector=selector,
+                )["items"]
+                assert [pod["metadata"].get("deletionTimestamp") is not None for pod in pods] == [
+                    True
+                ]
             assert client.post(f"/v1/containers/{name}/remove").status_code == 200
+
+    def test_stop_refuses_a_timeout_other_than_the_grace_period(self, launcher: Launcher) -> None:
+        with launcher.client() as client:
+            create = client.post("/v1/containers/agent", json=_agent_body())
+            assert create.status_code == 200, create.text
+            name = create.json()["name"]
+            stop = client.post(f"/v1/containers/{name}/stop", json={"timeout_seconds": 5})
+            assert stop.status_code == 400, stop.text
+            assert "timeout_seconds must be 10" in stop.json()["error"]
+            assert client.post(f"/v1/containers/{name}/remove").status_code == 200
+
+    def test_stopping_a_run_still_pending_ends_it(
+        self,
+        kubernetes_cluster: KubernetesCluster,
+        docker_client: docker.DockerClient,
+        test_agent_image: str,
+        jobs_root: Path,
+    ) -> None:
+        with (
+            _kubernetes_launcher(
+                kubernetes_cluster,
+                docker_client,
+                jobs_root,
+                LAUNCHER_AGENT_PLATFORM="linux/s390x",
+            ) as launcher,
+            launcher.client() as client,
+        ):
+            create = client.post("/v1/containers/agent", json=_agent_body())
+            assert create.status_code == 200, create.text
+            name = create.json()["name"]
+            assert client.get(f"/v1/containers/{name}").json()["status"] == "created"
+            assert client.post(f"/v1/containers/{name}/stop", json={}).status_code == 200
+            assert client.get(f"/v1/containers/{name}").json() == {
+                "status": "dead",
+                "exit_code": None,
+            }
+            assert self._job(kubernetes_cluster, name)["spec"]["suspend"] is True
+            assert client.post(f"/v1/containers/{name}/remove").status_code == 200
+
+    def test_an_executor_pending_past_the_bound_fails(
+        self,
+        kubernetes_cluster: KubernetesCluster,
+        docker_client: docker.DockerClient,
+        test_agent_image: str,
+        jobs_root: Path,
+    ) -> None:
+        """A claim no volume binds holds the pod back from every node."""
+        out_dir = jobs_root / JOB_ID / "out"
+        out_dir.mkdir()
+        body = {
+            "job_id": JOB_ID,
+            "timeout_seconds": 60,
+            "memory_mib": 512,
+            "cpu": 0.25,
+            "airgapped": True,
+            "input": {
+                "code": "print(1)",
+                "language": "python",
+                "data_path": None,
+                "output_dir": str(out_dir),
+                "timeout": 30,
+                "description": "",
+                "iteration": 0,
+                "data_files": [],
+            },
+        }
+        with (
+            _kubernetes_launcher(
+                kubernetes_cluster,
+                docker_client,
+                jobs_root,
+                JOBS_CLAIM="jobs-unbound",
+                JOBS_PENDING_TIMEOUT_SECONDS="5",
+            ) as launcher,
+            launcher.client() as client,
+        ):
+            started = time.monotonic()
+            response = client.post("/v1/exec", json=body, timeout=60)
+            assert time.monotonic() - started < 30
+            assert response.status_code == 502, response.text
+            assert "JOBS_PENDING_TIMEOUT_SECONDS" in response.json()["error"]
+            jobs = api_call(
+                kubernetes_cluster.batch.list_namespaced_job,
+                kubernetes_cluster.namespace,
+                label_selector="openscientist.type=executor",
+            )["items"]
+            assert all(job["metadata"].get("deletionTimestamp") for job in jobs)
+
+    def test_the_reserve_stops_running_and_pending_runs(
+        self,
+        launcher: Launcher,
+        kubernetes_cluster: KubernetesCluster,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("KUBECONFIG", launcher.env["KUBECONFIG"])
+        server = Server(LauncherConfig.from_env(launcher.env))
+        pending_server = Server(
+            LauncherConfig.from_env({**launcher.env, "LAUNCHER_AGENT_PLATFORM": "linux/s390x"})
+        )
+        running = str(server.create_agent(_agent_body())["id"])
+        pending = str(pending_server.create_agent(_agent_body(mode="chat", chat_turn="hi"))["id"])
+        try:
+            deadline = time.monotonic() + 60
+            while server.inspect(running)["status"] != "running":
+                assert time.monotonic() < deadline, "the agent never ran"
+                time.sleep(0.2)
+            assert server.inspect(pending)["status"] == "created"
+            monkeypatch.setattr(
+                os,
+                "statvfs",
+                lambda path: os.statvfs_result((4096, 4096, 1, 0, 0, 1, 1, 1, 0, 255)),
+            )
+            server.enforce_storage_reserve()
+            for ref in (running, pending):
+                with pytest.raises(ApiError, match="jobs filesystem"):
+                    server.inspect(ref)
+                with pytest.raises(ApiError, match="jobs filesystem"):
+                    server.wait(ref, b'{"timeout_seconds": 30}')
+                assert pending_server.wait(ref, b'{"timeout_seconds": 30}')["timeout"] is False
+            assert self._job(kubernetes_cluster, pending)["spec"]["suspend"] is True
+        finally:
+            for ref in (running, pending):
+                server.remove(ref)
+            server.close()
+            pending_server.close()
 
     def test_foreign_jobs_get_uniform_404(
         self, launcher: Launcher, kubernetes_cluster: KubernetesCluster

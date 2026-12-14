@@ -74,6 +74,9 @@ _WATCH_SLICE_SECONDS = 5
 #: How long a stopped pod may take past its grace period to end, and a removed
 #: Job past its pod's grace period to go.
 _SETTLE_SECONDS = 30
+#: Connect and read bounds of every API call, so a connection a load balancer
+#: dropped without a word fails instead of holding its worker thread.
+_REQUEST_TIMEOUT = (5, 30)
 
 
 class Phase(enum.Enum):
@@ -127,6 +130,9 @@ def _job_finished(job: Obj) -> bool:
     status = job.get("status", {})
     if status.get("failed") or status.get("succeeded"):
         return True
+    uncounted = status.get("uncountedTerminatedPods", {})
+    if uncounted.get("failed") or uncounted.get("succeeded"):
+        return True
     return any(
         condition.get("type") in {"Failed", "Complete"} and condition.get("status") == "True"
         for condition in status.get("conditions", [])
@@ -143,12 +149,18 @@ def classify(job: Obj, pod: Obj | None, now: datetime, pending_timeout_seconds: 
     if job["spec"].get("suspend"):
         return Observed(Phase.DEAD, ended=ended)
     if pod is not None:
+        if pod.get("metadata", {}).get("deletionTimestamp"):
+            # Evicted, drained or deleted with its node, so the run cannot finish.
+            return Observed(Phase.DEAD)
         phase = pod.get("status", {}).get("phase")
         if phase in {"Succeeded", "Failed"}:
             terminated = _container_state(pod, "terminated")
             if terminated is None:
                 return Observed(Phase.DEAD)
             return Observed(Phase.EXITED, int(terminated["exitCode"]))
+        if _job_finished(job):
+            # The Job gave up on a pod its node no longer reports on.
+            return Observed(Phase.DEAD)
         if phase == "Running":
             return Observed(Phase.RUNNING)
         if phase != "Pending":
@@ -213,7 +225,7 @@ def _body(
 ) -> bytes:
     """One API call's raw answer, a status in ``absent`` raising the uniform 404."""
     with _translated(absent):
-        response = call(*args, _preload_content=False, **kwargs)
+        response = call(*args, _preload_content=False, _request_timeout=_REQUEST_TIMEOUT, **kwargs)
     data: bytes = response.data
     return data
 
@@ -244,6 +256,7 @@ def _api_client() -> k8s.ApiClient:
     except k8s_config.ConfigException:
         k8s_config.load_kube_config(client_configuration=configuration)
     configuration.connection_pool_maxsize = _POOL_SIZE
+    configuration.keep_alive = True
     return k8s.ApiClient(configuration)
 
 
@@ -339,12 +352,16 @@ class KubernetesBackend:
                 label_selector=f"{_JOB_NAME_LABEL}={name}",
                 resource_version=resource_version,
                 timeout_seconds=max(1, min(_WATCH_SLICE_SECONDS, int(seconds))),
+                _request_timeout=(_REQUEST_TIMEOUT[0], _WATCH_SLICE_SECONDS + 5),
             ):
                 return
         except ApiException as exc:
             # An expired resource version only means reading the pods again.
             if exc.status != 410:
                 raise _api_failure(exc) from exc
+        except urllib3.exceptions.ReadTimeoutError:
+            # A silent stream is read again, as at the end of a slice.
+            return
         except urllib3.exceptions.HTTPError as exc:
             raise runtime_error(exc) from exc
         finally:
