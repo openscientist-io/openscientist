@@ -49,10 +49,7 @@ from openscientist.webapp_components.components.job_table import (
     render_status_cell_slot,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.components.queue import (
-    queue_explanation,
-    queue_place_label,
-)
+from openscientist.webapp_components.components.queue import queue_explanation
 from openscientist.webapp_components.utils import session_checked_timer
 
 logger = logging.getLogger(__name__)
@@ -228,10 +225,10 @@ async def _queue_standings(
 def _queue_cells(standing: QueueStanding | None, show_costs: bool) -> dict[str, object]:
     if standing is None:
         return {}
-    return {
-        "queue_place": queue_place_label(standing),
-        "queue_note": queue_explanation(standing, show_costs),
-    }
+    cells: dict[str, object] = {"queue_note": queue_explanation(standing, show_costs)}
+    if standing.wait is not None:
+        cells["queue_wait"] = standing.wait.figure
+    return cells
 
 
 def _owned_rows(

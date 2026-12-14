@@ -141,7 +141,7 @@ async def _set_reason(test_engine: AsyncEngine, job_id: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_queued_job_page_says_it_waits_for_a_slot_and_its_place(
+async def test_a_queued_job_page_says_it_waits_for_a_slot_without_its_place(
     database: Forwarder, line: _Line, served_page: ServedPage
 ) -> None:
     client, _ = await served_page(
@@ -151,8 +151,6 @@ async def test_a_queued_job_page_says_it_waits_for_a_slot_and_its_place(
         "Waiting to start",
         "Waiting for a free slot.",
         "Push notification when it starts",
-        "1",
-        "job ahead",
         "1 of 1",
         "slots busy",
         FAIR_SHARE_NOTE,
@@ -175,21 +173,21 @@ async def test_a_budget_held_job_page_keeps_its_reason_badge_and_explains_the_ho
     assert f"Waiting on: {_REASON}" in _labels(client)
     lines = _card_lines(client)
     assert lines[1] == f"The queue waits on a budget limit. {_REASON}"
-    assert lines[lines.index("in line") - 1] == "Next"
 
 
 @pytest.mark.asyncio
-async def test_the_jobs_list_shows_a_queued_jobs_place_and_why(
+async def test_the_jobs_list_explains_a_queued_job_without_its_place(
     database: Forwarder, line: _Line, served_page: ServedPage
 ) -> None:
     client, _ = await served_page(line.owner_token, jobs_page, lambda c: None)
     with client:
         tables = [e for e in client.elements.values() if isinstance(e, ui.table)]
     (row,) = (row for table in tables for row in table.rows if row["job_id"] == line.owned)
-    assert row["queue_place"] == "1 job ahead"
-    assert row["queue_note"][:2] == [
+    assert "queue_wait" not in row
+    assert row["queue_note"] == [
         "Waiting for a free slot.",
-        "1 job ahead, 1 of 1 slots busy.",
+        "1 of 1 slots busy.",
+        FAIR_SHARE_NOTE,
     ]
 
 
@@ -275,6 +273,7 @@ async def test_recent_runs_give_a_rough_wait_on_the_page_and_in_the_list(
         with listed:
             tables = [e for e in listed.elements.values() if isinstance(e, ui.table)]
         (row,) = (row for table in tables for row in table.rows if row["job_id"] == line.owned)
+        assert row["queue_wait"] in _card_lines(client)
         assert row["queue_note"][-1].startswith("Recent run times suggest it starts ")
     finally:
         async with AsyncSession(test_engine) as db:
@@ -302,16 +301,15 @@ async def test_the_card_follows_the_queue_and_leaves_once_the_job_starts(
         patched.setattr(job_queue, "read_queue", _failing_read)
         with client:
             await tick()
-    assert "job ahead" in _card_lines(client)
+    assert "Waiting for a free slot." in _card_lines(client)
     with client:
         await tick()
-    assert "job ahead" in _card_lines(client)
+    assert "Waiting for a free slot." in _card_lines(client)
 
-    await _set_status(test_engine, line.ahead, "completed")
+    await _set_reason(test_engine, line.ahead)
     with client:
         await tick()
-    lines = _card_lines(client)
-    assert lines[lines.index("in line") - 1] == "Next"
+    assert _card_lines(client)[1] == f"The queue waits on a budget limit. {_REASON}"
 
     await _set_status(test_engine, line.owned, "running")
     with client:
@@ -333,7 +331,7 @@ async def test_a_job_page_whose_queue_cannot_be_read_still_loads(
 
 
 @pytest.mark.asyncio
-async def test_the_jobs_list_loads_without_places_when_the_queue_cannot_be_read(
+async def test_the_jobs_list_loads_without_queue_notes_when_the_queue_cannot_be_read(
     database: Forwarder, line: _Line, served_page: ServedPage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(jobs_list, "read_queue", _failing_read)
@@ -341,7 +339,7 @@ async def test_the_jobs_list_loads_without_places_when_the_queue_cannot_be_read(
     with client:
         tables = [e for e in client.elements.values() if isinstance(e, ui.table)]
     (row,) = (row for table in tables for row in table.rows if row["job_id"] == line.owned)
-    assert "queue_place" not in row
+    assert "queue_note" not in row
 
 
 @pytest.mark.asyncio
