@@ -47,6 +47,7 @@ _HOST_LOGINS = ("CODEX_AUTH_HOST_PATH", "OMP_AUTH_HOST_PATH")
 
 #: The combinations the web refuses before it asks for any launch.
 _REFUSED = {("openai", "omp", True)}
+_UPLOADED_KEY = "google_application_credentials_json"
 
 
 def _filled_value(name: str, annotation: object, tmp_path: Path) -> str:
@@ -70,7 +71,8 @@ def _fill_every_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     # A harness export the Settings model would parse as its agent section.
     monkeypatch.delenv("AGENT", raising=False)
     for name, field in ProviderSettings.model_fields.items():
-        if field.alias and name not in {"provider_id", "harness"}:
+        # The env may not hold an uploaded service account key, so startup refuses it.
+        if field.alias and name not in {"provider_id", "harness", _UPLOADED_KEY}:
             monkeypatch.setenv(field.alias, _filled_value(name, field.annotation, tmp_path))
     monkeypatch.setenv("OPENSCIENTIST_CODEX_TURN_TIMEOUT", "1800")
     monkeypatch.setenv("OPENSCIENTIST_HOST_PROJECT_DIR", str(tmp_path / "project"))

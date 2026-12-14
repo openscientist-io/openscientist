@@ -21,6 +21,8 @@ from openscientist.database.models import (
     ModelProfileChoice,
     User,
 )
+from openscientist.providers import provider_for
+from openscientist.providers.base import LLM_PROXY_URL_ENV
 from openscientist.settings import ModelProfile, ProviderSettings, model_profile
 from openscientist.stored_model_profiles import profile_fields
 from openscientist.webapp_components.pages import models_section
@@ -31,6 +33,7 @@ from openscientist.webapp_components.pages.models_section import (
 from openscientist.webapp_components.utils import permissions
 from openscientist.webapp_components.utils.permissions import AdminAccess
 from tests.helpers import fake_admin_session
+from tests.test_provider_vertex import service_account_key, token_endpoint
 
 _KEYED = ModelProfile(
     id="keyed",
@@ -292,7 +295,7 @@ async def test_with_the_floor_set_no_profile_can_be_created(
 @pytest.mark.parametrize(
     ("profile_id", "creating", "provider_id", "refusal"),
     [
-        ("vertexed", True, "vertex", "Profiles created here cannot use the vertex provider."),
+        ("unknown", True, "olama", "Profiles created here cannot use the olama provider."),
         ("missing", False, "cborg", "Unknown model profile: missing"),
     ],
 )
@@ -372,3 +375,133 @@ async def test_a_signed_out_caller_cannot_save_a_profile(
     monkeypatch.setattr(models_section, "is_current_user_admin", lambda: False)
     assert await _create_gateway() == (False, "You are not authorized to save settings.")
     assert await db_session.get(AdminModelProfile, "gateway") is None
+
+
+_KEY_VARIABLE = "GOOGLE_APPLICATION_CREDENTIALS_JSON"
+_VERTEX_FIELDS = {
+    "ANTHROPIC_VERTEX_PROJECT_ID": "my-project",
+    "GCP_BILLING_ACCOUNT_ID": "012345-ABCDEF",
+    "CLOUD_ML_REGION": "us-east5",
+}
+
+
+@pytest.fixture
+def web_without_a_key_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(LLM_PROXY_URL_ENV, raising=False)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+
+
+async def _save_vertex(*, creating: bool, key: str = "") -> tuple[bool, str]:
+    return await save_stored_model_profile(
+        AdminAccess(),
+        "gcp",
+        creating=creating,
+        label="GCP",
+        provider_id="vertex",
+        models=["claude-sonnet-4-5@20250929"],
+        values=_VERTEX_FIELDS | {_KEY_VARIABLE: key},
+    )
+
+
+def _proxy_bearer(profile_id: str) -> str:
+    profile = model_profile(profile_id)
+    assert profile is not None
+    upstream = provider_for(profile.settings).llm_upstream()
+    assert upstream is not None
+    headers = upstream.signing.credential_headers(method="POST", path="/x", query="", body=b"{}")
+    return headers["authorization"]
+
+
+def test_the_vertex_form_asks_for_the_key_in_place_of_its_path() -> None:
+    assert [(q.env, q.kind) for q in profile_fields("vertex")] == [
+        ("ANTHROPIC_VERTEX_PROJECT_ID", "text"),
+        (_KEY_VARIABLE, "file"),
+        ("GCP_BILLING_ACCOUNT_ID", "text"),
+        ("CLOUD_ML_REGION", "text"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_vertex_profile_signs_with_its_uploaded_key_until_it_is_replaced(
+    db_session: AsyncSession, admin: User, web_without_a_key_file: None
+) -> None:
+    with token_endpoint() as (url, issuers):
+        first = service_account_key("first@p.iam.gserviceaccount.com", url)
+        assert await _save_vertex(creating=True, key=first) == (True, "Model profile gcp created.")
+        assert _proxy_bearer("gcp") == "Bearer token-1"
+        assert await _save_vertex(creating=False) == (True, "No changes to save.")
+
+        form = await stored_profile_form(AdminAccess(), "gcp")
+        assert form is not None
+        assert form.service_account == "first@p.iam.gserviceaccount.com"
+        assert form.secrets_set == {_KEY_VARIABLE}
+        assert _KEY_VARIABLE not in form.text_values
+
+        second = service_account_key("second@p.iam.gserviceaccount.com", url)
+        assert await _save_vertex(creating=False, key=second) == (True, "Model profile gcp saved.")
+        assert _proxy_bearer("gcp") == "Bearer token-2"
+    assert issuers == ["first@p.iam.gserviceaccount.com", "second@p.iam.gserviceaccount.com"]
+    assert (await _stored_values(db_session, "gcp"))[_KEY_VARIABLE] == second
+    history = await _history(db_session)
+    assert (f"model_profile.gcp.{_KEY_VARIABLE}", None, "changed") in history
+    assert (f"model_profile.gcp.{_KEY_VARIABLE}", "set", "changed") in history
+    assert all(first not in str(row) and second not in str(row) for row in history)
+
+
+@pytest.mark.asyncio
+async def test_switching_a_vertex_profile_to_another_provider_drops_its_key(
+    db_session: AsyncSession, admin: User, web_without_a_key_file: None
+) -> None:
+    assert await _save_vertex(creating=True, key=service_account_key()) == (
+        True,
+        "Model profile gcp created.",
+    )
+    assert await save_stored_model_profile(
+        AdminAccess(),
+        "gcp",
+        creating=False,
+        label="GCP",
+        provider_id="cborg",
+        models=["claude-sonnet-4-5@20250929", "claude-sonnet-4-6"],
+        values={"ANTHROPIC_AUTH_TOKEN": "cborg-secret", "ANTHROPIC_BASE_URL": _GATEWAY_URL},
+    ) == (True, "Model profile gcp saved.")
+    assert _KEY_VARIABLE not in await _stored_values(db_session, "gcp")
+
+
+_UNREADABLE_PEM = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "reason"),
+    [
+        ("x" * 16385, "larger than 16 KiB, so not a service account key"),
+        ("not json", "not a JSON object"),
+        ("[1]", "not a JSON object"),
+        (json.dumps({"type": "authorized_user"}), "has a type other than service_account"),
+        (
+            json.dumps({"type": "service_account", "client_email": "a@p.iam.gserviceaccount.com"}),
+            "misses private_key, token_uri",
+        ),
+        (
+            json.dumps(
+                {
+                    "type": "service_account",
+                    "client_email": "a@p.iam.gserviceaccount.com",
+                    "private_key": _UNREADABLE_PEM,
+                    "token_uri": "https://oauth2.googleapis.com/token",
+                }
+            ),
+            "holds a private key that cannot be read",
+        ),
+    ],
+)
+async def test_an_upload_that_is_no_service_account_key_is_refused(
+    db_session: AsyncSession, admin: User, web_without_a_key_file: None, key: str, reason: str
+) -> None:
+    assert await _save_vertex(creating=True, key=key) == (
+        False,
+        f"stored profile: profile gcp: {_KEY_VARIABLE}: {reason}",
+    )
+    assert await db_session.get(AdminModelProfile, "gcp") is None
+    assert await _history(db_session) == []

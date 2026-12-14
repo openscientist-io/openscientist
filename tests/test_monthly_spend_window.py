@@ -188,6 +188,7 @@ def test_vertex_sums_the_billing_export_from_the_start_of_the_month(tmp_path: Pa
     settings = MagicMock()
     settings.provider.anthropic_vertex_project_id = "proj-123"
     settings.provider.google_application_credentials = str(creds)
+    settings.provider.google_application_credentials_json = None
     settings.provider.gcp_billing_account_id = "BILL-1234"
     bq_client = MagicMock()
     bq_client.query.return_value.result.return_value = [

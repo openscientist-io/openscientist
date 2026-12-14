@@ -240,7 +240,7 @@ class SetupQuestion:
     """
 
     env: str
-    kind: str = "text"  # text, secret or path
+    kind: str = "text"  # text, secret, path, or file (an upload of the admin page)
     help: str | None = None
     mount: HostMount | None = None
 

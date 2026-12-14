@@ -1,9 +1,12 @@
 """Google Cloud Vertex AI provider (cost tracking via the GCP Billing API)."""
 
+import hashlib
+import json
 import logging
 import os
 import re
 import threading
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -34,7 +37,15 @@ logger = logging.getLogger(__name__)
 #: The credential file the web signs with, cached per path for the process's
 #: life so its access token is minted once and refreshed before expiry.
 _adc_signings: dict[str, "GoogleAdcSigning"] = {}
+#: The uploaded keys the web signs with, cached by the key's SHA-256 until a
+#: registry reload no longer holds the key.
+_key_signings: dict[str, "GoogleAdcSigning"] = {}
 _adc_signings_lock = threading.Lock()
+_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+
+#: The largest service account key an admin may upload.
+SERVICE_ACCOUNT_KEY_MAX_BYTES = 16 * 1024
+_SERVICE_ACCOUNT_KEY_FIELDS = ("client_email", "private_key", "token_uri")
 
 # The location a Vertex request names, as /projects/{p}/locations/{loc}/...
 _VERTEX_LOCATION = re.compile(r"^/projects/[^/]+/locations/([^/]+)/")
@@ -87,11 +98,71 @@ def adc_signing_for(credentials_path: str) -> "GoogleAdcSigning":
         signing = _adc_signings.get(path)
         if signing is None:
             credentials = service_account.Credentials.from_service_account_file(
-                path, scopes=["https://www.googleapis.com/auth/cloud-platform"]
+                path, scopes=[_CLOUD_PLATFORM_SCOPE]
             )  # type: ignore[no-untyped-call]
             signing = GoogleAdcSigning(credentials)
             _adc_signings[path] = signing
         return signing
+
+
+def service_account_key_error(key: str) -> str | None:
+    """Why ``key`` is no service account key the web can sign with, None when it is one."""
+    from google.oauth2 import service_account
+
+    if len(key.encode()) > SERVICE_ACCOUNT_KEY_MAX_BYTES:
+        return "larger than 16 KiB, so not a service account key"
+    try:
+        info = json.loads(key)
+    except ValueError:
+        return "not a JSON object"
+    if not isinstance(info, dict):
+        return "not a JSON object"
+    if info.get("type") != "service_account":
+        return "has a type other than service_account"
+    if missing := [
+        name
+        for name in _SERVICE_ACCOUNT_KEY_FIELDS
+        if not isinstance(info.get(name), str) or not info[name]
+    ]:
+        return f"misses {', '.join(missing)}"
+    try:
+        service_account.Credentials.from_service_account_info(info)  # type: ignore[no-untyped-call]
+    except ValueError:
+        return "holds a private key that cannot be read"
+    return None
+
+
+def service_account_email(key: str) -> str:
+    """The account an uploaded service account key signs as."""
+    return str(json.loads(key)["client_email"])
+
+
+def _key_digest(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def key_signing_for(key: str) -> "GoogleAdcSigning":
+    """The web-side signing for an uploaded service account key, built once per key."""
+    from google.oauth2 import service_account
+
+    digest = _key_digest(key)
+    with _adc_signings_lock:
+        signing = _key_signings.get(digest)
+        if signing is None:
+            credentials = service_account.Credentials.from_service_account_info(
+                json.loads(key), scopes=[_CLOUD_PLATFORM_SCOPE]
+            )  # type: ignore[no-untyped-call]
+            signing = GoogleAdcSigning(credentials)
+            _key_signings[digest] = signing
+        return signing
+
+
+def retain_key_signings(keys: Iterable[str]) -> None:
+    """Drop the signing of every uploaded key outside ``keys``."""
+    kept = {_key_digest(key) for key in keys}
+    with _adc_signings_lock:
+        for digest in _key_signings.keys() - kept:
+            del _key_signings[digest]
 
 
 class VertexProvider(ClaudeCompatible):
@@ -120,8 +191,11 @@ class VertexProvider(ClaudeCompatible):
         if not provider.anthropic_vertex_project_id:
             errors.append("ANTHROPIC_VERTEX_PROJECT_ID not set (GCP project ID)")
         # The container behind the proxy holds no GCP credential of its own;
-        # only the web, which signs for it, needs one.
-        if not os.environ.get(LLM_PROXY_URL_ENV):
+        # only the web, which signs for it, needs one, a key file or an uploaded key.
+        if (
+            not os.environ.get(LLM_PROXY_URL_ENV)
+            and not provider.google_application_credentials_json
+        ):
             creds_env = provider.google_application_credentials
             if not creds_env:
                 errors.append(
@@ -143,12 +217,15 @@ class VertexProvider(ClaudeCompatible):
         default-region host; a request naming another location goes to that
         region's host."""
         p = self.settings
-        if not p.cloud_ml_region or not p.google_application_credentials:
+        if not p.cloud_ml_region:
             return None
-        return LlmUpstream(
-            f"https://{p.cloud_ml_region}-aiplatform.googleapis.com/v1",
-            adc_signing_for(p.google_application_credentials),
-        )
+        if p.google_application_credentials_json:
+            signing = key_signing_for(p.google_application_credentials_json)
+        elif p.google_application_credentials:
+            signing = adc_signing_for(p.google_application_credentials)
+        else:
+            return None
+        return LlmUpstream(f"https://{p.cloud_ml_region}-aiplatform.googleapis.com/v1", signing)
 
     @classmethod
     def setup_questions(cls) -> tuple[SetupQuestion, ...]:
@@ -332,7 +409,7 @@ class VertexProvider(ClaudeCompatible):
         if not (
             p.gcp_billing_account_id
             and p.anthropic_vertex_project_id
-            and p.google_application_credentials
+            and (p.google_application_credentials or p.google_application_credentials_json)
         ):
             return None
         return BillingAccount(
@@ -355,8 +432,15 @@ class VertexProvider(ClaudeCompatible):
             )
             raise
 
+        key = self.settings.google_application_credentials_json
         creds_env = self.settings.google_application_credentials
-        if not creds_env:
+        if key:
+            credentials = service_account.Credentials.from_service_account_info(json.loads(key))  # type: ignore[no-untyped-call]
+        elif creds_env:
+            credentials = service_account.Credentials.from_service_account_file(  # type: ignore[no-untyped-call]
+                os.path.expanduser(creds_env)
+            )
+        else:
             # The web signs Vertex calls from its credential; a process without
             # one (the container) cannot query GCP billing.
             return CostInfo.unavailable(
@@ -364,8 +448,6 @@ class VertexProvider(ClaudeCompatible):
                 "GCP billing query is web-side only: this process holds no GCP credential",
                 lookback_hours,
             )
-        creds_path = os.path.expanduser(creds_env)
-        credentials = service_account.Credentials.from_service_account_file(creds_path)  # type: ignore[no-untyped-call]
 
         project_id = self.settings.anthropic_vertex_project_id
         billing_account = self.settings.gcp_billing_account_id

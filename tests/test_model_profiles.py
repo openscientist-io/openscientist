@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from openscientist.exceptions import ModelProfileUnavailableError
 from openscientist.settings import JobProfile, ProviderSettings, Settings, get_settings
+from tests.test_provider_vertex import service_account_key
 
 PROFILES_FILE = "OPENSCIENTIST_MODEL_PROFILES_FILE"
 PROVIDER_VARIABLES = tuple(
@@ -261,6 +262,12 @@ def test_the_github_token_is_read_from_the_env_next_to_the_file(
             'AZURE_OPENAI_STREAM_MAX_RETRIES = "many"\n',
             "profile local: AZURE_OPENAI_STREAM_MAX_RETRIES",
         ),
+        (
+            '[profiles.gcp]\nOPENSCIENTIST_PROVIDER = "vertex"\n'
+            'models = ["claude-sonnet-4-5@20250929"]\nGOOGLE_APPLICATION_CREDENTIALS_JSON = "{}"\n',
+            "profile gcp sets GOOGLE_APPLICATION_CREDENTIALS_JSON, which only a profile created "
+            "in the admin page holds. Name the key file with GOOGLE_APPLICATION_CREDENTIALS.",
+        ),
         ("[profiles.local\n", "is not valid TOML"),
     ],
 )
@@ -282,6 +289,21 @@ def test_a_missing_profiles_file_refuses_to_start(
 
     with pytest.raises(ValidationError, match="cannot be read"):
         Settings()
+
+
+def test_a_service_account_key_in_the_env_refuses_to_start(
+    bare_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENSCIENTIST_PROVIDER", "vertex")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS_JSON", service_account_key())
+
+    with pytest.raises(ValidationError) as caught:
+        Settings()
+
+    assert (
+        "The env sets GOOGLE_APPLICATION_CREDENTIALS_JSON, which only a profile created in the "
+        "admin page holds. Name the key file with GOOGLE_APPLICATION_CREDENTIALS."
+    ) in str(caught.value)
 
 
 def test_an_empty_profiles_file_variable_reads_the_env(
