@@ -186,6 +186,8 @@ async def render_queue_panel(context: _JobDetailContext) -> Callable[[], None]:
     except Exception:
         logger.exception("Failed to read the queue for job %s", context.job_id)
         first = None
+    if first is None:
+        return lambda: None
     shown: dict[str, QueueCard | None] = {"card": first}
     timers: list[ui.timer] = []
 
@@ -212,7 +214,6 @@ async def render_queue_panel(context: _JobDetailContext) -> Callable[[], None]:
         render.refresh()
 
     def start() -> None:
-        if shown["card"] is not None:
-            timers.append(session_checked_timer(QUEUE_REFRESH_SECONDS, tick, context.user_id))
+        timers.append(session_checked_timer(QUEUE_REFRESH_SECONDS, tick, context.user_id))
 
     return start
