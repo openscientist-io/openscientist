@@ -150,8 +150,11 @@ jobs:
       id-token: write
 
     env:
-      # A test whose image is missing fails here instead of skipping.
+      # A test whose image or cluster is missing fails here instead of skipping.
       OPENSCIENTIST_REQUIRE_SYSTEM_TESTS: "1"
+      OPENSCIENTIST_TEST_KUBE_CONTEXT: kind-openscientist
+      OPENSCIENTIST_TEST_REGISTRY: kind-registry:5000
+      OPENSCIENTIST_TEST_KUBERNETES_SHARED_DIR: /tmp/openscientist-kind
 
     steps:
       - uses: actions/checkout@v7
@@ -175,6 +178,15 @@ jobs:
           docker build -f Dockerfile.executor -t openscientist-executor:latest \
             --build-arg BASE_IMAGE=openscientist-base:latest \
             --build-arg OPENSCIENTIST_COMMIT="$GITHUB_SHA" .
+
+      # Created before the cluster, so the node's mount of it is the runner's own directory.
+      - run: mkdir -p "$OPENSCIENTIST_TEST_KUBERNETES_SHARED_DIR"
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
+        with:
+          cluster_name: openscientist
+          config: .github/kind.yaml
+          registry: true
 
       - name: Launcher tests
         run: .venv/bin/python -m pytest -m "(requires_base_image or requires_executor_image) and not network" -rs --cov=src/openscientist --cov-report=term-missing --cov-report=xml
