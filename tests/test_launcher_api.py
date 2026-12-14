@@ -43,11 +43,13 @@ from tests.launcher import (
     LAUNCHER_INSTANCE_ID,
     VENV_PYTHON,
     Launcher,
-    executor_image_problem,
     image_digest,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.requires_executor_image
+
 TEST_IMAGE = "openscientist-launcher-test:latest"
 JOB_ID = "11111111-2222-3333-4444-555555555555"
 LOGIN_ROLE = "agent_" + "a" * 32
@@ -108,12 +110,6 @@ def _clear_stale_agent(docker_client: docker.DockerClient) -> Iterator[None]:
     ):
         container.remove(force=True)
     yield
-
-
-@pytest.fixture(autouse=True)
-def _require_executor_image(docker_client: docker.DockerClient) -> None:
-    if problem := executor_image_problem():
-        pytest.skip(problem)
 
 
 def _agent_body(**overrides: object) -> dict[str, object]:
@@ -890,7 +886,8 @@ class TestExecutor:
         self, launcher: Launcher, jobs_root: Path
     ) -> None:
         out_dir = jobs_root / JOB_ID / "out"
-        out_dir.mkdir()
+        out_dir.mkdir(mode=0o777)
+        out_dir.chmod(0o777)
         script = (
             "import threading\n"
             "release = threading.Event()\n"
@@ -938,7 +935,8 @@ class TestExecutor:
         data_dir = job_dir / "data"
         data_dir.rmdir()
         out_dir = job_dir / "out"
-        out_dir.mkdir()
+        out_dir.mkdir(mode=0o777)
+        out_dir.chmod(0o777)
         if data_kind == "directory":
             data_dir.mkdir()
             (data_dir / "input.txt").write_text("original")

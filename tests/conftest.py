@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import AsyncGenerator, Callable, Generator, Mapping
+from contextlib import closing
 from functools import cache, partial
 from pathlib import Path
 
@@ -148,6 +149,31 @@ def _docker_unavailable() -> str | None:
     return None if result.returncode == 0 else result.stderr.strip() or "docker info failed"
 
 
+#: The base image `uv run openscientist` builds, which the agent and executor
+#: Dockerfiles start from.
+BASE_IMAGE = "openscientist-base:latest"
+
+
+@cache
+def _base_image_unavailable() -> str | None:
+    """Why no image can be built from the base image here, or None when one can."""
+    import docker
+
+    try:
+        with closing(docker.from_env()) as client:
+            client.images.get(BASE_IMAGE)
+    except docker.errors.DockerException as exc:
+        return str(exc)
+    return None
+
+
+def _executor_image_unavailable() -> str | None:
+    """Why the launcher cannot run this checkout's executor image, or None when it can."""
+    from tests.launcher import executor_image_problem
+
+    return executor_image_problem()
+
+
 #: Each marker of a test that needs a system program uv cannot install, with
 #: the check that says why the program is missing and the reason a skip reports.
 _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
@@ -161,6 +187,11 @@ _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
     ),
     "requires_docker_compose": (_docker_compose_unavailable, "Docker Compose not available"),
     "requires_docker": (_docker_unavailable, "Docker not available"),
+    "requires_base_image": (_base_image_unavailable, f"{BASE_IMAGE} not built"),
+    "requires_executor_image": (
+        _executor_image_unavailable,
+        "this checkout's executor image not built",
+    ),
 }
 
 
