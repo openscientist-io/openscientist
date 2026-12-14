@@ -13,7 +13,11 @@ from openscientist.settings import get_settings
 from openscientist.webapp_components.components.notifications import (
     fetch_notification_settings,
 )
-from openscientist.webapp_components.components.queue import FAIR_SHARE_NOTE, queue_hold
+from openscientist.webapp_components.components.queue import (
+    FAIR_SHARE_NOTE,
+    jobs_ahead,
+    queue_hold,
+)
 from openscientist.webapp_components.pages.job_detail.common import _JobDetailContext
 from openscientist.webapp_components.utils import is_client_connected, session_checked_timer
 
@@ -41,8 +45,8 @@ class QueueCard:
     """What the card shows, compared across ticks so it redraws only on a change."""
 
     hold: str
-    position: int
-    length: int
+    #: The rounded count of jobs ahead and its caption.
+    place: tuple[str, str]
     busy: int
     slots: int
     wait: str | None
@@ -86,8 +90,7 @@ async def queue_card(context: _JobDetailContext) -> QueueCard | None:
         notifications_on = settings is not None and settings[0]
     return QueueCard(
         hold=queue_hold(standing, context.show_costs),
-        position=standing.position,
-        length=standing.length,
+        place=jobs_ahead(standing.position),
         busy=standing.busy,
         slots=standing.slots,
         wait=None if standing.wait is None else standing.wait.figure,
@@ -165,7 +168,7 @@ def _render_queue_card(card: QueueCard, context: _JobDetailContext) -> None:
                     icon="notifications",
                     on_click=context.notifications_dialog.open,
                 ).props("outline dense color=primary")
-        place = ("format_list_numbered", f"{card.position} of {card.length}", "in line")
+        place = ("format_list_numbered", *card.place)
         slots = ("dns", f"{card.busy} of {card.slots}", "slots busy")
         if card.wait is None:
             _tiles(place, slots)

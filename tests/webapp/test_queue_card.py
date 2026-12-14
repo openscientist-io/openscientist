@@ -151,8 +151,8 @@ async def test_a_queued_job_page_says_it_waits_for_a_slot_and_its_place(
         "Waiting to start",
         "Waiting for a free slot.",
         "Push notification when it starts",
-        "2 of 2",
-        "in line",
+        "1",
+        "job ahead",
         "1 of 1",
         "slots busy",
         FAIR_SHARE_NOTE,
@@ -175,7 +175,7 @@ async def test_a_budget_held_job_page_keeps_its_reason_badge_and_explains_the_ho
     assert f"Waiting on: {_REASON}" in _labels(client)
     lines = _card_lines(client)
     assert lines[1] == f"The queue waits on a budget limit. {_REASON}"
-    assert lines[lines.index("in line") - 1] == "1 of 2"
+    assert lines[lines.index("in line") - 1] == "Next"
 
 
 @pytest.mark.asyncio
@@ -186,10 +186,10 @@ async def test_the_jobs_list_shows_a_queued_jobs_place_and_why(
     with client:
         tables = [e for e in client.elements.values() if isinstance(e, ui.table)]
     (row,) = (row for table in tables for row in table.rows if row["job_id"] == line.owned)
-    assert row["queue_place"] == "2 of 2 in line"
+    assert row["queue_place"] == "1 job ahead"
     assert row["queue_note"][:2] == [
         "Waiting for a free slot.",
-        "Number 2 of 2 in line, 1 of 1 slots busy.",
+        "1 job ahead, 1 of 1 slots busy.",
     ]
 
 
@@ -302,16 +302,16 @@ async def test_the_card_follows_the_queue_and_leaves_once_the_job_starts(
         patched.setattr(job_queue, "read_queue", _failing_read)
         with client:
             await tick()
-    assert "2 of 2" in _card_lines(client)
+    assert "job ahead" in _card_lines(client)
     with client:
         await tick()
-    assert "2 of 2" in _card_lines(client)
+    assert "job ahead" in _card_lines(client)
 
     await _set_status(test_engine, line.ahead, "completed")
     with client:
         await tick()
     lines = _card_lines(client)
-    assert lines[lines.index("in line") - 1] == "1 of 1"
+    assert lines[lines.index("in line") - 1] == "Next"
 
     await _set_status(test_engine, line.owned, "running")
     with client:

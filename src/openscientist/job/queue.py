@@ -69,7 +69,6 @@ class QueueStanding:
     """One queued job's place in the scheduler's order and what holds the queue."""
 
     position: int
-    length: int
     busy: int
     slots: int
     #: The budget limit the head of the queue waits on, which holds every job behind it.
@@ -129,7 +128,6 @@ class QueueState:
         waits_for_slot = held_by is None and self.busy >= self.slots
         return QueueStanding(
             position=position,
-            length=len(self.entries),
             busy=self.busy,
             slots=self.slots,
             held_by=held_by,

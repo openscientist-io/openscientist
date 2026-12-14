@@ -20,7 +20,7 @@ from openscientist.database.models import Job, User
 from openscientist.job.queue import MIN_WAIT_SAMPLES, SlotHolds, read_queue, rough_wait
 from openscientist.job.repository import set_queue_reason
 from openscientist.job_manager import JobManager, JobStatus
-from openscientist.webapp_components.components.queue import queue_explanation
+from openscientist.webapp_components.components.queue import jobs_ahead, queue_explanation
 from openscientist.webapp_components.pages.job_detail.queue import admin_standing
 from openscientist.webapp_components.pages.queue_panel import queue_rows
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
@@ -180,11 +180,32 @@ async def test_a_standing_counts_the_busy_slots_and_skips_the_started_jobs(
     assert state.standing(queue.priority) is None
     standing = state.standing(queue.light)
     assert standing is not None
-    assert (standing.position, standing.length, standing.busy, standing.slots) == (2, 4, 1, 1)
+    assert (standing.position, standing.busy, standing.slots) == (2, 1, 1)
     assert queue_explanation(standing, show_costs=True)[:2] == [
         "Waiting for a free slot.",
-        "Number 2 of 4 in line, 1 of 1 slots busy.",
+        "1 job ahead, 1 of 1 slots busy.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("position", "expected"),
+    [
+        (1, ("Next", "in line")),
+        (2, ("1", "job ahead")),
+        (6, ("5", "jobs ahead")),
+        (7, ("about 5", "jobs ahead")),
+        (9, ("about 10", "jobs ahead")),
+        (13, ("about 10", "jobs ahead")),
+        (14, ("about 15", "jobs ahead")),
+        (21, ("about 20", "jobs ahead")),
+        (24, ("about 20", "jobs ahead")),
+        (26, ("about 30", "jobs ahead")),
+    ],
+)
+def test_jobs_ahead_is_exact_up_to_five_then_rounded(
+    position: int, expected: tuple[str, str]
+) -> None:
+    assert jobs_ahead(position) == expected
 
 
 async def test_the_admin_view_names_why_each_job_ahead_goes_first(
