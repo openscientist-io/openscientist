@@ -25,7 +25,6 @@ from tests.launcher import (
     EXECUTOR_IMAGE,
     LAUNCHER_INSTANCE_ID,
     Launcher,
-    executor_image_problem,
     image_digest,
 )
 from tests.test_launcher_validation import _config
@@ -258,13 +257,9 @@ class TestCollectDashboardGrouping:
 
 
 @pytest.mark.integration
+@pytest.mark.requires_executor_image
 class TestCollectDashboardLauncherIntegration:
     """The dashboard against the real launcher and Docker daemon."""
-
-    @pytest.fixture(autouse=True)
-    def check_docker(self):
-        if problem := executor_image_problem():
-            pytest.skip(problem)
 
     @pytest.fixture
     def jobs_root(self, tmp_path) -> Any:

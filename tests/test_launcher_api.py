@@ -43,11 +43,13 @@ from tests.launcher import (
     LAUNCHER_INSTANCE_ID,
     VENV_PYTHON,
     Launcher,
-    executor_image_problem,
     image_digest,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.requires_executor_image
+
 TEST_IMAGE = "openscientist-launcher-test:latest"
 JOB_ID = "11111111-2222-3333-4444-555555555555"
 LOGIN_ROLE = "agent_" + "a" * 32
@@ -108,12 +110,6 @@ def _clear_stale_agent(docker_client: docker.DockerClient) -> Iterator[None]:
     ):
         container.remove(force=True)
     yield
-
-
-@pytest.fixture(autouse=True)
-def _require_executor_image(docker_client: docker.DockerClient) -> None:
-    if problem := executor_image_problem():
-        pytest.skip(problem)
 
 
 def _agent_body(**overrides: object) -> dict[str, object]:

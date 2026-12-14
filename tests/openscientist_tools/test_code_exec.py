@@ -37,15 +37,10 @@ from openscientist_tools.state import STATE
 from tests.launcher import (
     EXECUTOR_IMAGE,
     Launcher,
-    executor_image_problem,
     image_digest,
     remove_instance_containers,
 )
 from tests.stored_log import last_logged_entry
-
-_EXECUTOR_PROBLEM = executor_image_problem()
-
-DOCKER_REQUIRED = pytest.mark.skipif(_EXECUTOR_PROBLEM is not None, reason=_EXECUTOR_PROBLEM or "")
 
 
 @pytest.fixture
@@ -437,7 +432,7 @@ async def test_execute_code_cache_hits_on_second_call(
 # ----- Full-call subprocess + real broker + real-DB + real-Docker -----
 
 
-@DOCKER_REQUIRED
+@pytest.mark.requires_executor_image
 async def test_execute_python_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],
@@ -474,7 +469,7 @@ async def test_execute_python_via_subprocess(
         assert last_log["description"] == "smoke test description"
 
 
-@DOCKER_REQUIRED
+@pytest.mark.requires_executor_image
 async def test_execute_rust_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],
@@ -509,7 +504,7 @@ async def test_execute_rust_via_subprocess(
         assert last_log["success"] is True
 
 
-@DOCKER_REQUIRED
+@pytest.mark.requires_executor_image
 async def test_execute_python_with_plot_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],
@@ -553,7 +548,7 @@ async def test_execute_python_with_plot_via_subprocess(
         assert len(last_log["plots"]) >= 1
 
 
-@DOCKER_REQUIRED
+@pytest.mark.requires_executor_image
 async def test_execute_python_with_data_file_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],
@@ -609,7 +604,7 @@ async def test_execute_python_with_data_file_via_subprocess(
 # container-execution path already exercised by the python tests below.
 
 
-@DOCKER_REQUIRED
+@pytest.mark.requires_executor_image
 async def test_execute_python_with_multiple_data_files_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],
@@ -656,7 +651,7 @@ async def test_execute_python_with_multiple_data_files_via_subprocess(
         assert "cell: bravo" in text
 
 
-@DOCKER_REQUIRED
+@pytest.mark.requires_executor_image
 async def test_execute_python_failure_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],

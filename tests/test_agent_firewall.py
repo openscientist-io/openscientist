@@ -25,7 +25,7 @@ from uuid import uuid4
 
 import pytest
 
-from tests.launcher import EXECUTOR_IMAGE, Launcher, executor_image_problem
+from tests.launcher import EXECUTOR_IMAGE, Launcher
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "docker" / "agent-firewall-entrypoint.sh"
@@ -1227,6 +1227,7 @@ _LAUNCHER_RESTRICT_PROBE = dedent(
 
 
 @pytest.mark.integration
+@pytest.mark.requires_executor_image
 class TestLauncherRestrictedExecutor:
     """The launcher creates the executor container and the same restrict
     firewall the web's direct path installed holds through it: the web's
@@ -1240,8 +1241,6 @@ class TestLauncherRestrictedExecutor:
         firewall_image: str,
         tmp_path_factory: pytest.TempPathFactory,
     ) -> Iterator[dict[str, Any]]:
-        if problem := executor_image_problem():
-            pytest.skip(problem)
         with _lab(docker_client) as lab:
             # The web's services on the shared network: proxy and broker are
             # allowlisted for the executor, Postgres is not.

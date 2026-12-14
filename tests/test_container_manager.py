@@ -32,7 +32,6 @@ from tests.launcher import (
     EXECUTOR_IMAGE,
     LAUNCHER_INSTANCE_ID,
     Launcher,
-    executor_image_problem,
     image_digest,
 )
 
@@ -468,16 +467,12 @@ class TestGetContainerManager:
 
 
 @pytest.mark.integration
+@pytest.mark.requires_executor_image
 class TestContainerManagerLauncherIntegration:
     """Integration tests against the real launcher process and Docker daemon.
 
     Run with: pytest tests/test_container_manager.py -v -m integration
     """
-
-    @pytest.fixture(autouse=True)
-    def check_docker(self):
-        if problem := executor_image_problem():
-            pytest.skip(problem)
 
     @pytest.fixture
     def jobs_root(self, tmp_path: Path) -> Path:
