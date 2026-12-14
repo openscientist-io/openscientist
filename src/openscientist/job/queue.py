@@ -120,10 +120,6 @@ class QueueState:
     def _positions(self) -> dict[str, int]:
         return {entry.job_id: index for index, entry in enumerate(self.entries, start=1)}
 
-    def entry(self, job_id: str) -> QueuedJob | None:
-        position = self._positions.get(job_id)
-        return None if position is None else self.entries[position - 1]
-
     def standing(self, job_id: str) -> QueueStanding | None:
         """The job's standing, or None when it is not waiting in the queue."""
         position = self._positions.get(job_id)

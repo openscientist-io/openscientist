@@ -191,8 +191,9 @@ async def test_the_admin_view_names_why_each_job_ahead_goes_first(
     queue: _Queue, users: _Users, tmp_path: Path
 ) -> None:
     state = await read_queue(frozenset())
-    admin = admin_standing(state, queue.heavy_new)
-    assert admin is not None
+    standing = state.standing(queue.heavy_new)
+    assert standing is not None
+    admin = admin_standing(state, standing.position)
     assert admin.owner_email is not None and admin.owner_email.startswith("heavy-")
     assert (admin.is_priority, admin.slot_hours, admin.window_hours) == (False, 6.0, 24)
     assert (admin.ahead_by_priority, admin.ahead_by_hours, admin.ahead_by_age) == (1, 2, 1)
@@ -201,8 +202,8 @@ async def test_the_admin_view_names_why_each_job_ahead_goes_first(
     assert rows[0]["slot_hours"] == "10.0"
     assert rows[0]["queued"] == state.entries[0].created_at.strftime("%Y-%m-%d %H:%M UTC")
     assert {row["waits_on"] for row in rows} == {"the next pick"}
-    head = admin_standing(state, queue.priority)
-    assert head is not None
+    head = admin_standing(state, 1)
+    assert state.entries[0].job_id == queue.priority
     assert (head.ahead_by_priority, head.ahead_by_hours, head.ahead_by_age) == (0, 0, 0)
 
 
@@ -212,8 +213,8 @@ async def test_a_budget_held_head_keeps_its_reason_and_holds_the_jobs_behind_it(
     reason = "Project monthly spend limit of $100.00 reached: the project has spent $120.00."
     await set_queue_reason(queue.priority, reason)
     state = await read_queue(frozenset())
-    head = state.entry(queue.priority)
-    assert head is not None and head.queue_reason == reason
+    head = state.entries[0]
+    assert head.job_id == queue.priority and head.queue_reason == reason
     standing = state.standing(queue.newcomer)
     assert standing is not None and standing.held_by == reason
     assert standing.wait is None

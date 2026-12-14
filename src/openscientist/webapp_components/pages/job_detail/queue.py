@@ -51,11 +51,10 @@ class QueueCard:
     admin: AdminStanding | None
 
 
-def admin_standing(state: QueueState, job_id: str) -> AdminStanding | None:
-    entry = state.entry(job_id)
-    if entry is None:
-        return None
-    ahead = state.entries[: state.entries.index(entry)]
+def admin_standing(state: QueueState, position: int) -> AdminStanding:
+    """The standing of the job at 1-based ``position`` in the queue."""
+    entry = state.entries[position - 1]
+    ahead = state.entries[: position - 1]
     by_priority = sum(1 for job in ahead if job.is_priority and not entry.is_priority)
     by_hours = sum(
         1
@@ -93,7 +92,7 @@ async def queue_card(context: _JobDetailContext) -> QueueCard | None:
         slots=standing.slots,
         wait=None if standing.wait is None else standing.wait.figure,
         notifications_on=notifications_on,
-        admin=admin_standing(state, context.job_id) if is_current_user_admin() else None,
+        admin=admin_standing(state, standing.position) if is_current_user_admin() else None,
     )
 
 
@@ -211,7 +210,7 @@ async def render_queue_panel(context: _JobDetailContext) -> Callable[[], None]:
         if card == shown["card"] or not is_client_connected():
             return
         shown["card"] = card
-        render.refresh()
+        await render.refresh()
 
     def start() -> None:
         timers.append(session_checked_timer(QUEUE_REFRESH_SECONDS, tick, context.user_id))
