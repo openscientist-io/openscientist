@@ -33,8 +33,9 @@ import docker
 from openscientist.job_container.launcher_client import LauncherClient
 from openscientist.job_container.runner import JobContainerRunner
 from openscientist_launcher import api
-from openscientist_launcher.api import ApiError, Server
+from openscientist_launcher.api import Server
 from openscientist_launcher.config import ConfigError, LauncherConfig
+from openscientist_launcher.errors import ApiError
 from openscientist_launcher.templates import agent_run_kwargs, executor_run_kwargs
 from openscientist_launcher.validation import validate_agent_request, validate_exec_request
 from tests.launcher import (
@@ -178,7 +179,7 @@ class TestHealth:
         with launcher.client() as client:
             response = client.get("/v1/health")
         assert response.status_code == 200
-        assert response.json() == {"docker": True, "images": {"agent": True, "executor": True}}
+        assert response.json() == {"runtime": True, "images": {"agent": True, "executor": True}}
 
 
 class TestAgentCreate:
@@ -429,7 +430,7 @@ class TestAgentCreate:
         finally:
             started.close()
         assert response.status_code == 502, response.text
-        assert response.json()["error"].startswith("docker_error")
+        assert response.json()["error"].startswith("runtime_error")
         assert not missing.exists()
         assert not docker_client.containers.list(
             all=True, filters={"name": f"openscientist-agent-{JOB_ID[:12]}"}
@@ -539,7 +540,7 @@ class TestImageRefusals:
                 health = client.get("/v1/health")
                 create = client.post("/v1/containers/agent", json=_agent_body())
             assert health.json() == {
-                "docker": True,
+                "runtime": True,
                 "images": {"agent": False, "executor": True},
             }
             assert create.status_code == 409, create.text
@@ -728,7 +729,8 @@ class TestForeignContainers:
             }
             stats = client.get(f"/v1/containers/{name}/stats")
             assert stats.status_code == 200
-            assert "memory_stats" in stats.json() and "cpu_stats" in stats.json()
+            assert set(stats.json()) == {"cpu_percent", "memory_bytes", "memory_limit_bytes"}
+            assert stats.json()["memory_bytes"] > 0
             wait = client.post(f"/v1/containers/{name}/wait", json={"timeout_seconds": 1})
             assert wait.json() == {"exit_code": None, "timeout": True}
             client.post(f"/v1/containers/{name}/stop", json={"timeout_seconds": 5})
@@ -762,6 +764,7 @@ class TestStats:
     ) -> None:
         config = LauncherConfig.from_env(
             {
+                "LAUNCHER_BACKEND": "docker",
                 "JOBS_ROOT": str(jobs_root),
                 "AGENT_IMAGE": EXECUTOR_IMAGE,
                 "EXECUTOR_IMAGE": EXECUTOR_IMAGE,
@@ -806,9 +809,13 @@ class TestStats:
                 if expected_status == 404:
                     assert response.json() == {"error": "not_found: container not found"}
                 elif expected_status == 200:
-                    assert response.json() == json.loads(body)
+                    assert response.json() == {
+                        "cpu_percent": 0.0,
+                        "memory_bytes": 1024,
+                        "memory_limit_bytes": 0,
+                    }
                 else:
-                    assert response.json()["error"].startswith("docker_error:")
+                    assert response.json()["error"].startswith("runtime_error:")
                 assert not [record for record in caplog.records if record.exc_info]
         finally:
             container.remove(force=True)
@@ -1402,10 +1409,13 @@ class TestStorageReserve:
             created = server.create_agent(_agent_body())
             server.remove(str(created["id"]))
         finally:
-            server.client.close()
+            server.close()
 
     def test_low_space_refuses_launches_and_recovers(
-        self, launcher: Launcher, monkeypatch: pytest.MonkeyPatch
+        self,
+        launcher: Launcher,
+        docker_client: docker.DockerClient,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         server = Server(LauncherConfig.from_env(launcher.env))
         real_statvfs = os.statvfs
@@ -1421,14 +1431,17 @@ class TestStorageReserve:
             created = server.create_agent(_agent_body())
             server.remove(str(created["id"]))
         finally:
-            for container in server.client.containers.list(
+            for container in docker_client.containers.list(
                 all=True, filters={"label": f"openscientist.launcher={INSTANCE_ID}"}
             ):
                 container.remove(force=True)
-            server.client.close()
+            server.close()
 
     def test_reserve_stops_active_runs_with_reason(
-        self, launcher: Launcher, monkeypatch: pytest.MonkeyPatch
+        self,
+        launcher: Launcher,
+        docker_client: docker.DockerClient,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         server = Server(LauncherConfig.from_env(launcher.env))
         created = server.create_agent(_agent_body())
@@ -1440,7 +1453,7 @@ class TestStorageReserve:
                 lambda path: os.statvfs_result((4096, 4096, 1, 0, 0, 1, 1, 1, 0, 255)),
             )
             server.enforce_storage_reserve()
-            container = server.client.containers.get(ref)
+            container = docker_client.containers.get(ref)
             assert container.status == "exited"
             with pytest.raises(ApiError, match="jobs filesystem"):
                 server.inspect(ref)
@@ -1448,10 +1461,13 @@ class TestStorageReserve:
                 server.wait(ref, b'{"timeout_seconds": 1}')
         finally:
             server.remove(ref)
-            server.client.close()
+            server.close()
 
     def test_unreadable_filesystem_refuses_launch(
-        self, launcher: Launcher, monkeypatch: pytest.MonkeyPatch
+        self,
+        launcher: Launcher,
+        docker_client: docker.DockerClient,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         server = Server(LauncherConfig.from_env(launcher.env))
 
@@ -1463,11 +1479,11 @@ class TestStorageReserve:
             with pytest.raises(ApiError, match="jobs filesystem"):
                 server.create_agent(_agent_body())
         finally:
-            for container in server.client.containers.list(
+            for container in docker_client.containers.list(
                 all=True, filters={"label": f"openscientist.launcher={INSTANCE_ID}"}
             ):
                 container.remove(force=True)
-            server.client.close()
+            server.close()
 
     @pytest.mark.parametrize("unreadable", [False, True])
     def test_monitor_stops_agent_chat_and_executor(

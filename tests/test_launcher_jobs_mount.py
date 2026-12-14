@@ -77,6 +77,7 @@ def _run_launcher(
         "EXECUTOR_IMAGE": agent_image,
         "AGENT_IMAGE_DIGESTS": digest,
         "EXECUTOR_IMAGE_DIGESTS": digest,
+        "LAUNCHER_BACKEND": "docker",
         "LAUNCHER_INSTANCE_ID": LAUNCHER_INSTANCE_ID,
         "LAUNCHER_WEB_UID": str(os.getuid()),
         "LAUNCHER_WEB_GID": str(os.getgid()),

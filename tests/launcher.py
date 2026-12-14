@@ -112,6 +112,7 @@ class Launcher:
             "EXECUTOR_IMAGE": EXECUTOR_IMAGE,
             "AGENT_IMAGE_DIGESTS": "",
             "EXECUTOR_IMAGE_DIGESTS": "",
+            "LAUNCHER_BACKEND": "docker",
             "LAUNCHER_INSTANCE_ID": LAUNCHER_INSTANCE_ID,
             "LAUNCHER_WEB_UID": str(os.getuid()),
             "LAUNCHER_WEB_GID": str(os.getgid()),

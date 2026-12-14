@@ -17,10 +17,7 @@ import docker
 from openscientist.database.models import Job, User
 from openscientist.job_container.launcher_client import LauncherClient, LauncherUnavailableError
 from openscientist.webapp_components.components.common import format_uptime
-from openscientist.webapp_components.utils.container_dashboard import (
-    _parse_container_stats,
-    collect_dashboard_data,
-)
+from openscientist.webapp_components.utils.container_dashboard import collect_dashboard_data
 from openscientist.webapp_components.utils.permissions import AdminAccess
 from openscientist_launcher.api import Server, create_app
 from tests.helpers import fake_admin_session
@@ -64,76 +61,6 @@ class TestFormatUptime:
 
     def test_just_over_a_minute(self):
         assert format_uptime(61) == "1m 1s"
-
-
-class TestParseContainerStats:
-    def test_normal_stats(self):
-        stats = {
-            "cpu_stats": {
-                "cpu_usage": {
-                    "total_usage": 200_000_000,
-                    "percpu_usage": [100_000_000, 100_000_000],
-                },
-                "system_cpu_usage": 1_000_000_000,
-            },
-            "precpu_stats": {
-                "cpu_usage": {"total_usage": 100_000_000},
-                "system_cpu_usage": 500_000_000,
-            },
-            "memory_stats": {
-                "usage": 200 * 1024 * 1024,  # 200 MB
-                "stats": {"cache": 50 * 1024 * 1024},  # 50 MB cache
-                "limit": 2 * 1024 * 1024 * 1024,  # 2 GB
-            },
-        }
-        cpu, mem, limit = _parse_container_stats(stats)
-
-        # CPU: (100M / 500M) * 2 * 100 = 40%
-        assert cpu == pytest.approx(40.0)
-        # Memory: (200 - 50) MB = 150 MB
-        assert mem == pytest.approx(150.0)
-        # Limit: 2 GB = 2048 MB
-        assert limit == pytest.approx(2048.0)
-
-    def test_zero_system_delta(self):
-        """CPU should be 0 when system delta is 0 (no time elapsed)."""
-        stats = {
-            "cpu_stats": {
-                "cpu_usage": {"total_usage": 100, "percpu_usage": [100]},
-                "system_cpu_usage": 500,
-            },
-            "precpu_stats": {
-                "cpu_usage": {"total_usage": 100, "percpu_usage": [100]},
-                "system_cpu_usage": 500,
-            },
-            "memory_stats": {"usage": 0, "stats": {}, "limit": 0},
-        }
-        cpu, _mem, _limit = _parse_container_stats(stats)
-        assert cpu == 0.0
-
-    def test_empty_stats(self):
-        cpu, mem, limit = _parse_container_stats({})
-        assert cpu == 0.0
-        assert mem == 0.0
-        assert limit == 0.0
-
-    def test_online_cpus_fallback(self):
-        """Use online_cpus when percpu_usage is missing."""
-        stats = {
-            "cpu_stats": {
-                "cpu_usage": {"total_usage": 200},
-                "system_cpu_usage": 1000,
-                "online_cpus": 4,
-            },
-            "precpu_stats": {
-                "cpu_usage": {"total_usage": 100, "percpu_usage": [100]},
-                "system_cpu_usage": 500,
-            },
-            "memory_stats": {"usage": 0, "stats": {}, "limit": 0},
-        }
-        cpu, _, _ = _parse_container_stats(stats)
-        # (100 / 500) * 4 * 100 = 80%
-        assert cpu == pytest.approx(80.0)
 
 
 def _launcher_entry(
@@ -189,7 +116,7 @@ class TestCollectDashboardGrouping:
         )
 
         client = MagicMock()
-        client.health.return_value = {"docker": True, "images": {"agent": True, "executor": True}}
+        client.health.return_value = {"runtime": True, "images": {"agent": True, "executor": True}}
         client.list_containers.return_value = [agent, executor]
 
         with (
@@ -233,7 +160,7 @@ class TestCollectDashboardGrouping:
         )
 
         client = MagicMock()
-        client.health.return_value = {"docker": True, "images": {"agent": True, "executor": True}}
+        client.health.return_value = {"runtime": True, "images": {"agent": True, "executor": True}}
         client.list_containers.return_value = [orphan, grouped]
 
         with (
@@ -286,13 +213,15 @@ class TestCollectDashboardGrouping:
 
         with (
             closing(docker.DockerClient(version="1.45")) as docker_client,
-            patch("openscientist_launcher.api.docker.from_env", return_value=docker_client),
+            patch(
+                "openscientist_launcher.docker_backend.docker.from_env", return_value=docker_client
+            ),
             patch.object(
                 docker_client.api, "containers", return_value=[{"Id": "gone"}, {"Id": "kept"}]
             ),
             patch.object(docker_client.api, "inspect_container", side_effect=inspect_container),
             patch.object(docker_client.api, "stats", return_value={}),
-            patch.object(Server, "health", return_value={"docker": True, "images": {}}),
+            patch.object(Server, "health", return_value={"runtime": True, "images": {}}),
             TestClient(create_app(_config(tmp_path))) as http_client,
         ):
             client = LauncherClient("/unused.sock")
