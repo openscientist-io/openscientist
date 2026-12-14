@@ -19,7 +19,7 @@ from openscientist.webapp_components.utils.client_guard import in_page_client
 logger = logging.getLogger(__name__)
 
 
-async def _fetch_notification_settings(user_id: str) -> tuple[bool, str | None] | None:
+async def fetch_notification_settings(user_id: str) -> tuple[bool, str | None] | None:
     """Fetch current ntfy settings for user."""
     async with get_session_ctx() as session:
         await set_current_user(session, UUID(user_id))
@@ -109,7 +109,7 @@ async def _render_notifications_content(
             )
         return
     try:
-        settings = await _fetch_notification_settings(user_id)
+        settings = await fetch_notification_settings(user_id)
         if settings is None:
             with content_container:
                 ui.label("User not found").classes("text-red-500")
@@ -147,7 +147,7 @@ async def _render_notifications_content(
 
         if not ntfy_enabled:
             ui.label(
-                "Enable notifications to receive alerts when jobs complete, fail, or need feedback."
+                "Enable notifications to receive alerts when jobs start, complete, fail, or need feedback."
             ).classes("text-gray-500")
             return
         if not ntfy_topic:

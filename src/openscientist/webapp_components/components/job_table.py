@@ -26,7 +26,8 @@ def render_job_id_slot(field_name: str = "job_id") -> str:
 
 
 def render_status_cell_slot() -> str:
-    """Quasar slot template for a status column with failed-job error tooltip."""
+    """Quasar slot template for a status column with failed-job error tooltip
+    and a queued job's rough wait, whose tooltip explains the wait."""
     return r"""
         <q-td :props="props">
             <div class="row items-center justify-center gap-1 flex-wrap">
@@ -122,6 +123,18 @@ def render_status_cell_slot() -> str:
                 >
                     <span class="row items-center" style="white-space:nowrap;">◎&nbsp;public</span>
                 </q-badge>
+
+                <span
+                    v-if="props.row.queue_note"
+                    class="os-queue-note row items-center gap-1 text-xs text-grey-8 cursor-pointer"
+                    style="white-space:nowrap;"
+                >
+                    <q-icon :name="props.row.queue_wait ? 'schedule' : 'info_outline'" size="14px" />
+                    {{ props.row.queue_wait }}
+                    <q-tooltip max-width="360px" anchor="top middle" self="bottom middle">
+                        <div v-for="line in props.row.queue_note" :key="line">{{ line }}</div>
+                    </q-tooltip>
+                </span>
             </div>
         </q-td>
     """
