@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -94,3 +94,71 @@ async def test_an_administrator_is_told_why_the_account_cannot_be_deleted(
         await browser.open("/")
         await browser.should_see(ADMINISTRATOR_REFUSAL)
         await browser.should_not_see("Delete my account")
+
+
+async def _revoke_session(engine: AsyncEngine, account: _Account) -> None:
+    async with AsyncSession(engine) as db:
+        await db.execute(delete(Session).where(Session.user_id == account.user_id))
+        await db.commit()
+
+
+async def _grant_admin(engine: AsyncEngine, account: _Account) -> None:
+    async with AsyncSession(engine) as db:
+        db.add(Administrator(user_id=account.user_id))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_revoke_session, "Your session is no longer valid. Please sign in again."),
+        (_grant_admin, ADMINISTRATOR_REFUSAL),
+    ],
+    ids=["session-revoked", "made-admin"],
+)
+async def test_a_confirmation_after_the_account_changed_deletes_nothing(
+    account: _Account,
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    change: Callable[[AsyncEngine, _Account], Awaitable[None]],
+    message: str,
+) -> None:
+    manager = JobManager(jobs_dir=tmp_path)
+    with patch("openscientist.web_app.get_job_manager", return_value=manager):
+        async with user_simulation(root=user_settings_page) as browser:
+            browser.http_client.cookies.set("session_token", account.token)
+            await browser.open("/")
+            browser.find("Delete my account").click()
+            await browser.should_see("Delete account permanently")
+            browser.find(ui.input).type(account.email)
+            await change(test_engine, account)
+            browser.find("Delete account permanently").click()
+            await browser.should_see(message, retries=50)
+    assert await _user_exists(test_engine, account.user_id)
+    async with AsyncSession(test_engine) as db:
+        assert await db.get(Job, account.job_id) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_deletion_is_reported_and_logged(
+    account: _Account,
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = JobManager(jobs_dir=tmp_path)
+    with (
+        patch("openscientist.web_app.get_job_manager", return_value=manager),
+        patch.object(manager, "delete_job", side_effect=RuntimeError("disk gone")),
+    ):
+        async with user_simulation(root=user_settings_page) as browser:
+            browser.http_client.cookies.set("session_token", account.token)
+            await browser.open("/")
+            browser.find("Delete my account").click()
+            await browser.should_see("Delete account permanently")
+            browser.find(ui.input).type(account.email)
+            browser.find("Delete account permanently").click()
+            await browser.should_see("Failed to delete your account. Please try again.", retries=50)
+    assert await _user_exists(test_engine, account.user_id)
+    assert "disk gone" in caplog.text

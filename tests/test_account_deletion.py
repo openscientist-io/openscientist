@@ -130,3 +130,51 @@ async def test_an_administrator_cannot_delete_their_own_account(
         assert await db.get(User, accounts.leaving) is not None
         owned = (await db.scalars(select(Job.id).where(Job.owner_id == accounts.leaving))).all()
         assert sorted(owned) == sorted(accounts.leaving_jobs)
+
+
+@pytest.mark.asyncio
+async def test_a_job_created_during_the_deletion_is_deleted_too(
+    accounts: _Accounts, test_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    manager = JobManager(jobs_dir=tmp_path)
+    delete_job = manager.delete_job
+    created: list[UUID] = []
+
+    async def delete_while_a_job_is_created(job_id: str) -> None:
+        await delete_job(job_id)
+        if created:
+            return
+        async with AsyncSession(test_engine, expire_on_commit=False) as db:
+            late = Job(owner_id=accounts.leaving, research_question="Late?", status="completed")
+            db.add(late)
+            await db.commit()
+        created.append(late.id)
+
+    try:
+        with (
+            patch.object(manager, "_run_job"),
+            patch.object(manager, "delete_job", side_effect=delete_while_a_job_is_created),
+        ):
+            await delete_account(accounts.leaving, manager)
+
+        async with AsyncSession(test_engine) as db:
+            assert await db.get(User, accounts.leaving) is None
+            assert await db.get(Job, created[0]) is None
+    finally:
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(Job).where(Job.id.in_(created)))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_second_confirmation_finds_the_account_gone_and_leaves_others(
+    accounts: _Accounts, test_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    manager = JobManager(jobs_dir=tmp_path)
+    with patch.object(manager, "_run_job"):
+        await delete_account(accounts.leaving, manager)
+        await delete_account(accounts.leaving, manager)
+
+    async with AsyncSession(test_engine) as db:
+        assert await db.get(User, accounts.staying) is not None
+        assert await db.get(Job, accounts.staying_job) is not None
