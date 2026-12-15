@@ -266,11 +266,11 @@ def render_dialog_actions(
     confirm_label: str = "Confirm",
     cancel_label: str = "Cancel",
     confirm_props: str = "color=primary",
-) -> None:
-    """Render standard dialog action buttons (Cancel/Confirm)."""
+) -> ui.button:
+    """Render standard dialog action buttons (Cancel/Confirm), returning Confirm."""
     with ui.row().classes("w-full justify-end gap-2 mt-4"):
         ui.button(cancel_label, on_click=on_cancel).props("flat")
-        ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
+        return ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
 
 
 def make_action_button_slot(

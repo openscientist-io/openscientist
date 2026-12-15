@@ -12,6 +12,7 @@ from openscientist.webapp_components.pages.mock_login import mock_login_form
 from openscientist.webapp_components.pages.new_job import new_job_page
 from openscientist.webapp_components.pages.skill_detail import skill_detail_page
 from openscientist.webapp_components.pages.skills_list import skills_page
+from openscientist.webapp_components.pages.user_settings import user_settings_page
 
 __all__ = [
     "admin_page",
@@ -25,4 +26,5 @@ __all__ = [
     "new_job_page",
     "skill_detail_page",
     "skills_page",
+    "user_settings_page",
 ]

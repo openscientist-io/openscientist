@@ -20,6 +20,7 @@ from openscientist.admin.orphan_jobs import (
     count_orphaned_jobs,
     list_orphaned_jobs,
 )
+from openscientist.auth.account import remove_user
 from openscientist.auth.fastapi_routes import _hash_token, generate_review_token
 from openscientist.auth.middleware import get_current_user_id, require_admin, require_auth
 from openscientist.budget import format_spend
@@ -378,19 +379,7 @@ async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
     if not user:
         return False, "User not found"
 
-    await session.execute(
-        update(User)
-        .where(
-            User.id.in_(
-                select(ReviewToken.redeemed_by_id).where(ReviewToken.created_by_id == user_id)
-            )
-        )
-        .values(is_active=False)
-    )
-    await session.execute(
-        update(ReviewToken).where(ReviewToken.redeemed_by_id == user_id).values(is_active=False)
-    )
-    await session.delete(user)
+    await remove_user(session, user)
     await session.commit()
 
     return True, "User deleted successfully"
