@@ -65,7 +65,7 @@ async def accounts(database: Forwarder, test_engine: AsyncEngine) -> AsyncIterat
             [
                 cost,
                 APIKey(user_id=leaving.id, name="script", key_hash=uuid4().hex),
-                UserFeedback(user_id=leaving.id, message="Bye"),
+                UserFeedback(user_id=leaving.id, message="Bye, I am leaving the lab"),
                 JobShare(job_id=kept.id, shared_with_user_id=leaving.id, permission_level="view"),
             ]
         )

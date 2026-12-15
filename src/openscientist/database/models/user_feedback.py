@@ -10,7 +10,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from ..base import Base, UUIDv7Mixin
 
 #: The longest message the table accepts, in characters.
-FEEDBACK_MAX_LENGTH = 5000
+FEEDBACK_MAX_LENGTH = 2000
+FEEDBACK_MIN_LENGTH = 20
 #: How many messages one sender may send in any 24 hours.
 FEEDBACK_DAILY_LIMIT = 10
 #: The SQLSTATE the table raises for a message past the sender's daily limit.

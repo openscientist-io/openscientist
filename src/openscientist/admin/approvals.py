@@ -10,7 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -326,7 +326,7 @@ def approval_status(user: User) -> str:
     return "Approved" if user.is_approved else "Pending"
 
 
-_CSV_HEADER = (
+USER_CSV_HEADER = (
     "Name",
     "Email",
     "Email domain",
@@ -342,8 +342,32 @@ def _csv_cell(value: str) -> str:
     return f"'{value}" if value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
 
 
-def _utc(moment: datetime | None) -> str:
+def utc_text(moment: datetime | None) -> str:
+    """``moment`` in UTC to the second, empty for None."""
     return "" if moment is None else moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def user_csv_cells(user: User, providers: Sequence[str]) -> tuple[str, ...]:
+    """The ``USER_CSV_HEADER`` cells of ``user``, who signs in with ``providers``."""
+    return (
+        user.name or "",
+        user.email,
+        email_domain(user.email),
+        ", ".join(providers),
+        utc_text(user.created_at),
+        approval_status(user),
+        utc_text(user.approved_at),
+    )
+
+
+def csv_text(header: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
+    """``rows`` as CSV under ``header``, every cell a spreadsheet would read
+    as a formula quoted."""
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(header)
+    writer.writerows([_csv_cell(cell) for cell in row] for row in rows)
+    return out.getvalue()
 
 
 async def users_csv(session: AsyncSession, listed: Select[tuple[User]]) -> str:
@@ -351,23 +375,7 @@ async def users_csv(session: AsyncSession, listed: Select[tuple[User]]) -> str:
     writing to the accounts to check who they are."""
     users = list(await session.scalars(listed))
     providers = await sign_in_providers(session, [user.id for user in users])
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(_CSV_HEADER)
-    for user in users:
-        writer.writerow(
-            _csv_cell(cell)
-            for cell in (
-                user.name or "",
-                user.email,
-                email_domain(user.email),
-                ", ".join(providers[user.id]),
-                _utc(user.created_at),
-                approval_status(user),
-                _utc(user.approved_at),
-            )
-        )
-    return out.getvalue()
+    return csv_text(USER_CSV_HEADER, (user_csv_cells(user, providers[user.id]) for user in users))
 
 
 @dataclass(frozen=True)

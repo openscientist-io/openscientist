@@ -199,6 +199,34 @@ def render_table_search(
     return search
 
 
+class CountedAction:
+    """An icon button with the number of rows it acts on in a badge and
+    ``tooltip`` naming the action, shown even while disabled."""
+
+    def __init__(
+        self,
+        marker: str,
+        icon: str,
+        color: str,
+        tooltip: str,
+        on_click: Callable[[], Awaitable[None] | None],
+    ) -> None:
+        self._color = color
+        with ui.element("span").tooltip(tooltip):
+            self.button = ui.button(icon=icon, on_click=on_click).mark(marker)
+            self.button.props(f'unelevated dense aria-label="{tooltip}"').classes("h-10 w-10")
+            with self.button:
+                self.badge = ui.badge(color="grey-9").props("floating").mark(f"{marker}-count")
+
+    def show(self, count: int, *, always_enabled: bool = False) -> None:
+        """Show ``count`` in the badge, enabled when above zero or always."""
+        enabled = always_enabled or count > 0
+        self.badge.set_text(str(count))
+        self.badge.set_visibility(count > 0)
+        self.button.set_enabled(enabled)
+        self.button.props(f"color={self._color if enabled else 'grey'}")
+
+
 def render_field_row() -> ui.row:
     """The row holding outlined dense fields and the buttons acting on them.
 

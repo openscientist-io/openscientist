@@ -51,6 +51,7 @@ from openscientist.webapp_components.components.banners import render_alert_bann
 from openscientist.webapp_components.components.common import (
     FONTAWESOME_HEAD_HTML,
     STATUS_COLORS,
+    CountedAction,
     format_uptime,
     make_action_button_slot,
     render_container_status_badge,
@@ -890,34 +891,6 @@ async def _export_users_csv(
     )
 
 
-class _TickedAction:
-    """An icon button acting on the ticked rows, with the number it applies
-    to in a badge and ``tooltip`` naming the action, shown even while disabled."""
-
-    def __init__(
-        self,
-        marker: str,
-        icon: str,
-        color: str,
-        tooltip: str,
-        on_click: Callable[[], Any],
-    ) -> None:
-        self._color = color
-        with ui.element("span").tooltip(tooltip):
-            self.button = ui.button(icon=icon, on_click=on_click).mark(marker)
-            self.button.props(f'unelevated dense aria-label="{tooltip}"').classes("h-10 w-10")
-            with self.button:
-                self.badge = ui.badge(color="grey-9").props("floating").mark(f"{marker}-count")
-
-    def show(self, count: int, *, always_enabled: bool = False) -> None:
-        """Show ``count`` in the badge, enabled when above zero or always."""
-        enabled = always_enabled or count > 0
-        self.badge.set_text(str(count))
-        self.badge.set_visibility(count > 0)
-        self.button.set_enabled(enabled)
-        self.button.props(f"color={self._color if enabled else 'grey'}")
-
-
 async def render_users_panel(
     show_pending_count: Callable[[int], None] | None = None,
     *,
@@ -1029,35 +1002,35 @@ async def render_users_panel(
                 'dense no-caps unelevated padding="0 12px"'
             ).classes("h-10 border border-black/25")
             with ui.row().classes("items-center gap-2"):
-                approve_button = _TickedAction(
+                approve_button = CountedAction(
                     "approve-ticked",
                     "done_all",
                     "positive",
                     "Approve the ticked accounts",
                     approve_ticked,
                 )
-                remove_button = _TickedAction(
+                remove_button = CountedAction(
                     "remove-ticked",
                     "remove_circle",
                     "warning",
                     "Return the ticked approved accounts to pending",
                     remove_ticked,
                 )
-                reject_button = _TickedAction(
+                reject_button = CountedAction(
                     "reject-ticked",
                     "block",
                     "negative",
                     "Reject the ticked accounts, which then cannot sign in",
                     reject_ticked,
                 )
-                delete_button = _TickedAction(
+                delete_button = CountedAction(
                     "delete-ticked",
                     "delete",
                     "negative",
                     "Delete the ticked users",
                     delete_ticked,
                 )
-                export_button = _TickedAction(
+                export_button = CountedAction(
                     "export-csv",
                     "download",
                     "primary",
