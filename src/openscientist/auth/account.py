@@ -1,0 +1,88 @@
+"""Deleting a user account with everything the user owns."""
+
+from contextlib import suppress
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from sqlalchemy import delete, exists, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openscientist.database.models import Administrator, Job, ReviewToken, User, UserFeedback
+from openscientist.database.session import get_admin_session
+from openscientist.job.types import JobStatus
+
+if TYPE_CHECKING:
+    from openscientist.job_manager import JobManager
+
+ADMINISTRATOR_REFUSAL = (
+    "Administrators cannot delete their own account. "
+    "Another administrator has to remove your admin rights first."
+)
+
+
+class AdministratorAccountError(Exception):
+    """An administrator asked to delete their own account."""
+
+    def __init__(self) -> None:
+        super().__init__(ADMINISTRATOR_REFUSAL)
+
+
+async def remove_user(session: AsyncSession, user: User) -> None:
+    """Delete ``user`` in ``session`` without committing.
+
+    Reviewers who redeemed a review token the user created are disabled, and
+    the review tokens the user redeemed are deactivated."""
+    await session.execute(
+        update(User)
+        .where(
+            User.id.in_(
+                select(ReviewToken.redeemed_by_id).where(ReviewToken.created_by_id == user.id)
+            )
+        )
+        .values(is_active=False)
+    )
+    await session.execute(
+        update(ReviewToken).where(ReviewToken.redeemed_by_id == user.id).values(is_active=False)
+    )
+    await session.delete(user)
+
+
+async def delete_account(user_id: UUID, job_manager: "JobManager") -> None:
+    """Delete the user's jobs with their files and containers, the feedback
+    they sent and the user row, whose sessions, API keys, logins and shares
+    go with it. Cost records stay without the user.
+
+    Raises:
+        AdministratorAccountError: The user is an administrator.
+    """
+    async with get_admin_session() as session:
+        await _refuse_administrator(session, user_id)
+    while True:
+        for job_id, status in await _owned_jobs(user_id):
+            if JobStatus(status) in job_manager.ACTIVE_STATUSES:
+                with suppress(ValueError):  # the job ended meanwhile
+                    await job_manager.cancel_job(job_id)
+            await job_manager.delete_job(job_id)
+        async with get_admin_session() as session:
+            # A job insert checks its owner key under a lock this row lock holds back.
+            user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
+            if user is None:
+                return
+            if await session.scalar(select(exists().where(Job.owner_id == user_id))):
+                continue  # a job was created while the others were deleted
+            await _refuse_administrator(session, user_id)
+            await session.execute(delete(UserFeedback).where(UserFeedback.user_id == user_id))
+            await remove_user(session, user)
+            await session.commit()
+            return
+
+
+async def _refuse_administrator(session: AsyncSession, user_id: UUID) -> None:
+    if await session.scalar(select(exists().where(Administrator.user_id == user_id))):
+        raise AdministratorAccountError
+
+
+async def _owned_jobs(user_id: UUID) -> list[tuple[str, str]]:
+    async with get_admin_session() as session:
+        rows = await session.execute(select(Job.id, Job.status).where(Job.owner_id == user_id))
+        return [(str(job_id), status) for job_id, status in rows]

@@ -20,6 +20,7 @@ def _inject_navigation_responsive_css() -> None:
             .mobile-menu-btn { display: none !important; }
             .desktop-nav { display: flex !important; }
         }
+        .desktop-nav .q-btn { padding-left: 8px; padding-right: 8px; }
     """
     )
 
@@ -38,6 +39,7 @@ def _build_navigation_items(
         [
             ("Skills", "school", "/skills", active_page == "skills"),
             ("API Keys", "vpn_key", "/api-keys", active_page == "api-keys"),
+            ("Settings", "settings", "/settings", active_page == "settings"),
             ("Docs", "description", OPENSCIENTIST_DOCS_URL, active_page == "docs"),
         ]
     )
@@ -71,7 +73,7 @@ def _drawer_route_handler(drawer: ui.element, route: str) -> Callable[[], None]:
     return handler
 
 
-def _sign_out() -> None:
+def sign_out() -> None:
     """Sign out with a same-origin POST, then land on the login page."""
     ui.run_javascript(
         "fetch('/auth/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, "
@@ -107,7 +109,7 @@ def _render_mobile_drawer(
         ui.separator().classes("bg-white/30 my-2")
         ui.button(
             "Logout",
-            on_click=_sign_out,
+            on_click=sign_out,
             icon="logout",
         ).props("flat color=white align=left").classes("w-full justify-start")
 
@@ -145,7 +147,7 @@ def _render_desktop_navigation(
     inactive_style: str,
 ) -> None:
     """Render desktop navigation button row."""
-    nav_row = ui.row().classes("gap-1 desktop-nav")
+    nav_row = ui.row().classes("gap-5 desktop-nav")
     nav_row.style("display: flex")
     with nav_row:
         for label, icon, on_click, props in extra_buttons or []:
@@ -161,7 +163,7 @@ def _render_desktop_navigation(
             ).props(style)
         ui.button(
             "Logout",
-            on_click=_sign_out,
+            on_click=sign_out,
             icon="logout",
         ).props(inactive_style)
 
