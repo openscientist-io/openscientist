@@ -73,6 +73,7 @@ def _executor(job_dir: Path, *, writes_on: set[int]) -> SimpleNamespace:
     return SimpleNamespace(
         run_iteration=run,
         file_write_tool="Write",
+        skills_subdir=None,
         model_profile=SimpleNamespace(context_window_tokens=_WINDOW),
         calls=calls,
     )
