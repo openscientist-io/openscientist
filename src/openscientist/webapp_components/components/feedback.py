@@ -12,6 +12,7 @@ from openscientist.database.models.user_feedback import (
     FEEDBACK_DAILY_LIMIT,
     FEEDBACK_LIMIT_SQLSTATE,
     FEEDBACK_MAX_LENGTH,
+    FEEDBACK_MIN_LENGTH,
 )
 from openscientist.database.session import thread_safe_user_session
 from openscientist.webapp_components.utils.permissions import revalidate_session
@@ -52,7 +53,7 @@ def render_feedback_button() -> None:
             "went wrong, something that was hard to understand, or an idea."
         ).classes("text-sm text-gray-600")
         message_input = (
-            ui.textarea(placeholder="Your message")
+            ui.textarea(placeholder=f"Your message, at least {FEEDBACK_MIN_LENGTH} characters")
             .props(f"outlined autogrow counter maxlength={FEEDBACK_MAX_LENGTH}")
             .classes("w-full")
         )
@@ -64,8 +65,8 @@ def render_feedback_button() -> None:
             if not send_button.enabled:
                 return
             message = (message_input.value or "").strip()
-            if not message:
-                ui.notify("Please write a few words first", type="warning")
+            if len(message) < FEEDBACK_MIN_LENGTH:
+                ui.notify(f"Please write at least {FEEDBACK_MIN_LENGTH} characters", type="warning")
                 return
             if len(message) > FEEDBACK_MAX_LENGTH:
                 ui.notify(

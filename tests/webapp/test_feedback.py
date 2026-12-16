@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,8 +18,8 @@ from nicegui.testing import user_simulation
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from openscientist.database.models import Administrator, Session, User, UserFeedback
-from openscientist.database.models.user_feedback import FEEDBACK_MAX_LENGTH
+from openscientist.database.models import Administrator, Job, Session, User, UserFeedback
+from openscientist.database.models.user_feedback import FEEDBACK_MAX_LENGTH, FEEDBACK_MIN_LENGTH
 from openscientist.webapp_components.components import feedback as feedback_component
 from openscientist.webapp_components.components.feedback import render_feedback_button
 from openscientist.webapp_components.pages import feedback_panel
@@ -51,6 +53,7 @@ async def people(database: Forwarder, test_engine: AsyncEngine) -> AsyncIterator
     yield _People(sender.id, sender_token, admin.id, admin_token)
     async with AsyncSession(test_engine) as db:
         await db.execute(delete(UserFeedback))
+        await db.execute(delete(Job).where(Job.owner_id == sender.id))
         await db.execute(delete(User).where(User.id.in_([sender.id, admin.id])))
         await db.commit()
 
@@ -79,14 +82,17 @@ async def test_a_user_sends_feedback_from_the_dialog(
 
 
 @pytest.mark.asyncio
-async def test_an_empty_message_is_not_sent(people: _People, test_engine: AsyncEngine) -> None:
+@pytest.mark.parametrize("message", ["   ", "  " + "x" * (FEEDBACK_MIN_LENGTH - 1) + "  "])
+async def test_an_empty_or_short_message_is_not_sent(
+    people: _People, test_engine: AsyncEngine, message: str
+) -> None:
     async with user_simulation(root=render_feedback_button) as browser:
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         browser.find(kind=ui.button, content="Feedback").click()
-        browser.find(kind=ui.textarea).type("   ")
+        browser.find(kind=ui.textarea).type(message)
         browser.find(kind=ui.button, content="Send").click()
-        await browser.should_see("Please write a few words first")
+        await browser.should_see(f"Please write at least {FEEDBACK_MIN_LENGTH} characters")
 
     assert await _stored(test_engine) == []
 
@@ -96,14 +102,17 @@ async def test_a_sender_at_the_daily_limit_is_told_to_come_back_tomorrow(
     people: _People, test_engine: AsyncEngine
 ) -> None:
     async with AsyncSession(test_engine) as db:
-        db.add_all(UserFeedback(user_id=people.sender, message=f"Earlier {n}") for n in range(10))
+        db.add_all(
+            UserFeedback(user_id=people.sender, message=f"Earlier message number {n}")
+            for n in range(10)
+        )
         await db.commit()
 
     async with user_simulation(root=render_feedback_button) as browser:
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         browser.find(kind=ui.button, content="Feedback").click()
-        browser.find(kind=ui.textarea).type("One more thing")
+        browser.find(kind=ui.textarea).type("One more thing about the plots")
         browser.find(kind=ui.button, content="Send").click()
         await browser.should_see("Please try again tomorrow", retries=50)
 
@@ -115,18 +124,18 @@ async def test_an_admin_reads_feedback_and_marks_it_read(
     people: _People, test_engine: AsyncEngine
 ) -> None:
     async with AsyncSession(test_engine) as db:
-        db.add(UserFeedback(user_id=people.sender, message="Line one\nLine two"))
+        db.add(UserFeedback(user_id=people.sender, message="Line one is here\nLine two is here"))
         await db.commit()
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
         await browser.open("/")
-        await browser.should_see("Line one\nLine two", retries=50)
+        await browser.should_see("Line one is here\nLine two is here", retries=50)
         await browser.should_see("Grace Sender")
         await browser.should_see("New")
         await browser.should_see(kind=ui.input)
-        browser.find(kind=ui.button, content="Mark as read").click()
-        await browser.should_see(kind=ui.button, content="Mark as unread", retries=50)
+        browser.find(marker="mark-read").click()
+        await browser.should_see(marker="mark-unread", retries=50)
 
     [stored] = await _stored(test_engine)
     assert stored.read_at is not None
@@ -163,7 +172,7 @@ async def test_a_sender_whose_session_ended_is_asked_to_sign_in_again(
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         browser.find(kind=ui.button, content="Feedback").click()
-        browser.find(kind=ui.textarea).type("Still there?")
+        browser.find(kind=ui.textarea).type("Still there after a long pause?")
         async with AsyncSession(test_engine) as db:
             await db.execute(delete(Session).where(Session.user_id == people.sender))
             await db.commit()
@@ -181,13 +190,15 @@ async def test_a_double_click_on_send_stores_the_message_once(
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         browser.find(kind=ui.button, content="Feedback").click()
-        browser.find(kind=ui.textarea).type("Only once please")
+        browser.find(kind=ui.textarea).type("Only once please, not twice")
         # Both clicks land before the first handler runs and disables the button.
         browser.find(kind=ui.button, content="Send").click()
         browser.find(kind=ui.button, content="Send").click()
         await browser.should_see("Thank you", retries=50)
 
-    assert [stored.message for stored in await _stored(test_engine)] == ["Only once please"]
+    assert [stored.message for stored in await _stored(test_engine)] == [
+        "Only once please, not twice"
+    ]
 
 
 @pytest.mark.asyncio
@@ -209,7 +220,7 @@ async def test_a_database_outage_while_sending_tells_the_sender_it_failed(
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         browser.find(kind=ui.button, content="Feedback").click()
-        browser.find(kind=ui.textarea).type("Lost in the outage")
+        browser.find(kind=ui.textarea).type("Lost in the database outage")
         browser.find(kind=ui.button, content="Send").click()
         await browser.should_see("Your message could not be sent", retries=50)
 
@@ -259,7 +270,7 @@ async def test_a_failed_mark_keeps_the_message_unread_and_says_so(
         await browser.open("/")
         await browser.should_see("Please fix the export", retries=50)
         armed[0] = True
-        browser.find(kind=ui.button, content="Mark as read").click()
+        browser.find(marker="mark-read").click()
         await browser.should_see("Failed to update the message", retries=50)
 
     [stored] = await _stored(test_engine)
@@ -271,17 +282,17 @@ async def test_marking_a_message_deleted_meanwhile_says_it_no_longer_exists(
     people: _People, test_engine: AsyncEngine
 ) -> None:
     async with AsyncSession(test_engine) as db:
-        db.add(UserFeedback(user_id=people.sender, message="Soon gone"))
+        db.add(UserFeedback(user_id=people.sender, message="Soon gone from the table"))
         await db.commit()
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
         await browser.open("/")
-        await browser.should_see("Soon gone", retries=50)
+        await browser.should_see("Soon gone from the table", retries=50)
         async with AsyncSession(test_engine) as db:
             await db.execute(delete(UserFeedback))
             await db.commit()
-        browser.find(kind=ui.button, content="Mark as read").click()
+        browser.find(marker="mark-read").click()
         await browser.should_see("This message no longer exists", retries=50)
         await browser.should_see("No feedback yet.")
 
@@ -291,20 +302,21 @@ async def test_a_message_from_a_deleted_account_names_no_sender(
     people: _People, test_engine: AsyncEngine
 ) -> None:
     async with AsyncSession(test_engine) as db:
-        db.add(UserFeedback(user_id=None, message="Sent before leaving"))
+        db.add(UserFeedback(user_id=None, message="Sent before leaving the service"))
         await db.commit()
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
         await browser.open("/")
-        await browser.should_see("Sent before leaving", retries=50)
+        await browser.should_see("Sent before leaving the service", retries=50)
         await browser.should_see("Deleted user")
+        await browser.should_not_see("Joined")
 
 
 @pytest.mark.asyncio
 async def test_the_unread_count_follows_marks(people: _People, test_engine: AsyncEngine) -> None:
     async with AsyncSession(test_engine) as db:
-        db.add(UserFeedback(user_id=people.sender, message="Count me"))
+        db.add(UserFeedback(user_id=people.sender, message="Count me among the unread"))
         await db.commit()
     counts: list[int] = []
 
@@ -313,7 +325,7 @@ async def test_the_unread_count_follows_marks(people: _People, test_engine: Asyn
         browser.http_client.cookies.set("session_token", people.admin_token)
         await browser.open("/")
         await browser.should_see("1 unread of 1", retries=50)
-        browser.find(kind=ui.button, content="Mark as read").click()
+        browser.find(marker="mark-read").click()
         await browser.should_see("0 unread of 1", retries=50)
 
     assert counts == [1, 0]
@@ -322,14 +334,14 @@ async def test_the_unread_count_follows_marks(people: _People, test_engine: Asyn
 @pytest.mark.asyncio
 async def test_a_non_admin_sees_no_feedback(people: _People, test_engine: AsyncEngine) -> None:
     async with AsyncSession(test_engine) as db:
-        db.add(UserFeedback(user_id=people.sender, message="For admins only"))
+        db.add(UserFeedback(user_id=people.sender, message="For admins only to read"))
         await db.commit()
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.sender))) as browser:
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         await browser.should_see("Your admin session is no longer valid", retries=50)
-        await browser.should_not_see("For admins only")
+        await browser.should_not_see("For admins only to read")
 
 
 @pytest.mark.asyncio
@@ -337,17 +349,17 @@ async def test_a_demoted_admin_cannot_mark_feedback_read(
     people: _People, test_engine: AsyncEngine
 ) -> None:
     async with AsyncSession(test_engine) as db:
-        db.add(UserFeedback(user_id=people.sender, message="Read me later"))
+        db.add(UserFeedback(user_id=people.sender, message="Read me later, after lunch"))
         await db.commit()
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
         await browser.open("/")
-        await browser.should_see("Read me later", retries=50)
+        await browser.should_see("Read me later, after lunch", retries=50)
         async with AsyncSession(test_engine) as db:
             await db.execute(delete(Administrator).where(Administrator.user_id == people.admin))
             await db.commit()
-        browser.find(kind=ui.button, content="Mark as read").click()
+        browser.find(marker="mark-read").click()
         await browser.should_see("Your admin session is no longer valid", retries=50)
 
     [stored] = await _stored(test_engine)
@@ -373,20 +385,24 @@ async def _open_delete_dialog(browser: SimulatedBrowser, feedback_id: UUID, mess
 async def test_an_admin_deletes_a_message_after_confirming(
     people: _People, test_engine: AsyncEngine
 ) -> None:
-    doomed, _kept = await _add_feedback(test_engine, people.sender, "Delete me", "Keep me")
+    doomed, _kept = await _add_feedback(
+        test_engine, people.sender, "Delete me, I was a mistake", "Keep me, I am still useful"
+    )
     counts: list[int] = []
 
     panel = partial(render_feedback_panel, str(people.admin), counts.append)
     async with user_simulation(root=panel) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
-        await _open_delete_dialog(browser, doomed, "Delete me")
+        await _open_delete_dialog(browser, doomed, "Delete me, I was a mistake")
         assert len(await _stored(test_engine)) == 2
         browser.find(kind=ui.button, content="Delete message").click()
         await browser.should_see("Message deleted", retries=50)
         await browser.should_see("1 unread of 1", retries=50)
-        await browser.should_not_see("Delete me")
+        await browser.should_not_see("Delete me, I was a mistake")
 
-    assert [stored.message for stored in await _stored(test_engine)] == ["Keep me"]
+    assert [stored.message for stored in await _stored(test_engine)] == [
+        "Keep me, I am still useful"
+    ]
     assert counts == [2, 1]
 
 
@@ -394,34 +410,38 @@ async def test_an_admin_deletes_a_message_after_confirming(
 async def test_cancelling_the_delete_keeps_the_message(
     people: _People, test_engine: AsyncEngine
 ) -> None:
-    [kept] = await _add_feedback(test_engine, people.sender, "Second thoughts")
+    [kept] = await _add_feedback(test_engine, people.sender, "Second thoughts about this one")
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
-        await _open_delete_dialog(browser, kept, "Second thoughts")
+        await _open_delete_dialog(browser, kept, "Second thoughts about this one")
         browser.find(kind=ui.button, content="Cancel").click()
         [dialog] = browser.find(kind=ui.dialog).elements
         assert dialog.value is False
 
-    assert [stored.message for stored in await _stored(test_engine)] == ["Second thoughts"]
+    assert [stored.message for stored in await _stored(test_engine)] == [
+        "Second thoughts about this one"
+    ]
 
 
 @pytest.mark.asyncio
 async def test_a_demoted_admin_cannot_delete_feedback(
     people: _People, test_engine: AsyncEngine
 ) -> None:
-    [kept] = await _add_feedback(test_engine, people.sender, "Not yours to delete")
+    [kept] = await _add_feedback(test_engine, people.sender, "Not yours to delete, admin")
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
-        await _open_delete_dialog(browser, kept, "Not yours to delete")
+        await _open_delete_dialog(browser, kept, "Not yours to delete, admin")
         async with AsyncSession(test_engine) as db:
             await db.execute(delete(Administrator).where(Administrator.user_id == people.admin))
             await db.commit()
         browser.find(kind=ui.button, content="Delete message").click()
         await browser.should_see("Your admin session is no longer valid", retries=50)
 
-    assert [stored.message for stored in await _stored(test_engine)] == ["Not yours to delete"]
+    assert [stored.message for stored in await _stored(test_engine)] == [
+        "Not yours to delete, admin"
+    ]
 
 
 @pytest.mark.asyncio
@@ -431,28 +451,30 @@ async def test_a_failed_delete_keeps_the_message_and_says_so(
     database: Forwarder,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    [kept] = await _add_feedback(test_engine, people.sender, "Survives the outage")
+    [kept] = await _add_feedback(test_engine, people.sender, "Survives the database outage")
     armed = _outage_after_admin_check(database, monkeypatch)
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
-        await _open_delete_dialog(browser, kept, "Survives the outage")
+        await _open_delete_dialog(browser, kept, "Survives the database outage")
         armed[0] = True
         browser.find(kind=ui.button, content="Delete message").click()
         await browser.should_see("Failed to delete the message", retries=50)
 
-    assert [stored.message for stored in await _stored(test_engine)] == ["Survives the outage"]
+    assert [stored.message for stored in await _stored(test_engine)] == [
+        "Survives the database outage"
+    ]
 
 
 @pytest.mark.asyncio
 async def test_deleting_a_message_deleted_meanwhile_says_it_no_longer_exists(
     people: _People, test_engine: AsyncEngine
 ) -> None:
-    [gone] = await _add_feedback(test_engine, people.sender, "Deleted twice")
+    [gone] = await _add_feedback(test_engine, people.sender, "Deleted twice by two admins")
 
     async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
         browser.http_client.cookies.set("session_token", people.admin_token)
-        await _open_delete_dialog(browser, gone, "Deleted twice")
+        await _open_delete_dialog(browser, gone, "Deleted twice by two admins")
         async with AsyncSession(test_engine) as db:
             await db.execute(delete(UserFeedback))
             await db.commit()
@@ -471,7 +493,7 @@ async def test_the_panel_shows_one_page_of_messages_and_counts_them_all(
         db.add_all(
             UserFeedback(
                 user_id=people.sender,
-                message=f"Message {index:02d}",
+                message=f"Message {index:02d} about the results",
                 created_at=sent + timedelta(days=index),
             )
             for index in range(25)
@@ -491,3 +513,256 @@ async def test_the_panel_shows_one_page_of_messages_and_counts_them_all(
         await browser.should_see("Message 00")
         await browser.should_not_see("Message 05")
         await browser.should_see("25 unread of 25")
+
+
+@pytest.mark.asyncio
+async def test_a_message_shows_how_long_its_sender_has_been_a_user_and_their_jobs(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    async with AsyncSession(test_engine) as db:
+        sender = await db.get(User, people.sender)
+        assert sender is not None
+        sender.created_at = datetime.now(UTC) - timedelta(days=3, hours=1)
+        sender.is_approved = True
+        db.add_all(
+            Job(owner_id=people.sender, research_question=f"Question {n}", status="completed")
+            for n in range(2)
+        )
+        db.add(UserFeedback(user_id=people.sender, message="Two jobs in, all is well"))
+        await db.commit()
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("Two jobs in, all is well", retries=50)
+        await browser.should_see("Joined 3 days ago")
+        await browser.should_see("2 jobs")
+        await browser.should_see("Approved")
+
+
+async def _search(browser: SimulatedBrowser, text: str, hidden: str) -> None:
+    """Search the panel for ``text`` and wait until ``hidden`` leaves the list."""
+    await browser.open("/")
+    await browser.should_see(hidden, retries=50)
+    browser.find(kind=ui.input).type(text)
+    await browser.should_not_see(hidden, retries=50)
+
+
+@pytest.mark.asyncio
+async def test_deleting_all_listed_messages_spares_the_rest_and_later_arrivals(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    await _add_feedback(
+        test_engine,
+        people.sender,
+        "Printer jams on page two",
+        "Printer is out of toner",
+        "Plots look great today",
+    )
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await _search(browser, "printer", "Plots look great today")
+        browser.find(marker="delete-listed").click()
+        await browser.should_see("Delete 2 messages?", retries=50)
+        await _add_feedback(test_engine, people.sender, "Printer smokes now as well")
+        browser.find(kind=ui.button, content="Delete 2 messages").click()
+        await browser.should_see("Deleted 2 messages", retries=50)
+        await browser.should_see("Printer smokes now as well", retries=50)
+
+    assert sorted(stored.message for stored in await _stored(test_engine)) == [
+        "Plots look great today",
+        "Printer smokes now as well",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_marking_all_listed_messages_read_leaves_the_rest_unread(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    await _add_feedback(
+        test_engine,
+        people.sender,
+        "Printer jams on page two",
+        "Printer is out of toner",
+        "Plots look great today",
+    )
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await _search(browser, "printer", "Plots look great today")
+        browser.find(marker="mark-listed-read").click()
+        await browser.should_see("Marked 2 messages as read", retries=50)
+        await browser.should_see("1 unread of 3", retries=50)
+
+    read = {stored.message: stored.read_by for stored in await _stored(test_engine)}
+    assert read == {
+        "Printer jams on page two": people.admin,
+        "Printer is out of toner": people.admin,
+        "Plots look great today": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_download_holds_every_listed_message_with_its_sender(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    sent = datetime.now(UTC) - timedelta(days=3)
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        sender = await db.get(User, people.sender)
+        admin = await db.get(User, people.admin)
+        assert sender is not None
+        assert admin is not None
+        sender.is_approved = True
+        db.add(Job(owner_id=people.sender, research_question="Question", status="completed"))
+        db.add_all(
+            [
+                UserFeedback(
+                    user_id=people.sender,
+                    message='=HYPERLINK("https://evil.test") click',
+                    created_at=sent,
+                ),
+                UserFeedback(
+                    user_id=None,
+                    message="Sent before leaving the service",
+                    created_at=sent + timedelta(hours=1),
+                ),
+                UserFeedback(
+                    user_id=people.sender,
+                    message="Read already, thank you",
+                    created_at=sent + timedelta(hours=2),
+                    read_at=sent + timedelta(hours=3),
+                    read_by=people.admin,
+                ),
+            ]
+        )
+        await db.commit()
+        sender_email, sender_joined, admin_email = sender.email, sender.created_at, admin.email
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("Read already, thank you", retries=50)
+        browser.find(marker="export-feedback").click()
+        download = await browser.download.next(timeout=5)
+
+    rows = list(csv.reader(io.StringIO(download.content.decode("utf-8-sig"))))
+    assert rows[0] == list(feedback_panel.FEEDBACK_CSV_HEADER)
+    sender_cells = [
+        "Grace Sender",
+        sender_email,
+        "feedback.test",
+        "",
+        sender_joined.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+        "Approved",
+        "",
+        "1",
+    ]
+    assert [row[1:4] for row in rows[1:]] == [
+        ["Sent before leaving the service", "", ""],
+        ['\'=HYPERLINK("https://evil.test") click', "", ""],
+        [
+            "Read already, thank you",
+            (sent + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S"),
+            admin_email,
+        ],
+    ]
+    assert [row[4:] for row in rows[1:]] == [[""] * 8, sender_cells, sender_cells]
+
+
+_BULK_FAILURES = [
+    ("delete-listed", "Failed to load the messages"),
+    ("mark-listed-read", "Failed to mark the messages read"),
+    ("export-feedback", "Failed to export the messages"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("marker", "failure"), _BULK_FAILURES)
+async def test_a_bulk_action_during_an_outage_changes_nothing_and_says_so(
+    people: _People,
+    test_engine: AsyncEngine,
+    database: Forwarder,
+    monkeypatch: pytest.MonkeyPatch,
+    marker: str,
+    failure: str,
+) -> None:
+    await _add_feedback(test_engine, people.sender, "Survives every bulk outage")
+    armed = _outage_after_admin_check(database, monkeypatch)
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("Survives every bulk outage", retries=50)
+        armed[0] = True
+        browser.find(marker=marker).click()
+        await browser.should_see(failure, retries=50)
+        await browser.should_not_see("Delete 1 message?")
+
+    [stored] = await _stored(test_engine)
+    assert stored.read_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", [marker for marker, _ in _BULK_FAILURES])
+async def test_a_demoted_admin_cannot_run_a_bulk_action(
+    people: _People, test_engine: AsyncEngine, marker: str
+) -> None:
+    await _add_feedback(test_engine, people.sender, "Not yours to touch any more")
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("Not yours to touch any more", retries=50)
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(Administrator).where(Administrator.user_id == people.admin))
+            await db.commit()
+        browser.find(marker=marker).click()
+        await browser.should_see("Your admin session is no longer valid", retries=50)
+        await browser.should_not_see("Delete 1 message?")
+
+    [stored] = await _stored(test_engine)
+    assert stored.read_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_bulk_delete_keeps_the_messages_and_says_so(
+    people: _People,
+    test_engine: AsyncEngine,
+    database: Forwarder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _add_feedback(test_engine, people.sender, "Survives the bulk delete outage")
+    armed = _outage_after_admin_check(database, monkeypatch)
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("Survives the bulk delete outage", retries=50)
+        browser.find(marker="delete-listed").click()
+        await browser.should_see("Delete 1 message?", retries=50)
+        armed[0] = True
+        browser.find(kind=ui.button, content="Delete 1 message").click()
+        await browser.should_see("Failed to delete the messages", retries=50)
+
+    assert [stored.message for stored in await _stored(test_engine)] == [
+        "Survives the bulk delete outage"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_all_listed_after_they_are_gone_asks_nothing_and_shows_the_empty_list(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    await _add_feedback(test_engine, people.sender, "Deleted meanwhile by another admin")
+
+    async with user_simulation(root=partial(render_feedback_panel, str(people.admin))) as browser:
+        browser.http_client.cookies.set("session_token", people.admin_token)
+        await browser.open("/")
+        await browser.should_see("Deleted meanwhile by another admin", retries=50)
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(UserFeedback))
+            await db.commit()
+        browser.find(marker="delete-listed").click()
+        await browser.should_see("No feedback yet.", retries=50)
+        await browser.should_not_see("Delete 1 message?")

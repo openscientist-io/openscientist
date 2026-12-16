@@ -174,10 +174,12 @@ async def test_the_feedback_search_matches_message_or_sender_once_each(
 ) -> None:
     marker = _marker()
     sender = await _user(db_session, name=f"Sender {marker}")
-    from_sender = UserFeedback(user_id=sender.id, message="The page is slow")
-    in_message = UserFeedback(user_id=None, message=f"About {marker}")
-    in_both = UserFeedback(user_id=sender.id, message=f"Again {marker}")
-    db_session.add_all([from_sender, in_message, in_both, UserFeedback(message="Unrelated")])
+    from_sender = UserFeedback(user_id=sender.id, message="The page is slow to load")
+    in_message = UserFeedback(user_id=None, message=f"A message that is about {marker}")
+    in_both = UserFeedback(user_id=sender.id, message=f"Again a message about {marker}")
+    db_session.add_all(
+        [from_sender, in_message, in_both, UserFeedback(message="Unrelated message text")]
+    )
     await db_session.flush()
 
     rows = (await db_session.execute(_feedback_query(marker))).all()
