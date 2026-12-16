@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from sqlalchemy import text, update
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database import get_session_ctx
@@ -77,9 +77,9 @@ async def test_a_user_session_cannot_change_another_users_settings(
 
 @pytest.mark.asyncio
 async def test_a_user_session_cannot_approve_itself(users: _Users) -> None:
-    """The update policy opens the user's own row, so only the column grant
-    keeps the other columns fixed."""
-    with pytest.raises(ProgrammingError, match="permission denied"):
+    """The update policy opens the user's own row, so the approval trigger
+    refuses the change."""
+    with pytest.raises(DBAPIError, match="only admins can change account approval"):
         async with get_session_ctx() as session:
             await set_current_user(session, users.alice)
             await session.execute(

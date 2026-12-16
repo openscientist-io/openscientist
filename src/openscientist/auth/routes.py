@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from openscientist.admin.approvals import auto_approves
 from openscientist.admin_settings import current_admin_settings
 from openscientist.database.models import Administrator, OAuthAccount, Session, User
 from openscientist.settings import get_settings
@@ -22,6 +23,10 @@ def _normalize_email(email: str) -> str:
 
 class UnverifiedEmailError(Exception):
     """Raised when a sign-in presents an email the provider has not verified."""
+
+
+class AccountRejectedError(Exception):
+    """Raised when a sign-in reaches an account an admin rejected."""
 
 
 async def _maybe_bootstrap_admin(
@@ -57,7 +62,7 @@ async def _maybe_bootstrap_admin(
     existing_admin = result.scalar_one_or_none()
 
     # Bootstrap admins are always approved to start jobs.
-    user.is_approved = True
+    user.mark_approved()
 
     if existing_admin:
         logger.info(
@@ -76,6 +81,17 @@ async def _maybe_bootstrap_admin(
     return True
 
 
+async def _maybe_auto_approve(user: User, email: str, email_verified: bool | None) -> None:
+    """Approve a pending account whose verified email is in an auto-approve
+    domain, unless an admin removed its approval or rejected it."""
+    if user.is_approved or user.approval_removed_at is not None or user.rejected_at is not None:
+        return
+    domains = (await current_admin_settings()).auto_approve_email_domains
+    if auto_approves(email, email_verified, domains):
+        user.mark_approved()
+        logger.info("Auto-approved user %s by email domain", user.id)
+
+
 async def create_or_update_user(
     db: AsyncSession,
     provider: str,
@@ -91,7 +107,13 @@ async def create_or_update_user(
     """Create or update a user from OAuth data.
 
     With ``email_optional`` a new identity without a verified email gets an
-    account of its own under the provider's placeholder address."""
+    account of its own under the provider's placeholder address.
+
+    Raises:
+        UnverifiedEmailError: the provider did not verify a required email.
+        AccountRejectedError: an admin rejected the account, unless the
+            sign-in made it a bootstrap admin.
+    """
     # Eager load the user to avoid a lazy load in async
     oauth_stmt = (
         select(OAuthAccount)
@@ -160,9 +182,13 @@ async def create_or_update_user(
         email_verified=email_verified,
         auth_provider=auth_provider or provider,
     )
+    await _maybe_auto_approve(user, email=email, email_verified=email_verified)
 
     await db.commit()
     await db.refresh(user)
+    if user.rejected_at is not None:
+        logger.info("Refused %s sign-in for rejected user %s", provider, user.id)
+        raise AccountRejectedError(f"user {user.id} was rejected by an admin")
     return user
 
 

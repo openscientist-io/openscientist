@@ -171,7 +171,6 @@ async def render_feedback_panel(
     it records. ``on_unread`` hears the unread count after every load."""
     search = ""
     with ui.column().classes("w-full gap-4"):
-        ui.markdown("## Feedback")
         summary = ui.label().classes("text-sm text-gray-600")
         search_box = render_table_search(
             "Search feedback by message, sender name or email", on_search=lambda text: find(text)

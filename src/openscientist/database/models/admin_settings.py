@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -76,6 +77,10 @@ class AdminSettings(Base):
     session_duration_days: Mapped[int] = mapped_column(Integer, nullable=False)
     show_job_costs: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
+    )
+    # Email domains whose verified sign-ins are approved automatically, none by default.
+    auto_approve_email_domains: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'")
     )
 
     updated_at: Mapped[datetime] = mapped_column(

@@ -17,9 +17,10 @@ import pytest
 import pytest_asyncio
 from nicegui import background_tasks, events, storage, ui
 from nicegui.client import Client
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.admin.approvals import approve_users
 from openscientist.database.models import Administrator, Job, Session, User
 from openscientist.webapp_components.components.dialogs import PreparedDialog, render_share_dialog
 from openscientist.webapp_components.pages import admin as admin_page
@@ -107,8 +108,7 @@ async def test_admin_approves_a_user_from_a_signed_in_page(
         return None
 
     async def approve(_: events.ClickEventArguments) -> None:
-        event = type("Event", (), {"args": {"id": str(pending.id)}})()
-        await admin_page._handle_approval_update(event, is_approved=True, reload_users=reload_users)
+        await admin_page._change_ticked(approve_users, [pending.id], reload_users)
 
     async def build() -> None:
         built.append(ui.button("Approve", on_click=approve))
@@ -202,8 +202,8 @@ async def test_submit_job_is_refused_once_the_user_is_demoted(
         # An admin demotes the user while the tab stays open.
         storage.request_contextvar.set(None)
         async with AsyncSession(test_engine) as db:
-            ok, message = await admin_page.set_user_approval_status(db, user.id, False)
-        assert ok, message
+            await db.execute(update(User).where(User.id == user.id).values(is_approved=False))
+            await db.commit()
 
         question.value = "Why do corals bleach when the water warms?"
         await _fire_click(button, client, monkeypatch)

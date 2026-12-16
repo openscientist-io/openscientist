@@ -12,6 +12,7 @@ from sqlalchemy import Select, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openscientist.admin.approvals import admin_users_query
 from openscientist.admin.orphan_jobs import _orphaned_jobs
 from openscientist.database.models import (
     AdminSettingChange,
@@ -23,7 +24,7 @@ from openscientist.database.models import (
     UserFeedback,
 )
 from openscientist.database.search import contains
-from openscientist.webapp_components.pages.admin import _admin_users_query, _review_tokens_query
+from openscientist.webapp_components.pages.admin import _review_tokens_query
 from openscientist.webapp_components.pages.api_keys import _api_keys_query
 from openscientist.webapp_components.pages.billing import _cost_records_query, _expenditure_by_user
 from openscientist.webapp_components.pages.feedback_panel import _feedback_query
@@ -90,7 +91,7 @@ async def test_the_users_search_matches_name_or_email_and_hides_the_admin(
     by_email = await _user(db_session, name="Grace", email=f"grace-{marker}@search.test")
     await _user(db_session, name="Unrelated")
 
-    found = await _ids(db_session, _admin_users_query(str(admin.id), marker))
+    found = await _ids(db_session, admin_users_query(marker, "all", exclude=admin.id))
 
     assert found == {by_name.id, by_email.id}
 
@@ -208,7 +209,7 @@ async def test_the_api_key_search_matches_key_or_owner_for_admins_and_own_keys_o
 SEARCHES_AND_INDEXES = [
     (lambda: _orphaned_jobs("needle"), {"ix_jobs_owner_id"}),
     (
-        lambda: _admin_users_query(None, "needle"),
+        lambda: admin_users_query("needle", "all"),
         {"ix_users_name_trgm", "ix_users_email_trgm"},
     ),
     (lambda: _cost_records_query("needle"), {"ix_cost_records_search_trgm"}),
