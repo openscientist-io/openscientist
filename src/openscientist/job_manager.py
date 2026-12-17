@@ -511,6 +511,12 @@ class JobManager:
                 exit_code = runner.get_exit_code(job_id)
                 if exit_code is ContainerGone.GONE:
                     ended = "Agent container disappeared before writing terminal status"
+                elif exit_code is ContainerGone.DEAD:
+                    ended = (
+                        "Agent container ended without an exit code before writing terminal status"
+                    )
+                elif exit_code is ContainerGone.IMAGE_MISSING:
+                    ended = "Agent image could not be pulled"
                 elif exit_code is not None and exit_code != 0:
                     ended = f"Agent container exited with code {exit_code}"
                 else:

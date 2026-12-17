@@ -7,14 +7,24 @@ knows how.
 
 from __future__ import annotations
 
+import base64
 import functools
+import itertools
+import json
 import os
 import subprocess
 import time
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+import urllib3
+from kubernetes import client as k8s
+from kubernetes import config as k8s_config
+from kubernetes.client.exceptions import ApiException
 
 import docker
 from openscientist_launcher.templates import FIREWALL_ENTRYPOINT, MARKER_LABEL
@@ -82,6 +92,288 @@ def remove_instance_containers(docker_client: docker.DockerClient) -> None:
 
 def image_digest(docker_client, tag: str) -> str:
     return str(docker_client.images.get(tag).attrs["Id"])
+
+
+#: The kubeconfig context of the cluster the Kubernetes launcher tests run on.
+KUBE_CONTEXT = os.environ.get("OPENSCIENTIST_TEST_KUBE_CONTEXT", "")
+#: The registry the tests push their images to, named as the cluster's nodes pull from it.
+REGISTRY = os.environ.get("OPENSCIENTIST_TEST_REGISTRY", "")
+#: A host directory mounted into the cluster's nodes at the same path, which
+#: holds every jobs root the Kubernetes tests use.
+SHARED_DIR = os.environ.get("OPENSCIENTIST_TEST_KUBERNETES_SHARED_DIR", "")
+_UNREACHABLE = (k8s_config.ConfigException, ApiException, urllib3.exceptions.HTTPError, OSError)
+
+
+@functools.cache
+def kubernetes_problem() -> str | None:
+    """Why the Kubernetes launcher tests cannot run here, or None."""
+    unset = [
+        name
+        for name, value in (
+            ("OPENSCIENTIST_TEST_KUBE_CONTEXT", KUBE_CONTEXT),
+            ("OPENSCIENTIST_TEST_REGISTRY", REGISTRY),
+            ("OPENSCIENTIST_TEST_KUBERNETES_SHARED_DIR", SHARED_DIR),
+        )
+        if not value
+    ]
+    if unset:
+        return f"{', '.join(unset)} not set"
+    try:
+        with closing(k8s_config.new_client_from_config(context=KUBE_CONTEXT)) as api:
+            k8s.VersionApi(api).get_code(_preload_content=False)
+    except _UNREACHABLE as exc:
+        return f"the cluster of context {KUBE_CONTEXT} does not answer: {exc}"
+    return executor_image_problem()
+
+
+#: The launcher's Role, as the plan grants it in the jobs namespace.
+LAUNCHER_RULES = [
+    {
+        "apiGroups": ["batch"],
+        "resources": ["jobs"],
+        "verbs": ["create", "get", "list", "watch", "patch", "delete"],
+    },
+    {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch", "patch"]},
+    {"apiGroups": [""], "resources": ["pods/log"], "verbs": ["get"]},
+    {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get"]},
+]
+
+
+def api_call(method: Callable[..., Any], *args: object, **kwargs: object) -> dict[str, Any]:
+    """One Kubernetes API call's JSON answer."""
+    response = method(*args, _preload_content=False, **kwargs)
+    decoded: dict[str, Any] = json.loads(response.data)
+    return decoded
+
+
+class KubernetesCluster:
+    """One namespace of the test cluster for this pytest process, a launcher
+    ServiceAccount bound to the plan's Role, an unbound one, and the test
+    images pushed to the cluster's registry."""
+
+    LAUNCHER = "launcher"
+    UNBOUND = "unbound"
+
+    def __init__(self, workdir: Path) -> None:
+        self.workdir = workdir
+        self.api = k8s_config.new_client_from_config(context=KUBE_CONTEXT)
+        self.core = k8s.CoreV1Api(self.api)
+        self.batch = k8s.BatchV1Api(self.api)
+        self.namespace = f"openscientist-test-{os.getpid()}"
+        self._claims = itertools.count()
+        self._pushed: dict[str, str] = {}
+        self._kubeconfigs: dict[str, Path] = {}
+        api_call(
+            self.core.create_namespace,
+            {
+                "metadata": {
+                    "name": self.namespace,
+                    "labels": {"pod-security.kubernetes.io/enforce": "privileged"},
+                }
+            },
+        )
+        rbac = k8s.RbacAuthorizationV1Api(self.api)
+        for account in (self.LAUNCHER, self.UNBOUND):
+            api_call(
+                self.core.create_namespaced_service_account,
+                self.namespace,
+                {"metadata": {"name": account}},
+            )
+        api_call(
+            rbac.create_namespaced_role,
+            self.namespace,
+            {"metadata": {"name": self.LAUNCHER}, "rules": LAUNCHER_RULES},
+        )
+        api_call(
+            rbac.create_namespaced_role_binding,
+            self.namespace,
+            {
+                "metadata": {"name": self.LAUNCHER},
+                "roleRef": {
+                    "apiGroup": "rbac.authorization.k8s.io",
+                    "kind": "Role",
+                    "name": self.LAUNCHER,
+                },
+                "subjects": [
+                    {"kind": "ServiceAccount", "name": self.LAUNCHER, "namespace": self.namespace}
+                ],
+            },
+        )
+
+    def kubeconfig(self, account: str) -> Path:
+        """A kubeconfig that authenticates as ``account`` with a token minted for it."""
+        if account in self._kubeconfigs:
+            return self._kubeconfigs[account]
+        token = api_call(
+            self.core.create_namespaced_service_account_token,
+            account,
+            self.namespace,
+            {"spec": {"expirationSeconds": 4 * 3600}},
+        )["status"]["token"]
+        configuration = self.api.configuration
+        authority = Path(configuration.ssl_ca_cert).read_bytes()
+        path = self.workdir / f"{account}.kubeconfig"
+        path.write_text(
+            json.dumps(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Config",
+                    "clusters": [
+                        {
+                            "name": "test",
+                            "cluster": {
+                                "server": configuration.host,
+                                "certificate-authority-data": base64.b64encode(authority).decode(),
+                            },
+                        }
+                    ],
+                    "users": [{"name": account, "user": {"token": token}}],
+                    "contexts": [
+                        {
+                            "name": "test",
+                            "context": {
+                                "cluster": "test",
+                                "user": account,
+                                "namespace": self.namespace,
+                            },
+                        }
+                    ],
+                    "current-context": "test",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self._kubeconfigs[account] = path
+        return path
+
+    def push(self, docker_client: docker.DockerClient, tag: str) -> str:
+        """Push a local image to the registry and return its reference by digest."""
+        if tag in self._pushed:
+            return self._pushed[tag]
+        repository = f"{REGISTRY}/{tag.partition(':')[0]}"
+        image = docker_client.images.get(tag)
+        image.tag(repository, "test")
+        for line in docker_client.images.push(repository, "test", stream=True, decode=True):
+            if "error" in line:
+                raise RuntimeError(f"pushing {tag} to {repository} failed: {line['error']}")
+        image.reload()
+        reference: str = next(
+            entry for entry in image.attrs["RepoDigests"] if entry.startswith(f"{repository}@")
+        )
+        self._pushed[tag] = reference
+        return reference
+
+    def warm(self, docker_client: docker.DockerClient, tags: list[str], seconds: float) -> None:
+        """Pull the images onto every node, so no run's deadline counts a pull."""
+        references = [self.push(docker_client, tag) for tag in tags]
+        nodes = api_call(self.core.list_node)["items"]
+        names = []
+        for number, node in enumerate(nodes):
+            name = f"warm-{number}"
+            api_call(
+                self.core.create_namespaced_pod,
+                self.namespace,
+                {
+                    "metadata": {"name": name},
+                    "spec": {
+                        "nodeName": node["metadata"]["name"],
+                        "restartPolicy": "Never",
+                        "containers": [
+                            {"name": f"image-{index}", "image": reference, "command": ["true"]}
+                            for index, reference in enumerate(references)
+                        ],
+                    },
+                },
+            )
+            names.append(name)
+        deadline = time.monotonic() + seconds
+        for name in names:
+            while (
+                phase := api_call(self.core.read_namespaced_pod, name, self.namespace)[
+                    "status"
+                ].get("phase")
+            ) != "Succeeded":
+                if phase == "Failed" or time.monotonic() > deadline:
+                    raise RuntimeError(f"warming the node with pod {name} ended {phase}")
+                time.sleep(1)
+            api_call(self.core.delete_namespaced_pod, name, self.namespace)
+
+    def claim(self, jobs_root: Path) -> str:
+        """A claim bound to a hostPath volume of ``jobs_root``, which the
+        cluster's nodes see at the same path."""
+        number = next(self._claims)
+        claim = f"jobs-{number}"
+        volume = f"{self.namespace}-{number}"
+        api_call(
+            self.core.create_persistent_volume,
+            {
+                "metadata": {"name": volume, "labels": {"openscientist.test": self.namespace}},
+                "spec": {
+                    "capacity": {"storage": "1Gi"},
+                    "accessModes": ["ReadWriteMany"],
+                    "persistentVolumeReclaimPolicy": "Retain",
+                    "storageClassName": "",
+                    "hostPath": {"path": str(jobs_root), "type": "Directory"},
+                    "claimRef": {"namespace": self.namespace, "name": claim},
+                },
+            },
+        )
+        api_call(
+            self.core.create_namespaced_persistent_volume_claim,
+            self.namespace,
+            {
+                "metadata": {"name": claim},
+                "spec": {
+                    "accessModes": ["ReadWriteMany"],
+                    "storageClassName": "",
+                    "volumeName": volume,
+                    "resources": {"requests": {"storage": "1Gi"}},
+                },
+            },
+        )
+        return claim
+
+    def release(self, claim: str) -> None:
+        """Delete every Job of the namespace, then the claim and its volume."""
+        api_call(
+            self.batch.delete_collection_namespaced_job,
+            self.namespace,
+            propagation_policy="Background",
+        )
+        api_call(self.core.delete_namespaced_persistent_volume_claim, claim, self.namespace)
+        volume = f"{self.namespace}-{claim.removeprefix('jobs-')}"
+        api_call(self.core.delete_persistent_volume, volume)
+
+    def launcher_env(
+        self,
+        docker_client: docker.DockerClient,
+        jobs_root: Path,
+        *,
+        agent_image: str,
+        account: str = LAUNCHER,
+    ) -> dict[str, str]:
+        """The environment of a Kubernetes launcher on a fresh claim of ``jobs_root``."""
+        agent = self.push(docker_client, agent_image)
+        executor = self.push(docker_client, EXECUTOR_IMAGE)
+        return {
+            "LAUNCHER_BACKEND": "kubernetes",
+            "KUBECONFIG": str(self.kubeconfig(account)),
+            "JOBS_NAMESPACE": self.namespace,
+            "JOBS_CLAIM": self.claim(jobs_root),
+            "JOBS_PENDING_TIMEOUT_SECONDS": "300",
+            "AGENT_IMAGE": agent,
+            "AGENT_IMAGE_DIGESTS": agent.partition("@")[2],
+            "EXECUTOR_IMAGE": executor,
+            "EXECUTOR_IMAGE_DIGESTS": executor.partition("@")[2],
+        }
+
+    def close(self) -> None:
+        api_call(self.core.delete_namespace, self.namespace)
+        api_call(
+            self.core.delete_collection_persistent_volume,
+            label_selector=f"openscientist.test={self.namespace}",
+        )
+        self.api.close()
 
 
 class Launcher:

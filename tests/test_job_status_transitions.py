@@ -240,20 +240,34 @@ async def test_deleting_a_job_its_worker_polls_frees_the_slot_for_the_next(
         assert not next_worker.is_alive()
 
 
-async def test_a_vanished_agent_container_fails_its_running_job(
-    make_job: MakeJob, test_engine: AsyncEngine, tmp_path: Path, runner: MagicMock
+@pytest.mark.parametrize(
+    ("gone", "ending"),
+    [
+        (ContainerGone.GONE, "Agent container disappeared before writing terminal status"),
+        (
+            ContainerGone.DEAD,
+            "Agent container ended without an exit code before writing terminal status",
+        ),
+        (ContainerGone.IMAGE_MISSING, "Agent image could not be pulled"),
+    ],
+)
+async def test_an_agent_container_ended_without_an_exit_code_fails_its_running_job(
+    make_job: MakeJob,
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    runner: MagicMock,
+    gone: ContainerGone,
+    ending: str,
 ) -> None:
-    """A container removed before writing an ending would leave the job running
-    with no worker, so the worker fails it the way it fails a crashed one."""
+    """A container removed, or a run that ended without starting, before writing
+    an ending would leave the job running with no worker, so the worker fails
+    it the way it fails a crashed one."""
     manager = await _manager(tmp_path, test_engine)
     job = await make_job(JobStatus.QUEUED)
-    runner.get_exit_code.return_value = ContainerGone.GONE
+    runner.get_exit_code.return_value = gone
     with patch.object(manager, "_start_next_queued_job"):
         await asyncio.to_thread(manager._run_job_in_container, str(job))
-    assert await _ending(test_engine, job) == (
-        "failed",
-        "Agent container disappeared before writing terminal status",
-    )
+    assert await _ending(test_engine, job) == ("failed", ending)
     assert str(job) not in manager._running_jobs
 
 

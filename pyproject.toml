@@ -71,6 +71,7 @@ dependencies = [
 
     # Container isolation
     "docker>=7.0.0",
+    "kubernetes>=37.0.3",
 
     # Claude Agent SDK (required – powers the agent execution path)
     "claude-agent-sdk>=0.1.46",
@@ -187,6 +188,7 @@ markers = [
     "requires_docker: starts a container of its own (skipped without Docker, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_base_image: builds an image from openscientist-base:latest (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_executor_image: runs the launcher with this checkout's executor image (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
+    "requires_kubernetes: runs the launcher on the cluster that OPENSCIENTIST_TEST_KUBE_CONTEXT names (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
 ]
 
 [dependency-groups]
