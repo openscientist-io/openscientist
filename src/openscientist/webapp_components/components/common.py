@@ -142,57 +142,15 @@ def count_noun(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
-def render_icon_badge(
-    icon: str, text: str, alt: str, color: str, *, outline: bool = True
-) -> ui.badge:
-    """A badge holding an icon and a short text, whose aria-label is the alt
-    text and whose tooltip shows it when the text differs."""
-    badge = ui.badge(color=color or "gray").classes("px-2 py-0.5 text-xs")
-    if outline:
-        badge.props("outline")
-    badge.props["role"] = "img"
-    badge.props["aria-label"] = alt
-    with badge:
-        with ui.row().classes("items-center gap-1 no-wrap"):
-            ui.icon(icon, size="xs")
-            ui.label(text).classes("font-medium")
-        if text != alt:
-            ui.tooltip(alt)
-    return badge
-
-
-def render_iteration_progress(done: int, total: int, status: JobStatus) -> None:
-    """One segment per iteration, the finished ones in the status colour, the
-    running one pulsing in it and the rest grey."""
-    done = min(done, total)
-    color = STATUS_COLORS.get(status, "gray")
-    alt = f"Progress: {done} of {total} iterations"
-    bar = ui.row().classes("w-full gap-1 no-wrap mt-3")
-    bar.props["role"] = "progressbar"
-    bar.props["aria-label"] = alt
-    bar.props["aria-valuemin"] = 0
-    bar.props["aria-valuemax"] = total
-    bar.props["aria-valuenow"] = done
-    with bar:
-        for index in range(total):
-            segment = ui.element("div").classes("h-1.5 flex-1 rounded-full")
-            if index < done:
-                segment.classes(f"bg-{color}-500")
-            elif index == done and status == JobStatus.RUNNING:
-                segment.classes(f"bg-{color}-500 animate-pulse")
-            else:
-                segment.classes("bg-gray-200")
-        ui.tooltip(alt)
-
-
 def render_stat_badges(
     stats: Sequence[StatBadge | tuple[str, str | int, str]],
     icon_map: dict[str, str] | None = None,
 ) -> ui.row:
     """Render a compact row of stat badges that wraps on narrow screens.
 
-    Returns the row so a caller can append a small sibling, like the
-    run-environment info icon.
+    Each badge's aria-label reads ``label: value``, and so does its tooltip
+    when the visible text is shorter. Returns the row so a caller can append a
+    small sibling, like the run-environment info icon.
     """
     default_icons = {
         "Total": "list",
@@ -201,6 +159,7 @@ def render_stat_badges(
         "Completed": "check_circle",
         "Failed": "error",
         "Status": "info",
+        "Progress": "trending_up",
         "Findings": "lightbulb",
         "Papers": "article",
         "Papers Reviewed": "article",
@@ -220,7 +179,17 @@ def render_stat_badges(
         for stat in stats:
             badge = stat if isinstance(stat, StatBadge) else StatBadge(*stat)
             alt = f"{badge.label}: {badge.value}"
-            render_icon_badge(icons.get(badge.label, "tag"), badge.text or alt, alt, badge.color)
+            text = badge.text or alt
+            element = ui.badge(color=badge.color or "gray").props("outline")
+            element.classes("px-2 py-0.5 text-xs")
+            element.props["role"] = "img"
+            element.props["aria-label"] = alt
+            with element:
+                with ui.row().classes("items-center gap-1"):
+                    ui.icon(icons.get(badge.label, "tag"), size="xs")
+                    ui.label(text).classes("font-medium")
+                if text != alt:
+                    ui.tooltip(alt)
     return badges_row
 
 

@@ -240,18 +240,13 @@ def _header_text(card: ui.expansion) -> str:
     raise AssertionError("the card header has no iteration label")
 
 
-def _header_badges(card: ui.expansion) -> dict[str, str]:
-    """The header's count badges, each alt text mapped to its visible text."""
-    badges: dict[str, str] = {}
+def _header_badges(card: ui.expansion) -> set[str]:
+    badges: set[str] = set()
     for element in card.slots["header"].children:
         for child in (element, *element.descendants()):
             if isinstance(child, ui.badge):
-                badges[child.props["aria-label"]] = _badge_text(child)
+                badges.add(child.text)
     return badges
-
-
-def _badge_text(badge: ui.badge) -> str:
-    return " ".join(e.text for e in badge.descendants() if isinstance(e, ui.label))
 
 
 async def _open_card(client: Client, card: ui.expansion) -> None:
@@ -327,7 +322,7 @@ def _body_text(card: ui.expansion) -> str:
     return " ".join(texts)
 
 
-_STATS_BADGE = re.compile(r"^(Status|Findings|Papers|Hypotheses): ")
+_STATS_BADGE = re.compile(r"^(Status|Progress|Findings|Papers|Hypotheses): ")
 
 
 def _stats_badge_elements(client: Client) -> list[ui.badge]:
@@ -351,7 +346,9 @@ def _stats_badges(client: Client) -> dict[str, str]:
 def _stats_badge_texts(client: Client) -> dict[str, str]:
     """The stats card's badges by name, their visible texts."""
     return {
-        badge.props["aria-label"].split(": ", 1)[0]: _badge_text(badge)
+        badge.props["aria-label"].split(": ", 1)[0]: " ".join(
+            e.text for e in badge.descendants() if isinstance(e, ui.label)
+        )
         for badge in _stats_badge_elements(client)
     }
 
@@ -360,14 +357,6 @@ def _stats_badge_ids(client: Client) -> set[int]:
     """The identities of the stats badges, so a test can tell a refreshed
     card from an untouched one."""
     return {id(badge) for badge in _stats_badge_elements(client)}
-
-
-def _progress(client: Client) -> str:
-    """The alt text of the progress bar under the research question."""
-    with client:
-        bars = [e for e in client.elements.values() if e.props.get("role") == "progressbar"]
-    assert len(bars) == 1, "the page must show exactly one progress bar"
-    return str(bars[0].props["aria-label"])
 
 
 def _status_line(client: Client) -> str | None:
@@ -487,7 +476,7 @@ async def test_a_new_log_row_updates_the_cards_in_place_and_keeps_them_open(
 
 
 @pytest.mark.asyncio
-async def test_the_badges_show_bare_values_and_name_them_in_their_alt_text(
+async def test_the_stats_badges_show_bare_values_and_name_them_in_their_alt_text(
     database: Forwarder,
     running_job: dict[str, str],
     served_page: ServedPage,
@@ -497,15 +486,18 @@ async def test_the_badges_show_bare_values_and_name_them_in_their_alt_text(
     client = await _build(served_page, running_job)
     await drain_outbox(client)
 
-    assert _stats_badges(client) == {"Status": "running", "Findings": "0", "Papers": "0"}
+    assert _stats_badges(client) == {
+        "Status": "running",
+        "Progress": "2/5",
+        "Findings": "0",
+        "Papers": "0",
+    }
     assert _stats_badge_texts(client) == {
         "Status": "running",
+        "Progress": "2/5 iterations",
         "Findings": "0 findings",
         "Papers": "0 papers",
     }
-    assert _header_badges(_card(client, 1)) == {"2 analyses": "2"}
-    assert _header_badges(_card(client, 2)) == {"1 analysis": "1"}
-    assert _progress(client) == "Progress: 2 of 5 iterations"
 
 
 @pytest.mark.asyncio
@@ -549,7 +541,7 @@ async def test_a_new_hypothesis_refreshes_the_stats_and_rerenders_its_card(
     assert _stats_badges(client).get("Hypotheses") == "1"
     assert card1.value is True, "the tick closed the open card"
     assert _shown_actions(card1) == shown1, "the open card's actions were rebuilt by the tick"
-    assert _header_badges(card2).get("1 hypothesis") == "1"
+    assert "1 hypotheses" in _header_badges(card2)
     assert _section_label(card2, "Hypotheses") is None
     await _open_card(client, card2)
     assert _section_label(card2, "Hypotheses") == "Hypotheses (1)"
@@ -778,14 +770,14 @@ async def test_a_new_plot_file_rerenders_the_open_cards_visualizations(
 
 
 @pytest.mark.asyncio
-async def test_an_iteration_advance_updates_the_progress_bar_and_appends_the_new_card(
+async def test_an_iteration_advance_updates_the_badge_and_appends_the_new_card(
     database: Forwarder,
     running_job: dict[str, str],
     served_page: ServedPage,
     wire_recorder: list[WireMessage],
     test_engine: AsyncEngine,
 ) -> None:
-    """Advancing current_iteration to 4 moves the progress bar, strips the
+    """Advancing current_iteration to 4 moves the Progress badge, strips the
     in-progress flag from card 3, and appends card 4 closed once it has a
     log row, with the open card 1 left open throughout."""
     job = running_job
@@ -796,13 +788,13 @@ async def test_an_iteration_advance_updates_the_progress_bar_and_appends_the_new
 
     card1 = _card(client, 1)
     await _open_card(client, card1)
-    assert _progress(client) == "Progress: 2 of 5 iterations"
+    assert _stats_badges(client).get("Progress") == "2/5"
     assert _header_text(_card(client, 3)) == "Iteration 3: Investigation in progress..."
 
     await _update_job(test_engine, job["job_id"], current_iteration=4)
     await _tick(client, timer, wire_recorder)
 
-    assert _progress(client) == "Progress: 3 of 5 iterations"
+    assert _stats_badges(client).get("Progress") == "3/5"
     assert _header_text(_card(client, 3)) == "Iteration 3: Activity logged, but no summary recorded"
     assert len(_iteration_cards(client)) == 3, "card 4 appeared before it had activity"
     assert card1.value is True
@@ -812,7 +804,7 @@ async def test_an_iteration_advance_updates_the_progress_bar_and_appends_the_new
 
     card4 = _card(client, 4)
     assert not card4.value, "the new card must appear closed"
-    assert _header_badges(card4) == {"1 analysis": "1"}
+    assert "1 analyses" in _header_badges(card4)
     assert _header_text(card4) == "Iteration 4: Investigation in progress..."
     assert card1.value is True
 
@@ -868,7 +860,7 @@ async def test_another_polling_status_refreshes_the_stats_in_place(
     await _tick(client, timer, wire_recorder)
 
     assert _stats_badges(client).get("Status") == "generating report"
-    assert _progress(client) == "Progress: 3 of 5 iterations"
+    assert _stats_badges(client).get("Progress") == "3/5"
     assert _status_line(client) == "Generating report..."
     assert _header_text(_card(client, 3)) == "Iteration 3: Activity logged, but no summary recorded"
     assert timer.active is True

@@ -16,7 +16,6 @@ from openscientist.webapp_components.components.common import (
     STATUS_COLORS,
     StatBadge,
     count_noun,
-    render_iteration_progress,
     render_stat_badges,
     render_thinking_status,
 )
@@ -41,8 +40,6 @@ from openscientist.webapp_components.utils import (
 
 #: The stats card's rendered values, its badges and the live status line.
 _StatsModel = tuple[tuple[StatBadge, ...], str | None]
-
-_ProgressModel = tuple[int, int, JobStatus]
 
 
 def _provider_display_name(provider_id: str) -> str:
@@ -101,6 +98,9 @@ def _stats_badges(
         badges.append(StatBadge("Stopping", "the report is written next", "orange"))
     if getattr(latest_job, "is_public", False):
         badges.append(StatBadge("Public", "anyone signed in", "teal"))
+    if latest_job.status not in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]:
+        progress = f"{latest_job.iterations_completed}/{latest_job.max_iterations}"
+        badges.append(StatBadge("Progress", progress, "blue", f"{progress} iterations"))
     findings = latest_job.findings_count
     badges.append(
         StatBadge("Findings", findings, "green", count_noun(findings, "finding", "findings"))
@@ -128,10 +128,6 @@ def _stats_badges(
         spent = format_spend(spend)
         badges.append(StatBadge("Spend", spent, "green", spent))
     return badges
-
-
-def _progress_model(job: JobInfo) -> _ProgressModel:
-    return job.iterations_completed, job.max_iterations, job.status
 
 
 def _status_line_for(latest_job: JobInfo, latest_ks: dict[str, Any] | None) -> str | None:
@@ -208,13 +204,6 @@ def _render_research_question_card(context: _JobDetailContext) -> None:
                 else "End or delete job",
             )
         render_research_question(context.job_info.research_question, context.attachments)
-
-        @ui.refreshable
-        def render_progress() -> None:
-            render_iteration_progress(*_progress_model(context.job_info))
-
-        render_progress()
-        context.state["refresh_progress"] = render_progress.refresh
         consensus = context.ks_data.get("consensus_answer") if context.ks_data else None
         if consensus and context.job_info.status == JobStatus.COMPLETED:
             with ui.element("div").classes(
@@ -345,10 +334,6 @@ async def _check_and_refresh(
     if stats_model != context.state["stats_model"]:
         context.state["stats_model"] = stats_model
         render_job_stats.refresh()
-    progress_model = _progress_model(latest_job)
-    if progress_model != context.state["progress_model"]:
-        context.state["progress_model"] = progress_model
-        context.state["refresh_progress"]()
 
     await timeline.update(old_snapshot, snapshot)
     context.state["snapshot"] = snapshot

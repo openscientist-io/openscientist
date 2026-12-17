@@ -41,7 +41,6 @@ from openscientist.webapp_components.pages.job_detail.report import (
     _render_report_tab,
 )
 from openscientist.webapp_components.pages.job_detail.timeline import (
-    _progress_model,
     _render_timeline_tab,
     _stats_model,
     _StatsModel,
@@ -124,7 +123,6 @@ def _initial_job_state(
     return {
         "status": job_info.status,
         "stats_model": stats_model,
-        "progress_model": _progress_model(job_info),
         "snapshot": snapshot,
     }
 

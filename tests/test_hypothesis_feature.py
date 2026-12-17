@@ -602,6 +602,7 @@ class TestStatsBadgesHypotheses:
         assert {badge.label: badge.text for badge in badges} == {
             "Status": "running",
             "Public": None,
+            "Progress": "2/5 iterations",
             "Findings": "1 finding",
             "Papers": "12 papers",
             "Hypotheses": "1 hypothesis",

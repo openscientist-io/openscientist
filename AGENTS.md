@@ -148,7 +148,7 @@ Use `render_status_cell_slot()` for job status display in tables and `STATUS_COL
 
 ### Stat Badges
 
-A row of stats uses `render_stat_badges()` from `openscientist.webapp_components.components.common`. A `StatBadge` whose value speaks for itself passes `text` (the value alone, or a count such as `count_noun(3, "finding", "findings")`) so the badge drops its `Label:` prefix. Any other icon with a short text, such as the counts in an iteration header, uses `render_icon_badge()`. Both give the badge an `aria-label` naming what it holds, and a tooltip with it whenever the visible text is shorter. A job's iterations show as `render_iteration_progress()`.
+A row of stats uses `render_stat_badges()` from `openscientist.webapp_components.components.common`. A `StatBadge` whose value speaks for itself passes `text` (the value alone, or a count such as `count_noun(3, "finding", "findings")`) so the badge drops its `Label:` prefix. Every badge gets an `aria-label` naming what it holds, and a tooltip with it whenever the visible text is shorter.
 
 ### Paged Tables
 
