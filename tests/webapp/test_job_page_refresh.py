@@ -356,7 +356,7 @@ def _stats_badge_texts(client: Client) -> dict[str, str]:
 def _stats_badge_ids(client: Client) -> set[int]:
     """The identities of the stats badges, so a test can tell a refreshed
     card from an untouched one."""
-    return {id(badge) for badge in _stats_badge_elements(client)}
+    return {badge.id for badge in _stats_badge_elements(client)}
 
 
 def _status_line(client: Client) -> str | None:

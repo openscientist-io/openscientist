@@ -213,24 +213,25 @@ _SPEND_BADGE = re.compile(r"^Spend: (.+)$")
 
 
 def _spend_badge(client: Client) -> str | None:
-    """The stats card's spend badge value, or None when the card has none."""
+    """The stats card's spend badge value, read from its alt text, or None
+    when the card has none."""
     value: str | None = None
     with client:
         for e in client.elements.values():
-            if isinstance(e, ui.label):
-                m = _SPEND_BADGE.match(e.text or "")
+            if isinstance(e, ui.badge):
+                m = _SPEND_BADGE.match(e.props.get("aria-label") or "")
                 if m:
                     value = m.group(1)
     return value
 
 
 def _spend_label_id(client: Client) -> int | None:
-    """The identity of the spend badge label, so a test can tell a refreshed
-    badge from the one it replaced."""
+    """The identity of the spend badge, so a test can tell a refreshed badge
+    from the one it replaced."""
     with client:
         for e in client.elements.values():
-            if isinstance(e, ui.label) and (e.text or "").startswith("Spend: "):
-                return id(e)
+            if isinstance(e, ui.badge) and _SPEND_BADGE.match(e.props.get("aria-label") or ""):
+                return e.id
     return None
 
 
