@@ -530,7 +530,7 @@ class TestStatsBadgesHypotheses:
         # Codex stores no model id, so the badge must read the agent + provider,
         # not the misleading "Model: Openai".
         badges = _stats_badges(self._make_job(llm_provider="openai"), lit_count=0)
-        assert self._badge_value(badges, "Agent") == "Codex"
+        assert self._badge_value(badges, "Harness") == "Codex"
         assert self._badge_value(badges, "Provider") == "OpenAI API"
         assert self._get_badge(badges, "Model") is None
 
@@ -538,7 +538,7 @@ class TestStatsBadgesHypotheses:
         from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
 
         badges = _stats_badges(self._make_job(llm_provider="azure-openai"), lit_count=0)
-        assert self._badge_value(badges, "Agent") == "Codex"
+        assert self._badge_value(badges, "Harness") == "Codex"
         assert self._badge_value(badges, "Provider") == "Azure OpenAI Service"
         assert self._get_badge(badges, "Model") is None
 
@@ -546,7 +546,7 @@ class TestStatsBadgesHypotheses:
         from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
 
         badges = _stats_badges(self._make_job(llm_provider="ollama"), lit_count=0)
-        assert self._badge_value(badges, "Agent") == "Oh My Pi"
+        assert self._badge_value(badges, "Harness") == "Oh My Pi"
         assert self._badge_value(badges, "Provider") == "Ollama (local)"
 
     def test_ollama_job_with_model_shows_provider_and_model(self) -> None:
@@ -556,7 +556,7 @@ class TestStatsBadgesHypotheses:
             self._make_job(llm_provider="ollama", llm_model="gpt-oss:20b"), lit_count=0
         )
         # Provider (where it is hosted) and model (which one ran) appear together.
-        assert self._badge_value(badges, "Agent") == "Oh My Pi"
+        assert self._badge_value(badges, "Harness") == "Oh My Pi"
         assert self._badge_value(badges, "Provider") == "Ollama (local)"
         assert self._badge_value(badges, "Model") == "gpt-oss:20b"
 
@@ -567,7 +567,7 @@ class TestStatsBadgesHypotheses:
             self._make_job(llm_provider="vllm", llm_model="Qwen/Qwen3-32B"), lit_count=0
         )
         # vLLM is not a Codex backend, so the badge names the harness that drives it.
-        assert self._badge_value(badges, "Agent") == "Oh My Pi"
+        assert self._badge_value(badges, "Harness") == "Oh My Pi"
         assert self._badge_value(badges, "Provider") == "vLLM (self-hosted)"
         assert self._badge_value(badges, "Model") == "Qwen/Qwen3-32B"
 
@@ -579,9 +579,37 @@ class TestStatsBadgesHypotheses:
             lit_count=0,
         )
         # llama.cpp is not a Codex backend, so the badge names the harness that drives it.
-        assert self._badge_value(badges, "Agent") == "Oh My Pi"
+        assert self._badge_value(badges, "Harness") == "Oh My Pi"
         assert self._badge_value(badges, "Provider") == "llama.cpp (self-hosted)"
         assert self._badge_value(badges, "Model") == "meta-llama/Llama-3.1-8B-Instruct"
+
+    def test_self_evident_badges_show_their_value_alone(self) -> None:
+        from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
+
+        job = JobInfo(
+            job_id="hypo-job",
+            research_question="Does X bind Y?",
+            status=JobStatus.RUNNING,
+            created_at="2026-01-01T00:00:00",
+            iterations_completed=2,
+            max_iterations=5,
+            findings_count=1,
+            llm_provider="anthropic",
+            llm_model="claude-opus-4-1",
+            is_public=True,
+        )
+        badges = _stats_badges(job, lit_count=12, hyp_count=1, spend=1.5)
+        assert {badge.label: badge.text for badge in badges} == {
+            "Status": "running",
+            "Public": None,
+            "Findings": "1 finding",
+            "Papers": "12 papers",
+            "Hypotheses": "1 hypothesis",
+            "Harness": "Claude Code",
+            "Provider": "Anthropic",
+            "Model": "Claude Opus 4",
+            "Spend": "$1.50",
+        }
 
     def test_claude_job_shows_agent_and_model(self) -> None:
         from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
@@ -590,7 +618,7 @@ class TestStatsBadgesHypotheses:
             self._make_job(llm_provider="anthropic", llm_model="claude-sonnet-4-5-20250929"),
             lit_count=0,
         )
-        assert self._badge_value(badges, "Agent") == "Claude Code"
+        assert self._badge_value(badges, "Harness") == "Claude Code"
         assert self._badge_value(badges, "Model") == "Claude Sonnet 4.5"
         # Provider and model are independent badges shown together.
         assert self._badge_value(badges, "Provider") == "Anthropic"
@@ -600,7 +628,7 @@ class TestStatsBadgesHypotheses:
 
         badges = _stats_badges(self._make_job(), lit_count=0)
         labels = self._get_labels(badges)
-        assert "Agent" not in labels
+        assert "Harness" not in labels
         assert "Provider" not in labels
 
     def test_model_badge_uses_human_readable_label(self) -> None:

@@ -28,6 +28,7 @@ from openscientist.webapp_components.components.badges import (
     render_text_with_pmid_links,
 )
 from openscientist.webapp_components.components.banners import render_justified_text
+from openscientist.webapp_components.components.common import count_noun, render_icon_badge
 from openscientist.webapp_components.pages.job_detail.analysis_log import (
     _ActionsState,
     _ensure_show_more,
@@ -391,13 +392,17 @@ def _render_iteration_header(
     with ui.row().classes("items-center gap-2 flex-wrap"):
         ui.label(f"Iteration {iteration}: {header_text}").classes("font-medium")
         if hypothesis_count:
-            ui.badge(f"{hypothesis_count} hypotheses", color="orange")
+            hypotheses = count_noun(hypothesis_count, "hypothesis", "hypotheses")
+            render_icon_badge("science", str(hypothesis_count), hypotheses, "orange", outline=False)
         if code_count:
-            ui.badge(f"{code_count} analyses", color="blue").props("outline")
+            analyses = count_noun(code_count, "analysis", "analyses")
+            render_icon_badge("code", str(code_count), analyses, "blue")
         if search_count:
-            ui.badge(f"{search_count} searches", color="purple").props("outline")
+            searches = count_noun(search_count, "search", "searches")
+            render_icon_badge("search", str(search_count), searches, "purple")
         if finding_count:
-            ui.badge(f"{finding_count} findings", color="green")
+            findings = count_noun(finding_count, "finding", "findings")
+            render_icon_badge("lightbulb", str(finding_count), findings, "green", outline=False)
 
 
 @dataclass(frozen=True)

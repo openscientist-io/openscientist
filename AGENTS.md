@@ -146,6 +146,10 @@ render_alert_banner(
 
 Use `render_status_cell_slot()` for job status display in tables and `STATUS_COLORS` elsewhere.
 
+### Stat Badges
+
+A row of stats uses `render_stat_badges()` from `openscientist.webapp_components.components.common`. A `StatBadge` whose value speaks for itself passes `text` (the value alone, or a count such as `count_noun(3, "finding", "findings")`) so the badge drops its `Label:` prefix. Any other icon with a short text, such as the counts in an iteration header, uses `render_icon_badge()`. Both give the badge an `aria-label` naming what it holds, and a tooltip with it whenever the visible text is shorter. A job's iterations show as `render_iteration_progress()`.
+
 ### Paged Tables
 
 A table over a database list that can grow uses `PagedTable` from `openscientist.webapp_components.components.paged_table`. Its loader takes the search text, an offset and a limit and returns a `TablePage` with one page of rows and the total from a SQL count (`count_rows` in `openscientist.database.paging`), so the browser only ever holds one page.

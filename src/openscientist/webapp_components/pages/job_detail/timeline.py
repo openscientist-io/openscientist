@@ -14,6 +14,9 @@ from openscientist.job.types import FINISH_EARLY_STATUSES, JobInfo, JobStatus
 from openscientist.run_environment import run_environment_text
 from openscientist.webapp_components.components.common import (
     STATUS_COLORS,
+    StatBadge,
+    count_noun,
+    render_iteration_progress,
     render_stat_badges,
     render_thinking_status,
 )
@@ -37,7 +40,9 @@ from openscientist.webapp_components.utils import (
 )
 
 #: The stats card's rendered values, its badges and the live status line.
-_StatsModel = tuple[tuple[tuple[str, str | int, str], ...], str | None]
+_StatsModel = tuple[tuple[StatBadge, ...], str | None]
+
+_ProgressModel = tuple[int, int, JobStatus]
 
 
 def _provider_display_name(provider_id: str) -> str:
@@ -78,53 +83,55 @@ def _stats_badges(
     hyp_count: int = 0,
     spend: float | None = None,
     show_costs: bool = True,
-) -> list[tuple[str, str | int, str]]:
+) -> list[StatBadge]:
     status_color = STATUS_COLORS.get(latest_job.status, "gray")
-    badges: list[tuple[str, str | int, str]] = [
-        ("Status", latest_job.status.value.replace("_", " "), status_color)
-    ]
+    status = latest_job.status.value.replace("_", " ")
+    badges = [StatBadge("Status", status, status_color, status)]
     queue_reason = getattr(latest_job, "queue_reason", None)
     if not show_costs:
         queue_reason = hide_cost_amounts(queue_reason)
     if latest_job.status == JobStatus.QUEUED and queue_reason:
-        badges.append(("Waiting on", queue_reason, "orange"))
+        badges.append(StatBadge("Waiting on", queue_reason, "orange"))
     stop_note = getattr(latest_job, "stop_note", None)
     if not show_costs:
         stop_note = hide_cost_amounts(stop_note)
     if latest_job.status == JobStatus.COMPLETED and stop_note:
-        badges.append(("Stopped early", stop_note, "orange"))
+        badges.append(StatBadge("Stopped early", stop_note, "orange"))
     if latest_job.status in FINISH_EARLY_STATUSES and latest_job.stop_request:
-        badges.append(("Stopping", "the report is written next", "orange"))
+        badges.append(StatBadge("Stopping", "the report is written next", "orange"))
     if getattr(latest_job, "is_public", False):
-        badges.append(("Public", "anyone signed in", "teal"))
-    if latest_job.status not in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]:
-        badges.append(
-            (
-                "Progress",
-                f"{latest_job.iterations_completed}/{latest_job.max_iterations}",
-                "blue",
-            )
-        )
-    badges.extend(
-        [("Findings", latest_job.findings_count, "green"), ("Papers", lit_count, "purple")]
+        badges.append(StatBadge("Public", "anyone signed in", "teal"))
+    findings = latest_job.findings_count
+    badges.append(
+        StatBadge("Findings", findings, "green", count_noun(findings, "finding", "findings"))
+    )
+    badges.append(
+        StatBadge("Papers", lit_count, "purple", count_noun(lit_count, "paper", "papers"))
     )
     if hyp_count:
-        badges.append(("Hypotheses", hyp_count, "orange"))
+        hypotheses = count_noun(hyp_count, "hypothesis", "hypotheses")
+        badges.append(StatBadge("Hypotheses", hyp_count, "orange", hypotheses))
     provider_id = getattr(latest_job, "llm_provider", None)
     if provider_id:
-        agent_cls = agent_class_for_provider_id(provider_id)
-        badges.append(("Agent", agent_cls.display_name, "indigo"))
-        badges.append(("Provider", _provider_display_name(provider_id), "teal"))
+        harness = agent_class_for_provider_id(provider_id).display_name
+        badges.append(StatBadge("Harness", harness, "indigo", harness))
+        provider = _provider_display_name(provider_id)
+        badges.append(StatBadge("Provider", provider, "teal", provider))
     # Show the model as its own badge when known. This is independent of the
     # provider badge: the provider is where the model is hosted, the model is
     # which one ran. Codex on an account default records no model id, so the
     # model badge is simply omitted in that case.
     model_name = _format_model_name(getattr(latest_job, "llm_model", None))
     if model_name:
-        badges.append(("Model", model_name, "cyan"))
+        badges.append(StatBadge("Model", model_name, "cyan", model_name))
     if show_costs and spend is not None:
-        badges.append(("Spend", format_spend(spend), "green"))
+        spent = format_spend(spend)
+        badges.append(StatBadge("Spend", spent, "green", spent))
     return badges
+
+
+def _progress_model(job: JobInfo) -> _ProgressModel:
+    return job.iterations_completed, job.max_iterations, job.status
 
 
 def _status_line_for(latest_job: JobInfo, latest_ks: dict[str, Any] | None) -> str | None:
@@ -201,6 +208,13 @@ def _render_research_question_card(context: _JobDetailContext) -> None:
                 else "End or delete job",
             )
         render_research_question(context.job_info.research_question, context.attachments)
+
+        @ui.refreshable
+        def render_progress() -> None:
+            render_iteration_progress(*_progress_model(context.job_info))
+
+        render_progress()
+        context.state["refresh_progress"] = render_progress.refresh
         consensus = context.ks_data.get("consensus_answer") if context.ks_data else None
         if consensus and context.job_info.status == JobStatus.COMPLETED:
             with ui.element("div").classes(
@@ -331,6 +345,10 @@ async def _check_and_refresh(
     if stats_model != context.state["stats_model"]:
         context.state["stats_model"] = stats_model
         render_job_stats.refresh()
+    progress_model = _progress_model(latest_job)
+    if progress_model != context.state["progress_model"]:
+        context.state["progress_model"] = progress_model
+        context.state["refresh_progress"]()
 
     await timeline.update(old_snapshot, snapshot)
     context.state["snapshot"] = snapshot
