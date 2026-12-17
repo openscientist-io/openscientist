@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -295,6 +296,47 @@ async def test_run_phenix_tool_valid_name_builds_expected_command(
 
     await run_phenix_tool("phenix.clashscore", ["model.pdb"])
     assert calls == [["phenix.clashscore", str(state_job_dir / "data" / "model.pdb")]]
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "phenix.python",
+        "phenix.bash",
+        "python3",
+        "sh",
+        "/bin/sh",
+        "../bin/sh",
+        "phenix.clashscore --help",
+        "",
+    ],
+)
+async def test_run_phenix_tool_refuses_unlisted_tool(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+    tool_name: str,
+) -> None:
+    (state_job_dir / "data" / "model.pdb").write_text("dummy")
+    calls, recorder = _recording_subprocess_run()
+    monkeypatch.setattr(phenix_module, "setup_phenix_env", _fake_setup_phenix_env)
+    monkeypatch.setattr("openscientist_tools.phenix.subprocess.run", recorder)
+
+    result = await run_phenix_tool(tool_name, ["model.pdb"])
+    assert calls == []
+    assert result.startswith("❌")
+
+
+def test_tools_named_in_the_phenix_skills_are_permitted() -> None:
+    skills = Path(__file__).resolve().parents[2] / "skills" / "domain"
+    named: set[str] = set()
+    for folder in ("phenix-tools-reference", "structural_biology"):
+        for path in (skills / folder).glob("*.md"):
+            named.update(
+                re.findall(r"phenix\.[a-z][a-z0-9_.]*[a-z0-9]", path.read_text(encoding="utf-8"))
+            )
+    assert named
+    assert named <= phenix_module.PERMITTED_PHENIX_TOOLS
 
 
 @pytest.mark.parametrize("filename", ["model.pdb", "provenance/model.pdb"])

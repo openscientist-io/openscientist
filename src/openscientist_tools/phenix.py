@@ -25,6 +25,36 @@ from openscientist_tools.state import STATE
 
 logger = logging.getLogger(__name__)
 
+#: Programs `run_phenix_tool` may start. Phenix's `bin/` also holds interpreters and
+#: shells such as `phenix.python` and `phenix.bash`, so a name prefix is not enough.
+PERMITTED_PHENIX_TOOLS = frozenset(
+    """
+    phenix.analyze_alt_conf phenix.aquaref phenix.assign_sequence phenix.auto_sharpen
+    phenix.autobuild phenix.b_factor_statistics phenix.cablam phenix.cablam_validate
+    phenix.cbetadev phenix.chain_comparison phenix.cif_as_mtz phenix.cif_as_pdb
+    phenix.clashscore phenix.clashscore2 phenix.comparama phenix.create_alt_conf
+    phenix.dock_in_map phenix.dock_predicted_model phenix.dynamics phenix.elbow
+    phenix.emringer phenix.ensembler phenix.fetch_pdb phenix.find_all_ligands
+    phenix.find_helices_strands phenix.find_ncs phenix.find_peaks_holes
+    phenix.find_reference phenix.fit_h phenix.fit_loops phenix.french_wilson
+    phenix.geometry_minimization phenix.hbond phenix.holton_geometry_validation
+    phenix.ligand_identification phenix.ligandfit phenix.local_resolution phenix.magref
+    phenix.map_box phenix.map_correlations phenix.map_model_cc phenix.map_sharpening
+    phenix.map_to_model phenix.maps phenix.merge_models_as_alt_conf
+    phenix.merging_statistics phenix.model_model_distances phenix.model_statistics
+    phenix.model_vs_data phenix.molprobity phenix.mopac phenix.mr_model_preparation
+    phenix.mtriage phenix.mtz.dump phenix.mtz_as_cif phenix.omegalyze phenix.pdb_as_cif
+    phenix.pdb_atom_selection phenix.pdb_interpretation phenix.pdbtools phenix.phaser
+    phenix.print_sequence phenix.probe phenix.process_predicted_model phenix.ramalyze
+    phenix.ready_set phenix.real_space_refine phenix.reduce phenix.reduce_cryoem_resolution
+    phenix.refine phenix.rocket phenix.rotalyze phenix.sculptor
+    phenix.secondary_structure_restraints phenix.segment_and_split_map
+    phenix.structure_comparison phenix.superpose_and_morph phenix.superpose_models
+    phenix.superpose_pdbs phenix.table_one phenix.undowser2_validation
+    phenix.undowser_validation phenix.validation_cryoem phenix.xtriage
+    """.split()
+)
+
 
 def _resolve_phenix_file(filename: str) -> Path:
     """Resolve job-relative paths, with bare filenames rooted in ``data/``."""
@@ -106,6 +136,10 @@ async def _run_phenix_tool_impl(
     description: str = "",
 ) -> str:
     """Execute a Phenix command-line tool."""
+    if tool_name not in PERMITTED_PHENIX_TOOLS:
+        permitted = ", ".join(sorted(PERMITTED_PHENIX_TOOLS))
+        return f"❌ Error: '{tool_name}' is not a permitted Phenix tool. Permitted: {permitted}"
+
     phenix_env = setup_phenix_env()
     if not phenix_env:
         return "❌ Error: PHENIX_PATH not configured."
