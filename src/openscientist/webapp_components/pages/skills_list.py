@@ -1,8 +1,9 @@
 """Skills list page."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
+from typing import NamedTuple
 from uuid import UUID
 
 from nicegui import ui
@@ -13,7 +14,7 @@ from openscientist.auth import get_current_user_id, require_auth
 from openscientist.database.models import Skill, SkillSource
 from openscientist.database.paging import count_rows
 from openscientist.database.rls import set_current_user
-from openscientist.database.session import get_session_ctx
+from openscientist.database.session import get_admin_session, get_session_ctx
 from openscientist.webapp_components.components.badges import render_skill_name_slot
 from openscientist.webapp_components.components.common import (
     format_relative_time,
@@ -39,19 +40,53 @@ _CATEGORY_SLOT = r"""
 </q-td>
 """
 
-_ListedSkill = tuple[UUID, str, str, str, str | None, str | None, str | None, datetime | None]
+_ListedSkill = tuple[UUID, str, str, str, str | None, UUID | None]
 
 
-def _skill_rows(listed: Sequence[_ListedSkill]) -> list[dict[str, object]]:
+class SkillSourceLabel(NamedTuple):
+    """What the skill pages show of the source a skill was synced from."""
+
+    name: str
+    source_type: str
+    last_synced_at: datetime | None
+
+
+async def skill_source_labels(
+    source_ids: Collection[UUID | None],
+) -> dict[UUID, SkillSourceLabel]:
+    """The name, type and last sync of each of ``source_ids``, read as the
+    admin login because the sources' RLS admits only admins."""
+    wanted = {source_id for source_id in source_ids if source_id is not None}
+    if not wanted:
+        return {}
+    async with get_admin_session() as session:
+        result = await session.execute(
+            select(
+                SkillSource.id,
+                SkillSource.name,
+                SkillSource.source_type,
+                SkillSource.last_synced_at,
+            ).where(SkillSource.id.in_(wanted))
+        )
+        return {
+            source_id: SkillSourceLabel(name, source_type, synced)
+            for source_id, name, source_type, synced in result.tuples()
+        }
+
+
+def _skill_rows(
+    listed: Sequence[_ListedSkill], sources: Mapping[UUID, SkillSourceLabel]
+) -> list[dict[str, object]]:
     """Serialize query rows for skills table."""
     rows: list[dict[str, object]] = []
-    for skill_id, name, slug, category, description, source_name, source_type, synced in listed:
-        if source_name is None:
+    for skill_id, name, slug, category, description, source_id in listed:
+        label = None if source_id is None else sources.get(source_id)
+        if label is None:
             source = "Built-in"
             last_synced = "-"
         else:
-            source = f"{source_name} ({source_type})"
-            last_synced = format_relative_time(synced)
+            source = f"{label.name} ({label.source_type})"
+            last_synced = format_relative_time(label.last_synced_at)
         rows.append(
             {
                 "id": str(skill_id),
@@ -97,11 +132,8 @@ async def _skills_page(
             Skill.slug,
             Skill.category,
             Skill.description,
-            SkillSource.name,
-            SkillSource.source_type,
-            SkillSource.last_synced_at,
+            Skill.source_id,
         )
-        .outerjoin(SkillSource, Skill.source_id == SkillSource.id)
         .where(Skill.id.in_(matching))
         .order_by(*order, Skill.category, Skill.name, Skill.id)
         .offset(offset)
@@ -111,7 +143,8 @@ async def _skills_page(
         await set_current_user(session, user_id)
         total = await count_rows(session, matching)
         page = (await session.execute(listed)).tuples().all()
-    return TablePage(_skill_rows(page), total)
+    sources = await skill_source_labels([row[5] for row in page])
+    return TablePage(_skill_rows(page, sources), total)
 
 
 async def _load_categories(user_id: UUID) -> list[str]:

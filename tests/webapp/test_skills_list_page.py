@@ -18,7 +18,7 @@ from sqlalchemy import delete, insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth.middleware import _store_authenticated_user, validate_session
-from openscientist.database.models import Administrator, Session, Skill, SkillSource, User
+from openscientist.database.models import Session, Skill, SkillSource, User
 from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE, page_count
 from openscientist.webapp_components.pages.skills_list import skills_page
 from tests.db_outage import Forwarder
@@ -52,7 +52,6 @@ async def skills_reader(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str
         "token": login_token,
         "skill_id": str(skill.id),
         "category": category,
-        "user_id": str(user.id),
     }
     async with AsyncSession(test_engine) as db:
         await db.execute(delete(Skill).where(Skill.id == skill.id))
@@ -190,7 +189,7 @@ async def test_the_last_page_reaches_skills_past_the_first_hundred(
 
 
 @pytest.mark.asyncio
-async def test_a_category_shows_an_admin_only_its_skills_with_their_source(
+async def test_a_category_lists_only_its_skills_with_their_source(
     database: Forwarder,
     skills_reader: dict[str, str],
     served_page: ServedPage,
@@ -201,7 +200,7 @@ async def test_a_category_shows_an_admin_only_its_skills_with_their_source(
         source = SkillSource(
             source_type="github", name="Lab skills", last_synced_at=datetime.now(UTC)
         )
-        db.add_all([source, Administrator(user_id=UUID(skills_reader["user_id"]))])
+        db.add(source)
         await db.flush()
         synced = Skill(
             name="Synced skill",
@@ -232,7 +231,4 @@ async def test_a_category_shows_an_admin_only_its_skills_with_their_source(
         async with AsyncSession(test_engine) as db:
             await db.execute(delete(Skill).where(Skill.id == synced.id))
             await db.execute(delete(SkillSource).where(SkillSource.id == source.id))
-            await db.execute(
-                delete(Administrator).where(Administrator.user_id == UUID(skills_reader["user_id"]))
-            )
             await db.commit()
