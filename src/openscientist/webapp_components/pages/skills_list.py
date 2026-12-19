@@ -6,7 +6,7 @@ from datetime import datetime
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import GenericEventArguments
+from nicegui.events import ValueChangeEventArguments
 from sqlalchemy import ColumnElement, Select, func, select
 
 from openscientist.auth import get_current_user_id, require_auth
@@ -21,7 +21,6 @@ from openscientist.webapp_components.components.common import (
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
-from openscientist.webapp_components.utils import get_event_value
 
 logger = logging.getLogger(__name__)
 
@@ -165,11 +164,11 @@ async def skills_page() -> None:
             beside_search=category_select,
         )
 
-    async def on_category_change(event: GenericEventArguments) -> None:
-        chosen[0] = get_event_value(event)
+    async def on_category_change(event: ValueChangeEventArguments) -> None:
+        chosen[0] = event.value
         await skills.show_first_page()
 
-    category_select.on("update:model-value", on_category_change)
+    category_select.on_value_change(on_category_change)
 
     # NiceGUI sends an async page once it returns, so loading here puts the
     # first page of skills and the categories into the first HTML.

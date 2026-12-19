@@ -18,12 +18,13 @@ from sqlalchemy import delete, insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth.middleware import _store_authenticated_user, validate_session
-from openscientist.database.models import Session, Skill, User
+from openscientist.database.models import Administrator, Session, Skill, SkillSource, User
 from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE, page_count
 from openscientist.webapp_components.pages.skills_list import skills_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
 from tests.webapp.test_dialogs_prerendered import _fire_table_event
+from tests.webapp.test_jobs_list_page import _until
 
 
 @pytest_asyncio.fixture
@@ -47,7 +48,12 @@ async def skills_reader(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str
         )
         db.add(login)
         await db.commit()
-    yield {"token": login_token, "skill_id": str(skill.id), "category": category}
+    yield {
+        "token": login_token,
+        "skill_id": str(skill.id),
+        "category": category,
+        "user_id": str(user.id),
+    }
     async with AsyncSession(test_engine) as db:
         await db.execute(delete(Skill).where(Skill.id == skill.id))
         await db.execute(delete(User).where(User.id == user.id))
@@ -181,3 +187,52 @@ async def test_the_last_page_reaches_skills_past_the_first_hundred(
 
     assert table.rows[-1]["name"] == many_skills[-1]
     assert "content" not in table.rows[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_category_shows_an_admin_only_its_skills_with_their_source(
+    database: Forwarder,
+    skills_reader: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    category = f"synced-{uuid4().hex[:8]}"
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        source = SkillSource(
+            source_type="github", name="Lab skills", last_synced_at=datetime.now(UTC)
+        )
+        db.add_all([source, Administrator(user_id=UUID(skills_reader["user_id"]))])
+        await db.flush()
+        synced = Skill(
+            name="Synced skill",
+            slug=f"synced-{uuid4().hex[:8]}",
+            category=category,
+            content="# Synced",
+            content_hash=uuid4().hex,
+            source_id=source.id,
+        )
+        db.add(synced)
+        await db.commit()
+    try:
+        client, _ = await served_page(skills_reader["token"], skills_page, lambda c: None)
+        (table,) = _tables(client)
+        select = next(e for e in client.elements.values() if isinstance(e, ui.select))
+
+        with client:
+            select.value = category
+        await _until(lambda: [row["id"] for row in table.rows] == [str(synced.id)])
+        assert table.rows[0]["source"] == "Lab skills (github)"
+        assert table.rows[0]["last_synced"] != "-"
+
+        with client:
+            select.value = skills_reader["category"]
+        await _until(lambda: [row["id"] for row in table.rows] == [skills_reader["skill_id"]])
+        assert table.rows[0]["source"] == "Built-in"
+    finally:
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(Skill).where(Skill.id == synced.id))
+            await db.execute(delete(SkillSource).where(SkillSource.id == source.id))
+            await db.execute(
+                delete(Administrator).where(Administrator.user_id == UUID(skills_reader["user_id"]))
+            )
+            await db.commit()
