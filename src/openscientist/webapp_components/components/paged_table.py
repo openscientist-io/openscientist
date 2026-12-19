@@ -54,7 +54,9 @@ def page_count(total: int, page_size: int) -> int:
     return max(1, -(-total // page_size))
 
 
-def _requested_page(pagination: object) -> int:
+def requested_page(pagination: object) -> int:
+    """The page a Quasar ``request`` event's pagination asks for, the first
+    when it names none."""
     page = pagination.get("page") if isinstance(pagination, dict) else None
     if isinstance(page, int) and not isinstance(page, bool) and page >= 1:
         return page
@@ -72,10 +74,20 @@ def _requested_sort(
     return TableSort(str(column), bool(pagination.get("descending")))
 
 
-def _requested_rows_per_page(pagination: object, current: int) -> int:
+def requested_rows_per_page(
+    pagination: object, current: int, options: Collection[int] | None = None
+) -> int:
+    """The page size a Quasar ``request`` event's pagination asks for when it
+    is one of ``options``, by default ``ROWS_PER_PAGE_OPTIONS``, otherwise
+    ``current``."""
+    allowed = ROWS_PER_PAGE_OPTIONS if options is None else options
     rows_per_page = pagination.get("rowsPerPage") if isinstance(pagination, dict) else None
-    if rows_per_page in ROWS_PER_PAGE_OPTIONS and not isinstance(rows_per_page, bool):
-        return int(rows_per_page)
+    if (
+        isinstance(rows_per_page, int)
+        and not isinstance(rows_per_page, bool)
+        and rows_per_page in allowed
+    ):
+        return rows_per_page
     return current
 
 
@@ -167,12 +179,12 @@ class PagedTable:
 
     async def _on_request(self, event: GenericEventArguments) -> None:
         pagination = event.args.get("pagination") if isinstance(event.args, dict) else None
-        page = _requested_page(pagination)
+        page = requested_page(pagination)
         sort = _requested_sort(pagination, self._sort, self._sortable)
         if sort != self._sort:
             self._sort = sort
             page = 1
-        await self._show(page, _requested_rows_per_page(pagination, self._rows_per_page))
+        await self._show(page, requested_rows_per_page(pagination, self._rows_per_page))
 
     async def _show(self, page: int, rows_per_page: int) -> None:
         try:

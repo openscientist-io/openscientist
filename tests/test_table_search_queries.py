@@ -19,6 +19,7 @@ from openscientist.database.models import (
     APIKey,
     CostRecord,
     Job,
+    JobShare,
     ReviewToken,
     User,
     UserFeedback,
@@ -28,6 +29,7 @@ from openscientist.webapp_components.pages.admin import _review_tokens_query
 from openscientist.webapp_components.pages.api_keys import _api_keys_query
 from openscientist.webapp_components.pages.billing import _cost_records_query, _expenditure_by_user
 from openscientist.webapp_components.pages.feedback_panel import _feedback_query
+from openscientist.webapp_components.pages.jobs_list import _owned_jobs, _shared_jobs
 from openscientist.webapp_components.pages.settings_panel import _history_query
 
 
@@ -208,8 +210,38 @@ async def test_the_api_key_search_matches_key_or_owner_for_admins_and_own_keys_o
     assert await _ids(db_session, _api_keys_query(marker, other.id)) == {named_key.id}
 
 
+@pytest.mark.asyncio
+async def test_the_jobs_list_searches_match_id_question_status_or_owner(
+    db_session: AsyncSession,
+) -> None:
+    marker = _marker()
+    owner = await _user(db_session, name=f"Owner {marker}")
+    recipient = await _user(db_session, name="Recipient")
+    by_question = Job(owner_id=owner.id, research_question="x" * 600 + marker.upper())
+    by_owner = Job(owner_id=owner.id, research_question="Unrelated", status="failed")
+    unshared = Job(owner_id=owner.id, research_question=marker)
+    db_session.add_all([by_question, by_owner, unshared])
+    await db_session.flush()
+    db_session.add_all(
+        JobShare(job_id=job.id, shared_with_user_id=recipient.id, permission_level="view")
+        for job in (by_question, by_owner)
+    )
+    await db_session.flush()
+
+    async def matching(statement: Select[tuple[UUID]]) -> set[UUID]:
+        return set((await db_session.scalars(statement)).all())
+
+    assert await matching(_owned_jobs(owner.id, marker)) == {by_question.id, unshared.id}
+    assert await matching(_owned_jobs(owner.id, str(by_owner.id)[-12:])) == {by_owner.id}
+    assert await matching(_owned_jobs(owner.id, "FAIL")) == {by_owner.id}
+    assert await matching(_shared_jobs(recipient.id, marker)) == {by_question.id, by_owner.id}
+    assert await matching(_shared_jobs(recipient.id, "")) == {by_question.id, by_owner.id}
+
+
 SEARCHES_AND_INDEXES = [
     (lambda: _orphaned_jobs("needle"), {"ix_jobs_owner_id"}),
+    (lambda: _owned_jobs(uuid4(), "needle"), {"ix_jobs_owner_id"}),
+    (lambda: _shared_jobs(uuid4(), "needle"), {"ix_job_shares_shared_with_user_id"}),
     (
         lambda: admin_users_query("needle", "all"),
         {"ix_users_name_trgm", "ix_users_email_trgm"},

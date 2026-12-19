@@ -157,8 +157,8 @@ def render_question_slot() -> str:
     The cell wraps the full question and clamps it to three lines, because
     Quasar's table cells keep ``white-space: nowrap`` and a long question
     would otherwise push the table past the screen. The tooltip carries the
-    full text, and clicking the question opens the job the way the Job ID
-    badge does, which the table hides on narrow screens.
+    question as far as the row holds it, and clicking the question opens the
+    job the way the Job ID badge does, which the table hides on narrow screens.
     """
     return r"""
         <q-td :props="props">

@@ -287,6 +287,22 @@ async def fire_clicks(
     await asyncio.gather(*scheduled)
 
 
+async def tick_timers(client: Client, interval: float) -> None:
+    """Run one tick of each of the client's ``interval`` s timers, the tick a
+    timer runs as soon as its browser connects, which a served page's client
+    never does."""
+    ticks = [
+        element.callback
+        for element in client.elements.values()
+        if isinstance(element, ui.timer) and element.interval == interval
+    ]
+    assert ticks, f"the page holds no {interval} s timer"
+    with client:
+        for tick in ticks:
+            assert tick is not None
+            await tick()
+
+
 async def fire_click_twice(
     button: ui.button, client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

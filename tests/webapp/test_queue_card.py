@@ -29,7 +29,7 @@ from openscientist.webapp_components.pages.jobs_list import jobs_page
 from openscientist.webapp_components.pages.queue_panel import render_queue_panel
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.db_outage import Forwarder
-from tests.webapp.conftest import ServedPage
+from tests.webapp.conftest import ServedPage, tick_timers
 
 _REASON = "Project monthly spend limit of $100.00 reached: the project has spent $120.00."
 
@@ -180,6 +180,7 @@ async def test_the_jobs_list_explains_a_queued_job_without_its_place(
     database: Forwarder, line: _Line, served_page: ServedPage
 ) -> None:
     client, _ = await served_page(line.owner_token, jobs_page, lambda c: None)
+    await tick_timers(client, 5.0)
     with client:
         tables = [e for e in client.elements.values() if isinstance(e, ui.table)]
     (row,) = (row for table in tables for row in table.rows if row["job_id"] == line.owned)
@@ -270,6 +271,7 @@ async def test_recent_runs_give_a_rough_wait_on_the_page_and_in_the_list(
         )
         assert "rough wait, from recent runs" in _card_lines(client)
         listed, _ = await served_page(line.owner_token, jobs_page, lambda c: None)
+        await tick_timers(listed, 5.0)
         with listed:
             tables = [e for e in listed.elements.values() if isinstance(e, ui.table)]
         (row,) = (row for table in tables for row in table.rows if row["job_id"] == line.owned)
@@ -336,6 +338,7 @@ async def test_the_jobs_list_loads_without_queue_notes_when_the_queue_cannot_be_
 ) -> None:
     monkeypatch.setattr(jobs_list, "read_queue", _failing_read)
     client, _ = await served_page(line.owner_token, jobs_page, lambda c: None)
+    await tick_timers(client, 5.0)
     with client:
         tables = [e for e in client.elements.values() if isinstance(e, ui.table)]
     (row,) = (row for table in tables for row in table.rows if row["job_id"] == line.owned)

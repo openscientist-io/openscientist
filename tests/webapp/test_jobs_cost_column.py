@@ -16,14 +16,14 @@ import pytest
 import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
 from openscientist.database.models import CostRecord, Job, JobShare, Session, User
 from openscientist.webapp_components.pages.jobs_list import jobs_page
 from tests.db_outage import Forwarder
-from tests.webapp.conftest import ServedPage
+from tests.webapp.conftest import ServedPage, tick_timers
 
 
 def _cost(job_id: UUID, cost_usd: float) -> CostRecord:
@@ -94,7 +94,9 @@ def _cost_by_job_id(client: Client, *, shared: bool) -> dict[str, str]:
 
 
 async def _open(served_page: ServedPage, token: str) -> Client:
+    """Build /jobs and run the tick that fills its tables once the browser connects."""
     client, _ = await served_page(token, jobs_page, lambda client: None)
+    await tick_timers(client, 5.0)
     return client
 
 
@@ -184,15 +186,20 @@ async def test_the_counters_show_the_total_cost_of_the_users_own_jobs(
 
 
 @pytest.mark.asyncio
-async def test_the_total_cost_follows_a_new_cost_row_on_the_next_tick(
+async def test_the_total_cost_follows_a_job_that_ends_on_the_next_tick(
     database: Forwarder,
     cost_owner: dict[str, Any],
     served_page: ServedPage,
     test_engine: AsyncEngine,
 ) -> None:
+    """The total is summed again once the status counts move, so the spend of
+    a running job reaches it when the job ends."""
     client = await _open(served_page, cost_owner["owner_token"])
     async with AsyncSession(test_engine, expire_on_commit=False) as db:
         db.add(_cost(UUID(cost_owner["plain"]), 0.77))
+        await db.execute(
+            update(Job).where(Job.id == UUID(cost_owner["plain"])).values(status="completed")
+        )
         await db.commit()
 
     with client:
@@ -211,8 +218,6 @@ async def test_cost_visibility_changes_remove_and_restore_table_payloads(
     served_page: ServedPage,
     test_engine: AsyncEngine,
 ) -> None:
-    from sqlalchemy import update
-
     from openscientist.database.models.admin_settings import AdminSettings
 
     client = await _open(served_page, cost_owner["owner_token"])
@@ -247,8 +252,6 @@ async def test_initial_hidden_costs_are_absent_from_both_tables(
     served_page: ServedPage,
     test_engine: AsyncEngine,
 ) -> None:
-    from sqlalchemy import update
-
     from openscientist.database.models.admin_settings import AdminSettings
 
     try:
