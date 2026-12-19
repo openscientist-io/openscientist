@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from openscientist import web_app
 from openscientist.database.models import Job, JobShare, Session, User
 from openscientist.settings import clear_settings_cache
+from openscientist.webapp_components.pages import jobs_list
 from openscientist.webapp_components.pages.jobs_list import jobs_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage, WireMessage, drain_outbox, tick_timers
@@ -392,3 +393,65 @@ async def test_a_page_past_the_last_shows_the_last(
 
     assert _listed(table) == _crowd(range(2990, 3000))
     assert table.pagination == {"page": 300, "rowsPerPage": 10, "rowsNumber": _CROWD}
+
+
+@pytest.mark.asyncio
+async def test_the_shared_tab_searches_and_pages_its_own_jobs(
+    database: Forwarder, jobs_owner: dict[str, Any], served_page: ServedPage
+) -> None:
+    client = await _open_jobs_page(served_page, jobs_owner["owner_token"])
+    shared = _table(client, shared=True)
+
+    with client:
+        _search_box(client, shared=True).value = "no such question"
+    await _until(lambda: shared.rows == [])
+    await _fire_table_event(
+        shared, "request", {"pagination": {"page": 1, "rowsPerPage": 25}}, client
+    )
+    assert shared.pagination == {"page": 1, "rowsPerPage": 25, "rowsNumber": 0}
+
+    with client:
+        _search_box(client, shared=True).value = "Shared question"
+    await _until(lambda: bool(shared.rows))
+    assert _row_ids(shared) == jobs_owner["shared"]
+    assert shared.pagination == {"page": 1, "rowsPerPage": 25, "rowsNumber": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_slow_tick_never_overwrites_a_later_search(
+    database: Forwarder,
+    jobs_owner: dict[str, Any],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = await _open_jobs_page(served_page, jobs_owner["owner_token"])
+    owned, shared = _table(client, shared=False), _table(client, shared=True)
+    release = asyncio.Event()
+    held: list[object] = []
+    standings = jobs_list._queue_standings
+
+    async def hold_the_tick(*args: Any) -> Any:
+        if len(held) < 2:
+            held.append(args)
+            await release.wait()
+        return await standings(*args)
+
+    monkeypatch.setattr(jobs_list, "_queue_standings", hold_the_tick)
+
+    async def tick_in_client(tick: Callable[[], Awaitable[None]]) -> None:
+        with client:
+            await tick()
+
+    ticks = [e.callback for e in client.elements.values() if isinstance(e, ui.timer)]
+    stale = [asyncio.create_task(tick_in_client(tick)) for tick in ticks if tick is not None]
+    await _until(lambda: len(held) == 2)
+
+    with client:
+        _search_box(client, shared=False).value = "Second question"
+        _search_box(client, shared=True).value = "no such question"
+    await _until(lambda: len(owned.rows) == 1 and shared.rows == [])
+    release.set()
+    await asyncio.gather(*stale)
+
+    assert [row["question"] for row in owned.rows] == ["Second question"]
+    assert shared.rows == []
