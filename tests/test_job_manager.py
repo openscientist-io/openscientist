@@ -28,7 +28,7 @@ from openscientist.job_manager import (
     run_budget_queue_recheck,
 )
 from openscientist.providers.base import CostInfo
-from openscientist.settings import ProviderSettings
+from openscientist.settings import ModelProfile, ProviderSettings
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 
 
@@ -166,6 +166,15 @@ def _new_manager(tmp_path: Path) -> JobManager:
     """Construct a manager without real DB access during init."""
     with patch("openscientist.job_manager.list_jobs", new_callable=AsyncMock, return_value=[]):
         return JobManager(jobs_dir=tmp_path)
+
+
+def _starting_profile_settings(profile_id: str = "lab", **provider_values: str) -> SimpleNamespace:
+    """Settings whose starting model profile holds ``provider_values``."""
+    provider = ProviderSettings.model_validate(
+        {"OPENSCIENTIST_PROVIDER": "anthropic", **provider_values}
+    )
+    profile = ModelProfile(id=profile_id, label=profile_id, models=(), settings=provider)
+    return SimpleNamespace(model_profiles=(profile,), job_dir=None)
 
 
 class TestJobManagerInit:
@@ -630,13 +639,11 @@ class TestJobManagerCreationSafety:
         budget_mod._billed_at = 0.0
         with (
             patch("openscientist.budget.provider_for", return_value=provider),
-            patch("openscientist.job_manager.get_settings") as mock_settings,
+            patch(
+                "openscientist.job_manager.get_settings",
+                return_value=_starting_profile_settings(OPENSCIENTIST_MODEL="claude-sonnet-4-6"),
+            ),
         ):
-            mock_settings.return_value.provider = SimpleNamespace(
-                provider_id="anthropic", model="claude-sonnet-4-6"
-            )
-            mock_settings.return_value.job_dir = tmp_path
-
             await set_admin_settings_row(test_engine, max_project_spend_month_usd=100.0)
             with pytest.raises(
                 BudgetExceededError, match=r"Project monthly spend limit of \$100\.00"
@@ -661,12 +668,7 @@ class TestJobManagerCreationSafety:
         so that is what the unpriced check looks up."""
         manager = _new_manager(tmp_path)
         default_provider = SimpleNamespace(effective_model_name=lambda: "no-such-model-12345")
-        settings = SimpleNamespace(
-            provider=SimpleNamespace(
-                provider_id="anthropic", model=None, anthropic_default_sonnet_model=None
-            ),
-            job_dir=tmp_path,
-        )
+        settings = _starting_profile_settings()
         with (
             patch("openscientist.job_manager.provider_for", return_value=default_provider),
             patch("openscientist.job_manager.get_settings", return_value=settings),
@@ -704,7 +706,9 @@ class TestJobManagerCreationSafety:
 
         assert await get_job(job_id) is None
 
-    async def test_create_job_records_llm_provider_and_model(self, tmp_path):
+    async def test_create_job_records_its_profile_models_and_harness(
+        self, tmp_path, test_engine: AsyncEngine
+    ):
         manager = _new_manager(tmp_path)
         job_id = str(uuid4())
         created_job = JobInfo(
@@ -713,12 +717,10 @@ class TestJobManagerCreationSafety:
             status=JobStatus.PENDING,
             created_at="2026-01-01T00:00:00",
         )
-        settings = SimpleNamespace(
-            provider=SimpleNamespace(
-                provider_id="Anthropic",
-                model=None,
-                anthropic_default_sonnet_model="claude-sonnet-4-5",
-            )
+        settings = _starting_profile_settings(
+            OPENSCIENTIST_PROVIDER="Anthropic",
+            ANTHROPIC_DEFAULT_SONNET_MODEL="claude-sonnet-4-5",
+            ANTHROPIC_CHAT_MODEL="claude-haiku-4-5",
         )
 
         with (
@@ -732,9 +734,6 @@ class TestJobManagerCreationSafety:
             ),
             patch.object(manager, "_create_job_files"),
             patch("openscientist.job_manager.get_settings", return_value=settings),
-            patch.object(
-                manager, "_create_db_job_record", new_callable=AsyncMock
-            ) as mock_create_db_job_record,
         ):
             await manager.create_job(
                 job_id=job_id,
@@ -743,9 +742,21 @@ class TestJobManagerCreationSafety:
                 auto_start=False,
             )
 
-        _, kwargs = mock_create_db_job_record.call_args
-        assert kwargs["llm_provider"] == "anthropic"
-        assert kwargs["llm_config"] == {"model": "claude-sonnet-4-5"}
+        async with async_sessionmaker(test_engine, expire_on_commit=False)() as session:
+            row = await session.get_one(Job, UUID(job_id))
+            await session.delete(row)
+            await session.commit()
+        assert row.model_profile_id == "lab"
+        assert row.llm_provider == "anthropic"
+        assert row.llm_config == {
+            "model": "claude-sonnet-4-5",
+            "anthropic_chat_model": "claude-haiku-4-5",
+            "anthropic_small_fast_model": None,
+            "anthropic_default_sonnet_model": "claude-sonnet-4-5",
+            "anthropic_default_haiku_model": None,
+            "anthropic_default_opus_model": None,
+            "harness": "claude_code",
+        }
 
     async def test_create_job_with_auto_start_launches_the_job_off_the_loop(self, tmp_path):
         manager = _new_manager(tmp_path)
@@ -756,13 +767,7 @@ class TestJobManagerCreationSafety:
             status=JobStatus.PENDING,
             created_at="2026-01-01T00:00:00",
         )
-        settings = SimpleNamespace(
-            provider=SimpleNamespace(
-                provider_id="Anthropic",
-                model=None,
-                anthropic_default_sonnet_model="claude-sonnet-4-5",
-            )
-        )
+        settings = _starting_profile_settings(ANTHROPIC_DEFAULT_SONNET_MODEL="claude-sonnet-4-5")
         starts: list[tuple[str, int]] = []
 
         def record_start(jid: str) -> None:
