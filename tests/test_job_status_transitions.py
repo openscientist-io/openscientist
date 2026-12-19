@@ -16,7 +16,8 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, event, select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from openscientist import web_app
@@ -29,6 +30,7 @@ from openscientist.job_manager import (
     JobManager,
     JobStatus,
     JobStatusUpdateResult,
+    _load_progress_from_knowledge_state,
 )
 from openscientist.orchestrator.discovery import (
     _DiscoveryCancelledError,
@@ -488,6 +490,43 @@ async def test_startup_recovery_keeps_waiting_jobs_and_ends_started_ones(
     assert {str(pending), str(queued)} <= manager._running_jobs.keys()
     cleaned = {call.args[0] for call in runner.cleanup.call_args_list}
     assert {str(running), str(paused)} <= cleaned
+
+
+@contextlib.contextmanager
+def _statements() -> Iterator[list[str]]:
+    """The SQL statements every engine runs inside the block."""
+    ran: list[str] = []
+
+    def record(*args: object) -> None:
+        ran.append(str(args[2]))
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        yield ran
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+
+
+async def test_startup_recovery_reads_no_more_for_more_ended_jobs(
+    make_job: MakeJob, test_engine: AsyncEngine, tmp_path: Path, runner: MagicMock
+) -> None:
+    manager = await _manager(tmp_path, test_engine)
+
+    async def recovery_statements() -> int:
+        with (
+            patch(
+                "openscientist.job_manager._load_progress_from_knowledge_state",
+                _load_progress_from_knowledge_state,
+            ),
+            _statements() as ran,
+        ):
+            await asyncio.to_thread(manager.recover_after_restart)
+        return len(ran)
+
+    before = await recovery_statements()
+    for _ in range(5):
+        await make_job(JobStatus.COMPLETED)
+    assert await recovery_statements() == before
 
 
 async def test_a_lost_jobs_cleanup_failure_does_not_stop_recovery(

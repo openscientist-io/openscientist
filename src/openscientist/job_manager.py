@@ -113,6 +113,18 @@ async def _load_progress(
         return default_iterations, default_findings
 
 
+async def _jobs_in(statuses: Collection[JobStatus]) -> list[tuple[str, JobStatus]]:
+    """The id and status of every job in one of ``statuses``, oldest first, read
+    as the admin login."""
+    async with thread_safe_admin_session() as session:
+        result = await session.execute(
+            select(JobModel.id, JobModel.status)
+            .where(JobModel.status.in_([status.value for status in statuses]))
+            .order_by(JobModel.created_at)
+        )
+        return [(str(job_id), JobStatus(status)) for job_id, status in result.tuples()]
+
+
 def _load_progress_from_knowledge_state(
     job_id: str,
     status: str,
@@ -165,29 +177,29 @@ class JobManager:
     def recover_after_restart(self) -> None:
         """End the jobs whose container the previous web process lost, and start
         the jobs still waiting for a slot. Waits out a lost database connection."""
-        jobs = retry_sync(self._list_operational_jobs, what="listing jobs to recover")
-        for job_info in jobs:
+        jobs = retry_sync(
+            lambda: run_sync(_jobs_in({JobStatus.PENDING, *self.STARTED_STATUSES})),
+            what="listing jobs to recover",
+        )
+        for job_id, status in jobs:
             try:
-                self._recover_job(job_info)
+                self._recover_job(job_id, status)
             except Exception:
-                logger.exception("Could not recover job %s", job_info.job_id)
+                logger.exception("Could not recover job %s", job_id)
         while self._start_next_queued_job():
             pass
 
-    def _recover_job(self, job_info: JobInfo) -> None:
-        job_id = job_info.job_id
+    def _recover_job(self, job_id: str, status: JobStatus) -> None:
         lost_container = self.STARTED_STATUSES
-        if job_info.status == JobStatus.PENDING:
+        if status == JobStatus.PENDING:
             self._update_job_status(
                 job_id, JobStatus.QUEUED, allowed_from={JobStatus.PENDING}, notify=False, retry=True
             )
             return
-        if job_info.status not in lost_container:
-            return
         logger.warning(
             "Cancelling job %s, whose container the restart lost (was %s)",
             job_id,
-            job_info.status.value,
+            status.value,
         )
         self._update_job_status(
             job_id,
