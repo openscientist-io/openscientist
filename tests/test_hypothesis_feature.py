@@ -217,9 +217,7 @@ class TestGetAgentHypotheses:
     def test_use_hypotheses_false_propagates(self, tmp_path: Path) -> None:
         from openscientist.agent.factory import get_agent
 
-        with patch(
-            "openscientist.agent.factory._instantiate_provider", return_value=_StubProvider()
-        ):
+        with patch("openscientist.agent.factory.provider_for", return_value=_StubProvider()):
             agent = get_agent(AgentConfig(job_dir=tmp_path, use_hypotheses=False))
         env = agent._build_subprocess_env()  # type: ignore[attr-defined]
         assert env["OPENSCIENTIST_USE_HYPOTHESES"] == "0"
@@ -227,9 +225,7 @@ class TestGetAgentHypotheses:
     def test_use_hypotheses_true_propagates(self, tmp_path: Path) -> None:
         from openscientist.agent.factory import get_agent
 
-        with patch(
-            "openscientist.agent.factory._instantiate_provider", return_value=_StubProvider()
-        ):
+        with patch("openscientist.agent.factory.provider_for", return_value=_StubProvider()):
             agent = get_agent(AgentConfig(job_dir=tmp_path, use_hypotheses=True))
         env = agent._build_subprocess_env()  # type: ignore[attr-defined]
         assert env["OPENSCIENTIST_USE_HYPOTHESES"] == "1"
@@ -237,9 +233,7 @@ class TestGetAgentHypotheses:
     def test_default_does_not_include_hypothesis_tools(self, tmp_path: Path) -> None:
         from openscientist.agent.factory import get_agent
 
-        with patch(
-            "openscientist.agent.factory._instantiate_provider", return_value=_StubProvider()
-        ):
+        with patch("openscientist.agent.factory.provider_for", return_value=_StubProvider()):
             agent = get_agent(AgentConfig(job_dir=tmp_path))
         env = agent._build_subprocess_env()  # type: ignore[attr-defined]
         assert env["OPENSCIENTIST_USE_HYPOTHESES"] == "0"

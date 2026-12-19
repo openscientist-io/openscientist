@@ -25,7 +25,7 @@ from openscientist.providers.base import (
     StaticHeadersSigning,
     self_hosted_omp_model_catalog,
 )
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ class OllamaProvider(OpenAiWireCompatible):
         if proxy:
             return super().harness_env(proxy=proxy)
         # Local and keyless, so the URL is the direct one and the key is a dummy.
-        s = get_settings().provider
+        s = self.settings
         return {"OPENAI_BASE_URL": s.ollama_base_url, "OPENAI_API_KEY": "ollama"}
 
     def validate_required_config(self) -> list[str]:
@@ -130,7 +130,7 @@ class OllamaProvider(OpenAiWireCompatible):
 
     def llm_upstream(self) -> LlmUpstream | None:
         # Keyless. Forward to Ollama with no injected auth.
-        return LlmUpstream(get_settings().provider.ollama_base_url, StaticHeadersSigning({}))
+        return LlmUpstream(self.settings.ollama_base_url, StaticHeadersSigning({}))
 
     def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
         # omp sends the placeholder so the proxy authenticates the container.
@@ -145,12 +145,12 @@ class OllamaProvider(OpenAiWireCompatible):
         # Ollama holds several models and picks one per request, so a default
         # here keeps it zero-config. It lives with the provider rather than as a
         # second env var that OPENSCIENTIST_MODEL would silently override.
-        return get_settings().provider.model or _DEFAULT_MODEL
+        return self.settings.model or _DEFAULT_MODEL
 
     def model_profile(self) -> ModelProfile:
         # A self-hosted window is whatever num_ctx the deployment allocates, so
         # probe the live server rather than trusting the model's trained maximum.
-        s = get_settings().provider
+        s = self.settings
         return probed_model_profile(
             model_id=self.effective_model_name(),
             override=s.model_context_tokens,
@@ -164,7 +164,7 @@ class OllamaProvider(OpenAiWireCompatible):
         model = self.effective_model_name()
         if not model:
             return None
-        return _probe_ollama_context_tokens(get_settings().provider.ollama_base_url, model)
+        return _probe_ollama_context_tokens(self.settings.ollama_base_url, model)
 
     def omp_model_catalog(self, *, context_window: int) -> OmpModelCatalog | None:
         model_id = self.effective_model_name()
@@ -177,7 +177,7 @@ class OllamaProvider(OpenAiWireCompatible):
         return self_hosted_omp_model_catalog(
             provider_id=self.id,
             name=self.display_name,
-            base_url=proxy or get_settings().provider.ollama_base_url,
+            base_url=proxy or self.settings.ollama_base_url,
             model_id=model_id,
             context_window=context_window,
             api_key=key,

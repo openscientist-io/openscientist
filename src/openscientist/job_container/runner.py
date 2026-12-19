@@ -72,7 +72,7 @@ from openscientist.job_container.secrets import (
 from openscientist.job_container.utils import HostPathSettings, to_container_path, to_host_path
 from openscientist.job_files import write_job_file
 from openscientist.llm_proxy import container_proxy_base_url
-from openscientist.providers import get_provider
+from openscientist.providers import provider_for
 from openscientist.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -165,7 +165,7 @@ class JobContainerRunner:
     @staticmethod
     def _provider_environment(settings: Settings, credentials: RunCredentials) -> dict[str, str]:
         """The provider's env for the container, plus the self-hosted window."""
-        provider = get_provider()
+        provider = provider_for(settings.provider)
         routing_error = provider.prelaunch_routing_error()
         if routing_error is not None:
             raise RuntimeError(routing_error)
@@ -188,7 +188,7 @@ class JobContainerRunner:
         )
 
         if airgapped:
-            posture = get_provider().airgap_egress()
+            posture = provider_for(settings.provider).airgap_egress()
             entries = derive_egress_allowlist(settings, posture)
         else:
             # The agent logs in to Postgres, so its allow-list keeps it.
@@ -251,7 +251,9 @@ class JobContainerRunner:
         job_dir_resolved = job_dir.resolve()
         from openscientist.agent.factory import agent_class_for_provider_id
 
-        agent_class = agent_class_for_provider_id(settings.provider.provider_id)
+        agent_class = agent_class_for_provider_id(
+            settings.provider.provider_id, settings.provider.harness
+        )
         login = open_agent_login(job_id, lifetime_seconds=lifetime_seconds)
         run_home: Path | None = None
         try:

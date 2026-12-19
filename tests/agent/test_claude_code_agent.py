@@ -27,6 +27,7 @@ class _StubProvider(StubClaudeProvider):
     """Stub provider with a configurable `claude_sdk_env`."""
 
     def __init__(self, *, sdk_env: dict[str, str] | None = None) -> None:
+        super().__init__()
         self._sdk_env = sdk_env or {}
 
     def claude_sdk_env(self) -> dict[str, str]:

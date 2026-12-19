@@ -113,7 +113,7 @@ class _FakeProvider:
 
 @pytest.fixture(autouse=True)
 def _fake_provider():
-    with patch("openscientist.job_container.runner.get_provider", return_value=_FakeProvider()):
+    with patch("openscientist.job_container.runner.provider_for", return_value=_FakeProvider()):
         yield
 
 
@@ -242,7 +242,7 @@ class TestContainerDatabaseLogin:
             a,
             b,
             patch(
-                "openscientist.job_container.runner.get_provider",
+                "openscientist.job_container.runner.provider_for",
                 return_value=unroutable,
             ),
             pytest.raises(RuntimeError, match="cannot route the ChatGPT login"),
@@ -898,7 +898,7 @@ class TestFirewallLaunch:
                 return_value=self._settings(provider_id=provider_id),
             ),
             patch(
-                "openscientist.job_container.runner.get_provider",
+                "openscientist.job_container.runner.provider_for",
                 return_value=_FakeProvider(),
             ),
             patch(

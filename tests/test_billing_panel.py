@@ -257,8 +257,8 @@ async def _render_panel_labels(
         patch.object(permissions, "revalidate_admin_session", AsyncMock(return_value=True)),
         patch.object(billing, "render_stat_badges", MagicMock()),
         patch.object(billing, "render_empty_state", MagicMock()),
-        patch.object(billing, "get_provider", return_value=provider),
-        patch.object(budget, "get_provider", return_value=provider),
+        patch.object(billing, "provider_for", return_value=provider),
+        patch.object(budget, "provider_for", return_value=provider),
         patch.object(billing, "ui", mock_ui),
         patch.object(billing, "PagedTable", MagicMock(return_value=MagicMock(reload=AsyncMock()))),
     ):

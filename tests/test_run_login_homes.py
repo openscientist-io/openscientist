@@ -130,6 +130,7 @@ def _settings(*, omp: Path | None = None, codex: Path | None = None, provider_id
         ),
         provider=SimpleNamespace(
             provider_id=provider_id,
+            harness="omp" if omp else "codex",
             omp_auth_host_path=str(omp) if omp else None,
             codex_auth_host_path=str(codex) if codex else None,
             get_container_env_vars=dict,
@@ -191,7 +192,7 @@ def launches(harness: tuple[type, Any, str, str], tmp_path: Path) -> Iterator[_L
         # Every runner in these tests, fresh or fixture-owned, asks the same mock.
         patch("openscientist.job_container.runner.LauncherClient", return_value=client),
         patch("openscientist.job_container.runner.get_settings", return_value=settings),
-        patch("openscientist.job_container.runner.get_provider", return_value=_Provider()),
+        patch("openscientist.job_container.runner.provider_for", return_value=_Provider()),
         patch("openscientist.job_container.runner.open_agent_login", side_effect=open_login),
         patch("openscientist.job_container.runner.close_agent_login") as closed,
         patch("openscientist.agent.factory.agent_class_for_provider_id", return_value=agent_class),
