@@ -220,6 +220,8 @@ async def test_the_jobs_tick_sends_the_page_to_login_once_the_session_is_gone(
     owned_tick = _timer_by_callback_name(client, 5.0, "refresh_my_jobs_table")
     owned_callback = owned_tick.callback
     assert owned_callback is not None
+    with client:
+        await owned_callback()
 
     await _drop_session_row(test_engine, tick_user["token"])
 

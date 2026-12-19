@@ -26,7 +26,7 @@ from openscientist.webapp_components.pages.jobs_list import (
     jobs_page,
 )
 from tests.db_outage import Forwarder
-from tests.webapp.conftest import ServedPage
+from tests.webapp.conftest import ServedPage, tick_timers
 
 #: Long enough to outgrow the old 50-character truncation and one table line.
 _LONG_QUESTION = (
@@ -113,9 +113,10 @@ async def test_the_rows_carry_the_full_research_question(
     configured_provider: None,
     served_page: ServedPage,
 ) -> None:
-    """The question cell clamps its text and its tooltip shows the full
-    question, so the row must carry the question uncut."""
+    """The question cell clamps its text and its tooltip shows the question,
+    so a row carries a question of this length uncut."""
     client, _ = await served_page(long_job_owner["owner_token"], jobs_page, lambda client: None)
+    await tick_timers(client, 5.0)
     rows = _owned_table(client).rows
     assert rows
     assert _first_row(_owned_table(client))["question"] == _LONG_QUESTION

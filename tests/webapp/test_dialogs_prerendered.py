@@ -68,7 +68,7 @@ def _open_snapshots(monkeypatch: pytest.MonkeyPatch) -> list[OpenSnapshot]:
     return snaps
 
 
-async def _fire_table_event(table: ui.table, event_type: str, args: str, client: Client) -> None:
+async def _fire_table_event(table: ui.table, event_type: str, args: object, client: Client) -> None:
     """Emit a table slot event the way Quasar's ``$emit`` would and await it."""
     listener = next(
         (entry for entry in table._event_listeners.values() if entry.type == event_type), None
