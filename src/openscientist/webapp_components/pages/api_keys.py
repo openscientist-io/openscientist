@@ -2,28 +2,32 @@
 
 import logging
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import Select, func, select, union
+from sqlalchemy import ColumnElement, Select, func, select, union
 from sqlalchemy.orm import selectinload
 
 from openscientist.api.auth import generate_api_key_secret, hash_secret
 from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
 from openscientist.database.models import APIKey, User
+from openscientist.database.paging import count_rows
 from openscientist.database.rls import set_current_user
 from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session, get_session_ctx
 from openscientist.webapp_components.components.common import (
     format_relative_time,
     render_dialog_actions,
-    render_empty_state,
     render_field_row,
-    render_table_search,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    TableSort,
+)
 from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import revalidate_session
 
@@ -204,7 +208,7 @@ def _api_keys_query(search: str, owner: UUID | None) -> Select[tuple[APIKey]]:
     ``search``, or for every user also whose owner's name or email does. The
     two matches are separate selects so each one uses its own table's trigram
     index."""
-    listed = select(APIKey).options(selectinload(APIKey.user))
+    listed = select(APIKey)
     if owner is not None:
         listed = listed.where(APIKey.user_id == owner)
         if search:
@@ -217,39 +221,66 @@ def _api_keys_query(search: str, owner: UUID | None) -> Select[tuple[APIKey]]:
             .where(contains(User.name, search) | contains(User.email, search)),
         )
         listed = listed.where(APIKey.id.in_(matching))
-    return listed.order_by(APIKey.created_at.desc())
+    return listed
 
 
-async def _query_api_keys(search_query: str, is_admin: bool, user_id: str) -> list[APIKey]:
-    """Query API keys according to role and search string."""
+_KEY_SORT_KEYS: dict[str, ColumnElement[Any]] = {
+    "name": func.lower(APIKey.name),
+    "user": (
+        select(func.coalesce(User.name, User.email))
+        .where(User.id == APIKey.user_id)
+        .scalar_subquery()
+    ),
+    "created_at": APIKey.created_at.expression,
+    "usage_count": APIKey.usage_count.expression,
+}
+
+_NEWEST_FIRST = TableSort("created_at", descending=True)
+
+
+async def _api_key_page(
+    user_id: str,
+    is_admin: bool,
+    *,
+    search: str,
+    offset: int,
+    limit: int,
+    sort: TableSort = _NEWEST_FIRST,
+) -> TablePage | None:
+    """One page of the keys the caller sees in the order ``sort``, or None
+    once the caller's session or admin role ended."""
     caller = await revalidate_session()
     if caller is None or caller["user_id"] != user_id or (is_admin and not caller["is_admin"]):
-        return []
-    search = search_query.strip()
-    if is_admin:
+        return None
+    expression = _KEY_SORT_KEYS[sort.column]
+    order = expression.desc() if sort.descending else expression.asc()
+    owner = None if is_admin else UUID(user_id)
+    listed = _api_keys_query(search, owner)
+    paged = (
+        listed.options(selectinload(APIKey.user))
+        .order_by(order, APIKey.created_at.desc(), APIKey.id)
+        .offset(offset)
+        .limit(limit)
+    )
+    if owner is None:
         async with get_admin_session() as session:
-            result = await session.execute(_api_keys_query(search, None))
-            return list(result.scalars().all())
+            total = await count_rows(session, listed)
+            api_keys = list(await session.scalars(paged))
+    else:
+        async with get_session_ctx() as session:
+            await set_current_user(session, owner)
+            total = await count_rows(session, listed)
+            api_keys = list(await session.scalars(paged))
+    return TablePage(_api_key_rows(api_keys), total)
 
-    user_uuid = UUID(user_id)
-    async with get_session_ctx() as session:
-        await set_current_user(session, user_uuid)
-        result = await session.execute(_api_keys_query(search, user_uuid))
-        return list(result.scalars().all())
 
-
-def _render_api_keys_table(
-    container: ui.element,
-    rows: list[dict[str, Any]],
-    columns: list[dict[str, Any]],
-    on_revoke: Callable[[dict[str, Any]], Awaitable[None]],
+def _setup_api_keys_table(
+    table: ui.table, on_revoke: Callable[[dict[str, Any]], Awaitable[None]]
 ) -> None:
-    """Render API keys table with status and revoke slots."""
-    with container:
-        table = ui.table(columns=columns, rows=rows, row_key="id", pagination=20).classes("w-full")
-        table.add_slot("body-cell-status", _STATUS_SLOT)
-        table.add_slot("body-cell-actions", _ACTIONS_SLOT)
-        table.on("revoke", lambda event: on_revoke(event.args))
+    """Add the status badge and the revoke button to ``table``."""
+    table.add_slot("body-cell-status", _STATUS_SLOT)
+    table.add_slot("body-cell-actions", _ACTIONS_SLOT)
+    table.on("revoke", lambda event: on_revoke(event.args))
 
 
 async def _show_key_created_dialog(full_key: str) -> None:
@@ -378,55 +409,6 @@ def _make_create_key_handler(
     return create_key
 
 
-def _make_load_keys_handler(
-    *,
-    keys_table_container: ui.element,
-    search_box: ui.input,
-    state: dict[str, str],
-    is_admin: bool,
-    user_id: str,
-) -> Callable[[], Awaitable[None]]:
-    """Build load-keys callback bound to current page elements."""
-
-    async def load_keys() -> None:
-        keys_table_container.clear()
-        try:
-            api_keys = await _query_api_keys(state["search"], is_admin, user_id)
-            has_keys = bool(api_keys)
-            if not has_keys and state["search"].strip():
-                has_keys = bool(await _query_api_keys("", is_admin, user_id))
-        except Exception as exc:
-            logger.error("Failed to load API keys: %s", exc, exc_info=True)
-            with keys_table_container:
-                ui.label("Failed to load API keys. Check server logs.").classes("text-red-500")
-            return
-
-        search_box.set_visibility(has_keys)
-        if not api_keys:
-            with keys_table_container:
-                if has_keys:
-                    render_empty_state(NO_MATCH_MESSAGE)
-                else:
-                    render_empty_state("No API keys yet. Create one to get started.")
-            return
-
-        rows = _api_key_rows(api_keys)
-        columns = _api_key_columns(is_admin)
-
-        async def handle_revoke(row: dict[str, Any]) -> None:
-            _open_revoke_dialog(
-                api_key_id=row["id"],
-                api_key_name=row["name"],
-                owner_name=row.get("user_name", ""),
-                is_admin=is_admin,
-                on_revoked=load_keys,
-            )
-
-        _render_api_keys_table(keys_table_container, rows, columns, handle_revoke)
-
-    return load_keys
-
-
 @ui.page("/api-keys")
 @require_auth
 async def api_keys_page() -> None:
@@ -435,7 +417,6 @@ async def api_keys_page() -> None:
     is_admin = is_current_user_admin()
     render_navigator(active_page="api-keys")
 
-    state = {"search": ""}
     user_id = get_current_user_id()
     assert user_id is not None
 
@@ -465,24 +446,40 @@ async def api_keys_page() -> None:
                 create_key = _make_create_key_handler(
                     key_name_input=key_name_input,
                     user_id=user_id,
-                    load_keys=lambda: load_keys(),
+                    load_keys=lambda: keys.show_first_page(),
                 )
                 ui.button("Create Key", icon="add", on_click=create_key).props("color=primary")
 
-        async def on_search(text: str) -> None:
-            state["search"] = text
-            await load_keys()
+        async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
+            return await _api_key_page(
+                user_id,
+                is_admin,
+                search=search,
+                offset=offset,
+                limit=limit,
+                sort=keys.sort or _NEWEST_FIRST,
+            )
 
-        search_box = render_table_search(_search_placeholder(is_admin), on_search=on_search)
-        keys_table_container = ui.column().classes("w-full")
-        load_keys = _make_load_keys_handler(
-            keys_table_container=keys_table_container,
-            search_box=search_box,
-            state=state,
-            is_admin=is_admin,
-            user_id=user_id,
+        async def handle_revoke(row: dict[str, Any]) -> None:
+            _open_revoke_dialog(
+                api_key_id=row["id"],
+                api_key_name=row["name"],
+                owner_name=row.get("user_name", ""),
+                is_admin=is_admin,
+                on_revoked=keys.reload,
+            )
+
+        keys = PagedTable(
+            load_page,
+            columns=_api_key_columns(is_admin),
+            row_key="id",
+            search_placeholder=_search_placeholder(is_admin),
+            empty_message="No API keys yet. Create one to get started.",
+            error_message="Failed to load API keys. Check server logs.",
+            setup=partial(_setup_api_keys_table, on_revoke=handle_revoke),
+            sort=_NEWEST_FIRST,
         )
 
         # NiceGUI sends an async page once it returns, so loading here puts
         # the keys into the first HTML.
-        await load_keys()
+        await keys.show_first_page()
