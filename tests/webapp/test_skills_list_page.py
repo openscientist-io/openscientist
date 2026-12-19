@@ -14,14 +14,17 @@ import pytest_asyncio
 from nicegui import ElementFilter, ui
 from nicegui.client import Client
 from nicegui.testing import user_simulation
-from sqlalchemy import delete
+from sqlalchemy import delete, insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth.middleware import _store_authenticated_user, validate_session
-from openscientist.database.models import Session, Skill, User
+from openscientist.database.models import Administrator, Session, Skill, SkillSource, User
+from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE, page_count
 from openscientist.webapp_components.pages.skills_list import skills_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
+from tests.webapp.test_dialogs_prerendered import _fire_table_event
+from tests.webapp.test_jobs_list_page import _until
 
 
 @pytest_asyncio.fixture
@@ -45,25 +48,33 @@ async def skills_reader(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str
         )
         db.add(login)
         await db.commit()
-    yield {"token": login_token, "skill_id": str(skill.id), "category": category}
+    yield {
+        "token": login_token,
+        "skill_id": str(skill.id),
+        "category": category,
+        "user_id": str(user.id),
+    }
     async with AsyncSession(test_engine) as db:
         await db.execute(delete(Skill).where(Skill.id == skill.id))
         await db.execute(delete(User).where(User.id == user.id))
         await db.commit()
 
 
+def _tables(client: Client) -> list[ui.table]:
+    return [e for e in client.elements.values() if isinstance(e, ui.table) and not e.is_deleted]
+
+
 def _sent(client: Client) -> dict[str, Any]:
-    table = next(e for e in client.elements.values() if isinstance(e, ui.table))
     select = next(e for e in client.elements.values() if isinstance(e, ui.select))
     return {
-        "skill_ids": {row["id"] for row in table.rows},
+        "skill_ids": {row["id"] for table in _tables(client) for row in table.rows},
         "categories": list(select.options),
     }
 
 
-def _marked(client: Client, marker: str) -> ui.element:
+def _labels(client: Client) -> list[str]:
     with client:
-        return next(iter(ElementFilter(marker=marker)))
+        return [label.text for label in ElementFilter(kind=ui.label)]
 
 
 def _search_box(client: Client) -> ui.input:
@@ -77,7 +88,6 @@ async def test_the_first_html_already_holds_the_skills_and_categories(
     client, sent = await served_page(skills_reader["token"], skills_page, _sent)
     assert skills_reader["skill_id"] in sent["skill_ids"]
     assert skills_reader["category"] in sent["categories"]
-    assert not _marked(client, "skills-load-error").visible
     assert _search_box(client).visible
 
 
@@ -107,7 +117,7 @@ async def test_a_search_matching_no_skill_keeps_the_box_and_offers_to_clear_it(
         assert browser.client is not None
         search = _search_box(browser.client)
         search.set_value("zzqxnomatch")
-        await browser.should_see("No skills match your search", retries=50)
+        await browser.should_see(NO_MATCH_MESSAGE, retries=50)
         assert search.visible
 
 
@@ -126,7 +136,103 @@ async def test_a_failed_load_says_so_instead_of_an_empty_table(
 
     client, sent = await served_page(skills_reader["token"], build_without_database, _sent)
     assert sent["skill_ids"] == set()
-    error = _marked(client, "skills-load-error")
-    assert error.visible
-    table = next(e for e in client.elements.values() if isinstance(e, ui.table))
-    assert not table.visible
+    assert "Couldn't load the skills. Try again in a moment." in _labels(client)
+    assert _tables(client) == []
+
+
+@pytest_asyncio.fixture
+async def many_skills(
+    skills_reader: dict[str, str], test_engine: AsyncEngine
+) -> AsyncIterator[list[str]]:
+    """The names of 130 enabled skills in a category that sorts after every other."""
+    category = f"zzzz-{uuid4().hex[:8]}"
+    names = [f"Skill {index:03d}" for index in range(130)]
+    async with AsyncSession(test_engine) as db:
+        await db.execute(
+            insert(Skill),
+            [
+                {
+                    "name": name,
+                    "slug": f"{category}-{index}",
+                    "category": category,
+                    "description": name,
+                    "content": "# " + name,
+                    "content_hash": uuid4().hex,
+                }
+                for index, name in enumerate(names)
+            ],
+        )
+        await db.commit()
+    yield names
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(Skill).where(Skill.category == category))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_the_last_page_reaches_skills_past_the_first_hundred(
+    database: Forwarder,
+    skills_reader: dict[str, str],
+    many_skills: list[str],
+    served_page: ServedPage,
+) -> None:
+    client, _ = await served_page(skills_reader["token"], skills_page, lambda c: None)
+    (table,) = _tables(client)
+    total = table.pagination["rowsNumber"]
+    assert total >= len(many_skills) + 1
+    assert len(table.rows) == table.pagination["rowsPerPage"]
+
+    last = page_count(total, table.pagination["rowsPerPage"])
+    await _fire_table_event(table, "request", {"pagination": {"page": last}}, client)
+
+    assert table.rows[-1]["name"] == many_skills[-1]
+    assert "content" not in table.rows[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_category_shows_an_admin_only_its_skills_with_their_source(
+    database: Forwarder,
+    skills_reader: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    category = f"synced-{uuid4().hex[:8]}"
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        source = SkillSource(
+            source_type="github", name="Lab skills", last_synced_at=datetime.now(UTC)
+        )
+        db.add_all([source, Administrator(user_id=UUID(skills_reader["user_id"]))])
+        await db.flush()
+        synced = Skill(
+            name="Synced skill",
+            slug=f"synced-{uuid4().hex[:8]}",
+            category=category,
+            content="# Synced",
+            content_hash=uuid4().hex,
+            source_id=source.id,
+        )
+        db.add(synced)
+        await db.commit()
+    try:
+        client, _ = await served_page(skills_reader["token"], skills_page, lambda c: None)
+        (table,) = _tables(client)
+        select = next(e for e in client.elements.values() if isinstance(e, ui.select))
+
+        with client:
+            select.value = category
+        await _until(lambda: [row["id"] for row in table.rows] == [str(synced.id)])
+        assert table.rows[0]["source"] == "Lab skills (github)"
+        assert table.rows[0]["last_synced"] != "-"
+
+        with client:
+            select.value = skills_reader["category"]
+        await _until(lambda: [row["id"] for row in table.rows] == [skills_reader["skill_id"]])
+        assert table.rows[0]["source"] == "Built-in"
+    finally:
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(Skill).where(Skill.id == synced.id))
+            await db.execute(delete(SkillSource).where(SkillSource.id == source.id))
+            await db.execute(
+                delete(Administrator).where(Administrator.user_id == UUID(skills_reader["user_id"]))
+            )
+            await db.commit()

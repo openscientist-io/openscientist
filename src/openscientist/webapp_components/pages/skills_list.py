@@ -1,154 +1,138 @@
 """Skills list page."""
 
 import logging
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Sequence
+from datetime import datetime
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import func, select
-from sqlalchemy.sql.elements import ColumnElement
+from nicegui.events import ValueChangeEventArguments
+from sqlalchemy import ColumnElement, Select, func, select
 
 from openscientist.auth import get_current_user_id, require_auth
 from openscientist.database.models import Skill, SkillSource
+from openscientist.database.paging import count_rows
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session_ctx
 from openscientist.webapp_components.components.badges import render_skill_name_slot
 from openscientist.webapp_components.components.common import (
     format_relative_time,
     get_category_color,
-    render_empty_state,
-    render_table_search,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.utils import get_event_value
+from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 
 logger = logging.getLogger(__name__)
 
-_SKILL_COLUMNS: list[dict[str, Any]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left", "sortable": True},
+_SKILL_COLUMNS: list[dict[str, str]] = [
+    {"name": "name", "label": "Name", "field": "name", "align": "left"},
     {"name": "category", "label": "Category", "field": "category", "align": "center"},
     {"name": "source", "label": "Source", "field": "source", "align": "left"},
     {"name": "last_synced", "label": "Last Synced", "field": "last_synced", "align": "left"},
 ]
 
+_CATEGORY_SLOT = r"""
+<q-td :props="props">
+    <q-badge :color="props.row.category_color" outline>
+        {{ props.row.category }}
+    </q-badge>
+</q-td>
+"""
 
-def _skill_rows(rows_data: list[tuple[Skill, SkillSource | None]]) -> list[dict[str, Any]]:
+_ListedSkill = tuple[UUID, str, str, str, str | None, str | None, str | None, datetime | None]
+
+
+def _skill_rows(listed: Sequence[_ListedSkill]) -> list[dict[str, object]]:
     """Serialize query rows for skills table."""
-    rows: list[dict[str, Any]] = []
-    for skill, source in rows_data:
-        if source:
-            source_name = source.name
-            source_type = f"({source.source_type})"
-            last_synced = format_relative_time(source.last_synced_at)
-        else:
-            source_name = "Built-in"
-            source_type = ""
+    rows: list[dict[str, object]] = []
+    for skill_id, name, slug, category, description, source_name, source_type, synced in listed:
+        if source_name is None:
+            source = "Built-in"
             last_synced = "-"
-
+        else:
+            source = f"{source_name} ({source_type})"
+            last_synced = format_relative_time(synced)
         rows.append(
             {
-                "id": str(skill.id),
-                "name": skill.name,
-                "slug": skill.slug,
-                "category": skill.category,
-                "category_color": get_category_color(skill.category),
-                "description": skill.description or "",
-                "source": f"{source_name} {source_type}".strip(),
+                "id": str(skill_id),
+                "name": name,
+                "slug": slug,
+                "category": category,
+                "category_color": get_category_color(category),
+                "description": description or "",
+                "source": source,
                 "last_synced": last_synced,
             }
         )
     return rows
 
 
-def _skills_stmt(search: str, category: str | None) -> Any:
-    """Build skill listing query from current filters."""
+def _matching_skills(search: str, category: str | None) -> Select[tuple[UUID]]:
+    """The enabled skills in ``category``, or in any category when None, whose
+    text matches ``search``, every one of them for the empty string."""
     conditions: list[ColumnElement[bool]] = [Skill.is_enabled.is_(True)]
     if category:
         conditions.append(Skill.category == category)
-
     if search:
-        tsquery = func.plainto_tsquery("english", search)
-        conditions.append(Skill.search_vector.op("@@")(tsquery))
-        return (
-            select(Skill, SkillSource)
-            .outerjoin(SkillSource, Skill.source_id == SkillSource.id)
-            .where(*conditions)
-            .order_by(func.ts_rank(Skill.search_vector, tsquery).desc())
-            .limit(100)
+        conditions.append(Skill.search_vector.op("@@")(func.plainto_tsquery("english", search)))
+    return select(Skill.id).where(*conditions)
+
+
+async def _skills_page(
+    user_id: UUID, search: str, category: str | None, offset: int, limit: int
+) -> TablePage:
+    """One page of the matching skills, the best match first for a search, by
+    category and name otherwise, without reading their content."""
+    matching = _matching_skills(search, category)
+    if search:
+        order: tuple[ColumnElement[object], ...] = (
+            func.ts_rank(Skill.search_vector, func.plainto_tsquery("english", search)).desc(),
         )
-
-    return (
-        select(Skill, SkillSource)
+    else:
+        order = ()
+    listed = (
+        select(
+            Skill.id,
+            Skill.name,
+            Skill.slug,
+            Skill.category,
+            Skill.description,
+            SkillSource.name,
+            SkillSource.source_type,
+            SkillSource.last_synced_at,
+        )
         .outerjoin(SkillSource, Skill.source_id == SkillSource.id)
-        .where(*conditions)
-        .order_by(Skill.category, Skill.name)
-        .limit(100)
+        .where(Skill.id.in_(matching))
+        .order_by(*order, Skill.category, Skill.name, Skill.id)
+        .offset(offset)
+        .limit(limit)
     )
-
-
-async def _load_categories() -> list[str]:
-    """Load distinct enabled skill categories for filter dropdown."""
-    user_id = get_current_user_id()
     async with get_session_ctx() as session:
-        await set_current_user(session, UUID(user_id))
-        result = await session.execute(
+        await set_current_user(session, user_id)
+        total = await count_rows(session, matching)
+        page = (await session.execute(listed)).tuples().all()
+    return TablePage(_skill_rows(page), total)
+
+
+async def _load_categories(user_id: UUID) -> list[str]:
+    """Load distinct enabled skill categories for filter dropdown."""
+    async with get_session_ctx() as session:
+        await set_current_user(session, user_id)
+        result = await session.scalars(
             select(Skill.category)
             .where(Skill.is_enabled.is_(True))
             .distinct()
             .order_by(Skill.category)
         )
-    return [row[0] for row in result.all()]
+        return list(result)
 
 
-async def _load_skills(search: str, category: str | None) -> list[dict[str, Any]]:
-    """Load skill rows using current filters."""
-    user_id = get_current_user_id()
-    async with get_session_ctx() as session:
-        await set_current_user(session, UUID(user_id))
-        result = await session.execute(_skills_stmt(search, category))
-    return _skill_rows(list(result.tuples().all()))
-
-
-def _render_no_results(
-    *,
-    empty_container: ui.element,
-    has_search: bool,
-    clear_search: Callable[[], None],
-) -> None:
-    """Render empty-state section for no matching skills."""
-    empty_container.clear()
-    with empty_container:
-        if has_search:
-            with ui.column().classes("w-full items-center py-8"):
-                ui.icon("search_off", size="xl").classes("text-gray-300 mb-4")
-                ui.label("No skills match your search").classes("text-lg text-gray-600")
-                ui.button("Clear search", on_click=clear_search, icon="clear").props(
-                    "flat color=primary"
-                )
-            return
-        render_empty_state("No skills available yet.")
-
-
-def _apply_table_visibility(
-    *,
-    skills_table: ui.table,
-    empty_container: ui.element,
-    rows: list[dict[str, Any]],
-    has_search: bool,
-    clear_search: Callable[[], None],
-) -> None:
-    """Show table rows or empty state depending on query output."""
-    skills_table.rows = rows
-    skills_table.update()
-    skills_table.set_visibility(bool(rows))
-    empty_container.set_visibility(not rows)
-    if rows:
-        return
-    _render_no_results(
-        empty_container=empty_container,
-        has_search=has_search,
-        clear_search=clear_search,
+def _setup_skills_table(table: ui.table) -> None:
+    table.add_slot("body-cell-name", render_skill_name_slot())
+    table.add_slot("body-cell-category", _CATEGORY_SLOT)
+    table.on(
+        "view-skill",
+        lambda e: ui.navigate.to(f"/skill/{e.args['category']}/{e.args['slug']}"),
     )
 
 
@@ -158,96 +142,38 @@ async def skills_page() -> None:
     """Skills list page."""
     ui.page_title("Skills - OpenScientist")
     render_navigator(active_page="skills")
+    current_user_id = get_current_user_id()
+    assert current_user_id is not None
+    user_id = UUID(current_user_id)
+    chosen: list[str | None] = [None]
 
-    state: dict[str, Any] = {"search": "", "category": None, "categories": []}
+    async def load_page(search: str, offset: int, limit: int) -> TablePage:
+        return await _skills_page(user_id, search, chosen[0], offset, limit)
 
     with ui.column().classes("w-full"):
-        with ui.row().classes("w-full gap-4 mb-4 items-end flex-wrap"):
-            search_input = render_table_search(
-                "Search skills by name, description or content", on_search=lambda text: search(text)
-            )
-
-            category_select = ui.select(
-                options=[],
-                label="Category",
-                value=None,
-            ).classes("min-w-48")
-            category_select.props("clearable outlined dense")
-
-        load_error = ui.label().classes("w-full text-negative").mark("skills-load-error")
-        load_error.set_visibility(False)
-        skills_table = ui.table(
+        category_select = ui.select(options=[], label="Category", value=None).classes("min-w-48")
+        category_select.props("clearable outlined dense")
+        skills = PagedTable(
+            load_page,
             columns=_SKILL_COLUMNS,
-            rows=[],
             row_key="id",
-            pagination=10,
-        ).classes("w-full")
-        skills_table.add_slot("body-cell-name", render_skill_name_slot())
-        skills_table.add_slot(
-            "body-cell-category",
-            r"""
-            <q-td :props="props">
-                <q-badge :color="props.row.category_color" outline>
-                    {{ props.row.category }}
-                </q-badge>
-            </q-td>
-            """,
-        )
-        skills_table.on(
-            "view-skill",
-            lambda e: ui.navigate.to(f"/skill/{e.args['category']}/{e.args['slug']}"),
-        )
-        empty_container = ui.column().classes("w-full")
-        empty_container.set_visibility(False)
-
-    def clear_search() -> None:
-        search_input.set_value("")
-
-    async def load_categories() -> None:
-        """Load available categories and refresh category dropdown."""
-        try:
-            categories = await _load_categories()
-            state["categories"] = categories
-            category_select.options = categories
-            category_select.update()
-        except Exception as exc:
-            logger.error("Failed to load categories: %s", exc, exc_info=True)
-
-    async def load_skills() -> None:
-        """Load skills from database with active filters."""
-        try:
-            rows = await _load_skills(state["search"], state["category"])
-            has_skills = bool(rows)
-            if not has_skills and (state["search"] or state["category"]):
-                has_skills = bool(await _load_skills("", None))
-        except Exception as exc:
-            logger.error("Failed to load skills: %s", exc, exc_info=True)
-            load_error.set_text("Couldn't load the skills. Try again in a moment.")
-            load_error.set_visibility(True)
-            skills_table.set_visibility(bool(skills_table.rows))
-            empty_container.set_visibility(False)
-            return
-        load_error.set_visibility(False)
-        search_input.set_visibility(has_skills)
-        _apply_table_visibility(
-            skills_table=skills_table,
-            empty_container=empty_container,
-            rows=rows,
-            has_search=bool(state["search"]) and has_skills,
-            clear_search=clear_search,
+            search_placeholder="Search skills by name, description or content",
+            empty_message="No skills available yet.",
+            error_message="Couldn't load the skills. Try again in a moment.",
+            setup=_setup_skills_table,
+            beside_search=category_select,
         )
 
-    async def search(text: str) -> None:
-        state["search"] = text.strip()
-        await load_skills()
+    async def on_category_change(event: ValueChangeEventArguments) -> None:
+        chosen[0] = event.value
+        await skills.show_first_page()
 
-    async def on_category_change(e: Any) -> None:
-        state["category"] = get_event_value(e)
-        await load_skills()
-
-    category_select.on("update:model-value", on_category_change)
+    category_select.on_value_change(on_category_change)
 
     # NiceGUI sends an async page once it returns, so loading here puts the
-    # skills and categories into the first HTML.
-    await load_categories()
-    await load_skills()
+    # first page of skills and the categories into the first HTML.
+    try:
+        category_select.set_options(await _load_categories(user_id))
+    except Exception as exc:
+        logger.error("Failed to load categories: %s", exc, exc_info=True)
+    await skills.show_first_page()

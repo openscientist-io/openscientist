@@ -12,14 +12,18 @@ import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
 from nicegui.testing import user_simulation
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, APIKey, Session, User
-from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE
+from openscientist.webapp_components.components.paged_table import (
+    NO_MATCH_MESSAGE,
+    ROWS_PER_PAGE_OPTIONS,
+)
 from openscientist.webapp_components.pages.api_keys import api_keys_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
+from tests.webapp.test_dialogs_prerendered import _fire_table_event
 
 
 @pytest_asyncio.fixture
@@ -120,7 +124,7 @@ async def test_demoted_admin_cannot_use_open_api_keys_page(
 ) -> None:
     from uuid import UUID
 
-    from openscientist.webapp_components.pages.api_keys import _query_api_keys, _revoke_key
+    from openscientist.webapp_components.pages.api_keys import _api_key_page, _revoke_key
 
     client, _ = await served_page(key_holders["admin_token"], api_keys_page, _key_ids)
     async with AsyncSession(test_engine) as db:
@@ -132,7 +136,7 @@ async def test_demoted_admin_cannot_use_open_api_keys_page(
         await db.execute(delete(Administrator).where(Administrator.user_id == login.user_id))
         await db.commit()
     with client:
-        assert await _query_api_keys("", True, admin_id) == []
+        assert await _api_key_page(admin_id, True, search="", offset=0, limit=10) is None
         assert not await _revoke_key(key_holders["user_key"], admin_id, True)
     async with AsyncSession(test_engine) as db:
         key = await db.get(APIKey, UUID(key_holders["user_key"]))
@@ -221,3 +225,33 @@ async def test_revoking_a_key_keeps_the_users_other_keys_listed(
             str(row["id"]): row for table in browser.find(ui.table).elements for row in table.rows
         }
         assert str(spare.id) in rows
+
+
+@pytest.mark.asyncio
+async def test_a_key_holder_pages_through_keys_in_the_order_clicked(
+    database: Forwarder,
+    key_holders: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    names = [f"key-{index:02d}" for index in range(60)]
+    async with AsyncSession(test_engine) as db:
+        await db.execute(
+            insert(APIKey),
+            [
+                {"user_id": UUID(key_holders["user_id"]), "name": name, "key_hash": uuid4().hex}
+                for name in names
+            ],
+        )
+        await db.commit()
+
+    client, sent = await served_page(key_holders["user_token"], api_keys_page, _key_ids)
+    table = next(e for e in client.elements.values() if isinstance(e, ui.table))
+    assert len(sent) == table.pagination["rowsPerPage"] == ROWS_PER_PAGE_OPTIONS[0]
+    assert table.pagination["rowsNumber"] == len(names) + 1
+
+    for page in (1, 3):
+        pagination = {"page": page, "rowsPerPage": 25, "sortBy": "name", "descending": False}
+        await _fire_table_event(table, "request", {"pagination": pagination}, client)
+
+    assert [row["name"] for row in table.rows] == [*names[50:], "user-script"]
