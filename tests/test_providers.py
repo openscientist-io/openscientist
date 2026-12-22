@@ -1,13 +1,12 @@
 """Tests for providers factory and base provider."""
 
 import os
-from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from openscientist.exceptions import ProviderError
-from openscientist.providers import get_provider, provider_class, provider_ids
+from openscientist.providers import provider_class, provider_for, provider_ids
 from openscientist.providers.anthropic import AnthropicProvider
 from openscientist.providers.base import CostInfo, Provider
 from openscientist.providers.bedrock import BedrockProvider
@@ -15,6 +14,7 @@ from openscientist.providers.cborg import CborgProvider
 from openscientist.providers.foundry import FoundryProvider
 from openscientist.providers.vertex import VertexProvider
 from openscientist.settings import clear_settings_cache, get_settings
+from tests.helpers import inert_provider_settings
 
 # ─── Concrete stub for testing the Provider base ──────────────────────
 
@@ -31,7 +31,7 @@ class StubProvider(Provider):
         self._cost_info = cost_info
         self._required_errors = required_errors or []
         self._optional_warnings = optional_warnings or []
-        super().__init__()
+        super().__init__(inert_provider_settings())
 
     @property
     def id(self) -> str:
@@ -78,7 +78,7 @@ class TestGetProvider:
         },
     )
     def test_cborg_provider(self):
-        provider = get_provider()
+        provider = provider_for(get_settings().provider)
         assert provider.display_name.lower() == "cborg"
 
     def test_vertex_provider(self, tmp_path):
@@ -94,7 +94,7 @@ class TestGetProvider:
                 "CLOUD_ML_REGION": "us-east5",
             },
         ):
-            provider = get_provider()
+            provider = provider_for(get_settings().provider)
             assert "vertex" in provider.display_name.lower()
 
     @patch.dict(
@@ -108,13 +108,13 @@ class TestGetProvider:
     )
     def test_bedrock_provider(self):
         """Bedrock provider initializes with valid AWS config."""
-        provider = get_provider()
+        provider = provider_for(get_settings().provider)
         assert "bedrock" in provider.display_name.lower()
 
     @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "unknown_provider"})
     def test_unknown_provider_raises(self):
         with pytest.raises(ValueError, match="Unknown provider"):
-            get_provider()
+            provider_for(get_settings().provider)
 
 
 class TestAgentBackendForProvider:
@@ -126,26 +126,29 @@ class TestAgentBackendForProvider:
         from openscientist.agent.base import AgentBackend
         from openscientist.agent.factory import agent_class_for_provider_id
 
-        assert agent_class_for_provider_id("openai").backend is AgentBackend.CODEX
-        assert agent_class_for_provider_id("azure-openai").backend is AgentBackend.CODEX
+        assert agent_class_for_provider_id("openai", "auto").backend is AgentBackend.CODEX
+        assert agent_class_for_provider_id("azure-openai", "auto").backend is AgentBackend.CODEX
         # Ollama, vLLM and llama.cpp are OpenAI-wire but not Codex backends, so
         # omp is their only harness.
-        assert agent_class_for_provider_id("ollama").backend is AgentBackend.OMP
-        assert agent_class_for_provider_id("vllm").backend is AgentBackend.OMP
-        assert agent_class_for_provider_id("llamacpp").backend is AgentBackend.OMP
+        assert agent_class_for_provider_id("ollama", "auto").backend is AgentBackend.OMP
+        assert agent_class_for_provider_id("vllm", "auto").backend is AgentBackend.OMP
+        assert agent_class_for_provider_id("llamacpp", "auto").backend is AgentBackend.OMP
 
     def test_claude_compatible_providers_map_to_claude_code(self):
         from openscientist.agent.base import AgentBackend
         from openscientist.agent.factory import agent_class_for_provider_id
 
         for pid in ("anthropic", "cborg", "vertex", "bedrock", "foundry"):
-            assert agent_class_for_provider_id(pid).backend is AgentBackend.CLAUDE_CODE
+            assert agent_class_for_provider_id(pid, "auto").backend is AgentBackend.CLAUDE_CODE
 
     def test_unknown_provider_defaults_to_claude_code(self):
         from openscientist.agent.base import AgentBackend
         from openscientist.agent.factory import agent_class_for_provider_id
 
-        assert agent_class_for_provider_id("does-not-exist").backend is AgentBackend.CLAUDE_CODE
+        assert (
+            agent_class_for_provider_id("does-not-exist", "auto").backend
+            is AgentBackend.CLAUDE_CODE
+        )
 
 
 class TestProviderInit:
@@ -252,7 +255,7 @@ class TestCheckProviderConfig:
 
 
 class TestGetProviderAllNames:
-    """Tests for get_provider() with each valid provider name."""
+    """Tests for provider_for(get_settings().provider) with each valid provider name."""
 
     def setup_method(self):
         clear_settings_cache()
@@ -265,7 +268,7 @@ class TestGetProviderAllNames:
         {"OPENSCIENTIST_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-test"},
     )
     def test_anthropic(self):
-        provider = get_provider()
+        provider = provider_for(get_settings().provider)
         assert provider.display_name == "Anthropic"
 
     @patch.dict(
@@ -277,7 +280,7 @@ class TestGetProviderAllNames:
         },
     )
     def test_cborg(self):
-        provider = get_provider()
+        provider = provider_for(get_settings().provider)
         assert provider.display_name == "CBORG"
 
     @patch.dict(
@@ -290,7 +293,7 @@ class TestGetProviderAllNames:
         },
     )
     def test_bedrock(self):
-        provider = get_provider()
+        provider = provider_for(get_settings().provider)
         assert provider.display_name == "AWS Bedrock"
 
     def test_vertex(self, tmp_path):
@@ -306,13 +309,13 @@ class TestGetProviderAllNames:
                 "CLOUD_ML_REGION": "us-east5",
             },
         ):
-            provider = get_provider()
+            provider = provider_for(get_settings().provider)
             assert provider.display_name == "Vertex AI"
 
     @patch.dict(os.environ, {"OPENSCIENTIST_PROVIDER": "unknown_xyz"})
     def test_unknown_raises_with_valid_options(self):
         with pytest.raises(ValueError, match="Valid options"):
-            get_provider()
+            provider_for(get_settings().provider)
 
 
 class TestProviderEnvironmentSwitching:
@@ -372,32 +375,27 @@ class TestProviderEnvironmentSwitching:
     @pytest.mark.parametrize(
         (
             "provider_cls",
-            "settings_patch_target",
             "settings_factory_name",
             "expects_bedrock_flag",
         ),
         [
             (
                 AnthropicProvider,
-                "openscientist.providers.anthropic.get_settings",
                 "_anthropic_settings",
                 False,
             ),
             (
                 CborgProvider,
-                "openscientist.providers.cborg.get_settings",
                 "_cborg_settings",
                 False,
             ),
             (
                 VertexProvider,
-                "openscientist.providers.vertex.get_settings",
                 "_vertex_settings",
                 False,
             ),
             (
                 BedrockProvider,
-                "openscientist.providers.bedrock.get_settings",
                 "_bedrock_settings",
                 True,
             ),
@@ -406,37 +404,17 @@ class TestProviderEnvironmentSwitching:
     def test_switching_away_from_foundry_clears_foundry_flag(
         self,
         provider_cls: type[AnthropicProvider | CborgProvider | VertexProvider | BedrockProvider],
-        settings_patch_target: str,
         settings_factory_name: str,
         expects_bedrock_flag: bool,
     ) -> None:
         with patch.dict(os.environ, {}, clear=True):
-            with patch(
-                "openscientist.providers.foundry.get_settings",
-                return_value=self._foundry_settings(),
-            ):
-                FoundryProvider().setup_environment()
+            FoundryProvider((self._foundry_settings()).provider).setup_environment()
 
             assert os.environ.get("CLAUDE_CODE_USE_FOUNDRY") == "1"
 
             settings_factory = getattr(self, settings_factory_name)
-            patchers = [patch(settings_patch_target, return_value=settings_factory())]
-            if provider_cls is VertexProvider:
-                patchers.append(
-                    patch("openscientist.providers.vertex.os.path.exists", return_value=True)
-                )
-            # The base reads the shared settings for the model warning.
-            if provider_cls in (AnthropicProvider, CborgProvider):
-                patchers.append(
-                    patch(
-                        "openscientist.providers.base.get_settings", return_value=settings_factory()
-                    )
-                )
-
-            with ExitStack() as stack:
-                for patcher in patchers:
-                    stack.enter_context(patcher)
-                provider_cls().setup_environment()
+            with patch("openscientist.providers.vertex.os.path.exists", return_value=True):
+                provider_cls(settings_factory().provider).setup_environment()
 
             assert "CLAUDE_CODE_USE_FOUNDRY" not in os.environ
             if expects_bedrock_flag:
@@ -446,15 +424,10 @@ class TestProviderEnvironmentSwitching:
 def test_base_provider_does_not_resolve_context_window_app_side() -> None:
     """Only self-hosted providers probe a live server, so the base (and hosted
     providers) inject no window at launch."""
-    from types import SimpleNamespace
-
     stub = StubProvider()
     assert stub.probe_context_window() is None
-    with patch(
-        "openscientist.providers.base.get_settings",
-        return_value=SimpleNamespace(provider=SimpleNamespace(model_context_tokens=None)),
-    ):
-        assert stub.prelaunch_model_context_env() == {}
+    stub.settings.model_context_tokens = None
+    assert stub.prelaunch_model_context_env() == {}
 
 
 # ─── live_check dispatch ─────────────────────────────────────────────────────
@@ -555,7 +528,7 @@ def test_proxied_container_env_excludes_every_real_credential(
     if provider_id in ("vllm", "llamacpp", "azure-openai"):
         monkeypatch.setenv("OPENSCIENTIST_MODEL", "served-model")
     _keep_one_alternative(monkeypatch, provider_id, keep)
-    provider = get_provider()
+    provider = provider_for(get_settings().provider)
     if proxy_mode == "no-route":
         monkeypatch.setattr(provider, "proxy_env_overrides", lambda **kwargs: {})
     elif proxy_mode == "credential-override":
@@ -584,7 +557,7 @@ def test_proxied_anthropic_credentials_reach_both_harnesses(
 ):
     monkeypatch.setenv("OPENSCIENTIST_PROVIDER", provider_id)
     _keep_one_alternative(monkeypatch, provider_id, 1 if oauth_only else 0)
-    provider = get_provider()
+    provider = provider_for(get_settings().provider)
     proxy = "http://proxy:8081"
     env = provider.proxied_container_env(proxy_base_url=proxy, placeholder="job-placeholder")
     assert env[container_key] == "job-placeholder"
@@ -593,7 +566,7 @@ def test_proxied_anthropic_credentials_reach_both_harnesses(
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     clear_settings_cache()
-    env.update(get_provider().harness_env(proxy=proxy))
+    env.update(provider_for(get_settings().provider).harness_env(proxy=proxy))
     assert env[harness_key] == "job-placeholder"
     for secret in provider_credentials.values():
         assert all(secret not in value for value in env.values()), env

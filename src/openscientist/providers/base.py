@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, TypedDict
 from pydantic import ValidationError
 
 from openscientist.models import ModelProfile, default_model_profile, probed_model_profile
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 from . import pricing
 from ._env_cleanup import clear_env_vars, clear_provider_mode_flags
@@ -348,7 +348,8 @@ class Provider(abc.ABC):
     proxied_env_condition_key: ClassVar[str | None] = None
     proxied_env_strip_keys: ClassVar[tuple[str, ...]] = ()
 
-    def __init__(self) -> None:
+    def __init__(self, settings: ProviderSettings) -> None:
+        self.settings = settings
         errors = self.validate_required_config()
         if errors:
             raise ValueError(
@@ -383,9 +384,9 @@ class Provider(abc.ABC):
                 "to the provider's human-facing name."
             )
 
-    @abc.abstractmethod
     def validate_required_config(self) -> list[str]:
-        """Config errors raised at construction. Forwards to ``config_errors``."""
+        """Config errors raised at construction."""
+        return self.config_errors(self.settings)
 
     @classmethod
     def config_errors(cls, provider: ProviderSettings) -> list[str]:
@@ -521,7 +522,7 @@ class Provider(abc.ABC):
         per run off the event loop (``AbstractAgent.warm_model_profile``). A pinned
         window skips the fetch.
         """
-        override = get_settings().provider.model_context_tokens
+        override = self.settings.model_context_tokens
         catalog = None if override else pricing._get_litellm_pricing()
         return default_model_profile(self.effective_model_name(), override, catalog)
 
@@ -534,7 +535,7 @@ class Provider(abc.ABC):
         because the proxied container cannot probe a root path like llama.cpp's ``/props``.
         Empty only when nothing is pinned and the provider does not probe.
         """
-        pinned = get_settings().provider.model_context_tokens
+        pinned = self.settings.model_context_tokens
         if pinned is not None:
             # Pass the pin on rather than skip it. The container resolves the
             # window on its own side, so skipping it left the container probing
@@ -576,7 +577,7 @@ class Provider(abc.ABC):
     def airgap_egress(self) -> AirgapPosture:
         """Air-gapped egress posture for the active config, read by the firewall
         and proxy-start. Pure, no network."""
-        return type(self).airgap_posture(get_settings().provider)
+        return type(self).airgap_posture(self.settings)
 
     @classmethod
     def airgap_posture(cls, provider: ProviderSettings) -> AirgapPosture:
@@ -599,7 +600,7 @@ class Provider(abc.ABC):
         placeholder: str,
     ) -> dict[str, str]:
         """Job-container provider env with LLM traffic routed through the proxy."""
-        env = get_settings().provider.get_container_env_vars()
+        env = self.settings.get_container_env_vars()
         overrides = self.proxy_env_overrides(proxy_base_url=proxy_base_url, placeholder=placeholder)
         env.update(overrides)
         for key in self.credential_env_keys:
@@ -718,10 +719,10 @@ class ClaudeCompatible(Provider, abc.ABC):
 
     def claude_model_name(self) -> str:
         """Model name to pass to ClaudeAgentOptions.model."""
-        return get_settings().provider.model or self.default_claude_model
+        return self.settings.model or self.default_claude_model
 
     def _validate_optional_config(self) -> list[str]:
-        if not get_settings().provider.model:
+        if not self.settings.model:
             return [f"OPENSCIENTIST_MODEL not set (will use {self.default_claude_model})"]
         return []
 
@@ -795,10 +796,10 @@ class SelfHostedOpenAiWire(OpenAiWireCompatible, abc.ABC):
         )
 
     def _base_url(self) -> str:
-        return self._base_url_of(get_settings().provider)
+        return self._base_url_of(self.settings)
 
     def _api_key(self) -> str | None:
-        return self._api_key_of(get_settings().provider)
+        return self._api_key_of(self.settings)
 
     @classmethod
     def container_env(cls, provider: ProviderSettings) -> dict[str, str]:
@@ -814,9 +815,6 @@ class SelfHostedOpenAiWire(OpenAiWireCompatible, abc.ABC):
             return super().harness_env(proxy=proxy)
         # OpenAI clients require a non-empty key, so a keyless server gets a dummy.
         return {"OPENAI_BASE_URL": self._base_url(), "OPENAI_API_KEY": self._api_key() or self.id}
-
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
 
     @classmethod
     def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
@@ -862,7 +860,7 @@ class SelfHostedOpenAiWire(OpenAiWireCompatible, abc.ABC):
         return self._base_url(), self._api_key()
 
     def effective_model_name(self) -> str | None:
-        return get_settings().provider.model or None
+        return self.settings.model or None
 
     def probe_context_window(self) -> int | None:
         # Probe the real server directly, since the proxy cannot forward a root /props.
@@ -877,7 +875,7 @@ class SelfHostedOpenAiWire(OpenAiWireCompatible, abc.ABC):
         base_url, key = self._endpoint()
         return probed_model_profile(
             model_id=self.effective_model_name(),
-            override=get_settings().provider.model_context_tokens,
+            override=self.settings.model_context_tokens,
             probe=lambda mid: self._probe_context_tokens(base_url, mid, key),
             server_name=self.server_name,
             provider_logger=logging.getLogger(type(self).__module__),

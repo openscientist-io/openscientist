@@ -354,7 +354,7 @@ async def _build_chat_request(
 ) -> dict[str, str | None]:
     """Build the web-side chat request with writing rules after the history."""
     from openscientist.agent.factory import agent_class_for_provider
-    from openscientist.providers import get_provider
+    from openscientist.providers import provider_for
 
     history = await get_chat_history(session, job_id, limit=10)
 
@@ -407,11 +407,11 @@ Be concise, accurate, and cite specific papers or findings when relevant. Focus 
     prompt_parts.append(f"User: {message}")
     prompt = "\n".join(prompt_parts)
 
-    provider = get_provider()
+    provider = provider_for(get_settings().provider)
     agent_cls = agent_class_for_provider(provider)
     return {
         "system_prompt": agent_cls.chat_system_prompt(system_prompt),
-        "model_override": agent_cls.chat_model_override(),
+        "model_override": agent_cls.chat_model_override(provider),
         "prompt": prompt,
         "knowledge_state": knowledge_state,
     }
@@ -486,7 +486,7 @@ async def run_chat_turn_async(job_dir: Path, chat_turn: str, job_id: str) -> dic
     from openscientist.agent.base import AgentConfig
     from openscientist.agent.factory import build_agent
     from openscientist.orchestrator.discovery import _finalize_executor
-    from openscientist.providers import get_provider
+    from openscientist.providers import provider_for
 
     job_dir = Path(job_dir)
     request_path, response_path = _chat_turn_files(job_dir, chat_turn)
@@ -497,7 +497,7 @@ async def run_chat_turn_async(job_dir: Path, chat_turn: str, job_id: str) -> dic
         model_override=request.get("model_override"),
         chat=True,
     )
-    executor = build_agent(config, get_provider())
+    executor = build_agent(config, provider_for(get_settings().provider))
     executor.apply_runtime_environment()
 
     response: dict[str, str] = {}

@@ -24,7 +24,7 @@ from openscientist.providers.base import (
     _completion_live_check,
     month_start,
 )
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 from ._env_cleanup import VERTEX_PROVIDER_ENV_VARS, clear_empty_env_vars
 
@@ -200,9 +200,6 @@ class FoundryProvider(ClaudeCompatible):
         # Deployment names are user-defined Azure identifiers, so no pattern.
         return None
 
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
-
     @classmethod
     def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
         errors = []
@@ -303,10 +300,10 @@ class FoundryProvider(ClaudeCompatible):
 
     def claude_sdk_env(self) -> dict[str, str]:
         """Foundry routing/auth env for the claude-agent-sdk CLI (its container env)."""
-        return type(self).container_env(get_settings().provider)
+        return type(self).container_env(self.settings)
 
     def llm_upstream(self) -> LlmUpstream | None:
-        p = get_settings().provider
+        p = self.settings
         if not (p.anthropic_foundry_base_url or p.anthropic_foundry_resource):
             return None
         signing: UpstreamSigning = (
@@ -317,7 +314,7 @@ class FoundryProvider(ClaudeCompatible):
         return LlmUpstream(self._resolve_base_url(), signing)
 
     def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
-        p = get_settings().provider
+        p = self.settings
         if not (p.anthropic_foundry_base_url or p.anthropic_foundry_resource):
             return {}
         return {
@@ -345,7 +342,7 @@ class FoundryProvider(ClaudeCompatible):
         Bearer``, which the proxy already accepts, so the placeholder needs no
         special handling.
         """
-        p = get_settings().provider
+        p = self.settings
         if not (p.anthropic_foundry_base_url or p.anthropic_foundry_resource):
             return {}
         return {
@@ -355,21 +352,20 @@ class FoundryProvider(ClaudeCompatible):
 
     def _validate_optional_config(self) -> list[str]:
         warnings = []
-        settings = get_settings()
 
-        if not settings.provider.anthropic_default_sonnet_model:
+        if not self.settings.anthropic_default_sonnet_model:
             warnings.append(
                 "ANTHROPIC_DEFAULT_SONNET_MODEL not set "
                 "(will use default deployment name 'claude-sonnet-4-5')"
             )
 
-        if not settings.provider.anthropic_default_haiku_model:
+        if not self.settings.anthropic_default_haiku_model:
             warnings.append(
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL not set "
                 "(will use default deployment name 'claude-haiku-4-5')"
             )
 
-        if not settings.provider.anthropic_default_opus_model:
+        if not self.settings.anthropic_default_opus_model:
             warnings.append(
                 "ANTHROPIC_DEFAULT_OPUS_MODEL not set "
                 "(will use default deployment name 'claude-opus-4-6')"
@@ -399,8 +395,7 @@ class FoundryProvider(ClaudeCompatible):
         ]
         clear_empty_env_vars(logger, empty_vars_to_clear)
 
-        settings = get_settings()
-        auth_method = "API key" if settings.provider.anthropic_foundry_api_key else "Entra ID"
+        auth_method = "API key" if self.settings.anthropic_foundry_api_key else "Entra ID"
         logger.info("Azure Foundry provider initialized (using %s authentication)", auth_method)
 
     @staticmethod
@@ -410,11 +405,10 @@ class FoundryProvider(ClaudeCompatible):
 
     def _resolve_base_url(self) -> str:
         """Resolve Foundry base URL from explicit URL or resource name."""
-        settings = get_settings()
-        if settings.provider.anthropic_foundry_base_url:
-            return settings.provider.anthropic_foundry_base_url
-        if settings.provider.anthropic_foundry_resource:
-            return self._build_base_url_from_resource(settings.provider.anthropic_foundry_resource)
+        if self.settings.anthropic_foundry_base_url:
+            return self.settings.anthropic_foundry_base_url
+        if self.settings.anthropic_foundry_resource:
+            return self._build_base_url_from_resource(self.settings.anthropic_foundry_resource)
         raise ValueError(
             "Azure Foundry endpoint not configured. Set ANTHROPIC_FOUNDRY_BASE_URL "
             "or ANTHROPIC_FOUNDRY_RESOURCE."
@@ -429,7 +423,7 @@ class FoundryProvider(ClaudeCompatible):
         has a 1–3 day lag in Azure.
         """
         now = datetime.now(UTC)
-        provider = get_settings().provider
+        provider = self.settings
         subscription_id = provider.azure_subscription_id
         tenant_id = provider.azure_tenant_id
         client_id = provider.azure_client_id

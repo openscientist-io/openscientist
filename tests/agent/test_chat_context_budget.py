@@ -93,7 +93,7 @@ def isolated_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "DISABLE_AUTOUPDATER",
     ):
         monkeypatch.setenv(name, "1")
-    monkeypatch.setattr("openscientist.providers.get_provider", StubClaudeProvider)
+    monkeypatch.setattr("openscientist.providers.provider_for", StubClaudeProvider)
 
 
 def _bytes(value: object) -> int:

@@ -33,7 +33,6 @@ from openscientist.job_container.identity import (
     apply_job_ownership,
 )
 from openscientist.providers.base import LLM_PROXY_URL_ENV, Provider
-from openscientist.settings import get_settings
 from openscientist.transcript import OMP, TranscriptEntry
 
 if TYPE_CHECKING:
@@ -205,8 +204,9 @@ class OmpAgent(AbstractAgent[Provider]):
         the prompt anyway when the tools server misses its startup wait, and the
         turn runs on built-ins alone.
         """
-        provider_settings = get_settings().provider
-        env = super()._subprocess_env(self._job_dir(), provider_settings.get_container_env_vars())
+        env = super()._subprocess_env(
+            self._job_dir(), self._provider.settings.get_container_env_vars()
+        )
 
         # Declare a self-hosted model to omp. Its built-in catalog knows hosted
         # APIs only, so without this omp cannot resolve --model and fails with
