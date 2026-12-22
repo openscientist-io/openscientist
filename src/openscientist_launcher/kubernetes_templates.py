@@ -3,6 +3,7 @@ as the Docker templates."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -37,7 +38,8 @@ _JOBS_VOLUME = "jobs"
 
 
 def _resources(memory_mib: int, cpu: float) -> dict[str, dict[str, str]]:
-    quantities = {"memory": f"{memory_mib}Mi", "cpu": f"{round(cpu * 1000)}m"}
+    # The kubelet reads a zero CPU limit as no limit at all.
+    quantities = {"memory": f"{memory_mib}Mi", "cpu": f"{math.ceil(cpu * 1000)}m"}
     return {"requests": quantities, "limits": dict(quantities)}
 
 

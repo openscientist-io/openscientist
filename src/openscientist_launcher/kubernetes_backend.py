@@ -145,6 +145,15 @@ def _job_finished(job: Obj) -> bool:
     )
 
 
+def _disrupted(pod: Obj) -> bool:
+    """Ended by its kubelet, evicted under node pressure or stopped for a node shutdown."""
+    status = pod.get("status", {})
+    return status.get("reason") == "Evicted" or any(
+        condition.get("type") == "DisruptionTarget" and condition.get("status") == "True"
+        for condition in status.get("conditions", [])
+    )
+
+
 def classify(job: Obj, pod: Obj | None, now: datetime, pending_timeout_seconds: int) -> Observed:
     """The run's phase. A suspended Job only ever results from the launcher
     ending a run that had not started, so it counts as dead even while its
@@ -161,7 +170,7 @@ def classify(job: Obj, pod: Obj | None, now: datetime, pending_timeout_seconds: 
         phase = pod.get("status", {}).get("phase")
         if phase in {"Succeeded", "Failed"}:
             terminated = _container_state(pod, "terminated")
-            if terminated is None:
+            if terminated is None or _disrupted(pod):
                 return Observed(Phase.DEAD)
             return Observed(Phase.EXITED, int(terminated["exitCode"]))
         if _job_finished(job):
@@ -181,6 +190,10 @@ def classify(job: Obj, pod: Obj | None, now: datetime, pending_timeout_seconds: 
     if age > pending_timeout_seconds:
         return Observed(Phase.OVERDUE)
     return Observed(Phase.CREATED)
+
+
+def _uid(job: Obj) -> str:
+    return str(job["metadata"]["uid"])
 
 
 def _newest(pods: list[Obj]) -> Obj | None:
@@ -232,7 +245,7 @@ def _body(
     """One API call's raw answer, a status in ``absent`` raising the uniform 404."""
     with _translated(absent):
         response = call(*args, _preload_content=False, _request_timeout=_REQUEST_TIMEOUT, **kwargs)
-    data: bytes = response.data
+        data: bytes = response.data
     return data
 
 
@@ -342,6 +355,9 @@ class KubernetesBackend:
         job = self._job(name)
         pods = self._pods(job)
         pod = _newest(pods["items"])
+        if pod is None:
+            # A pod removed after the first read is already counted on the Job.
+            job = self._job(name)
         observed = classify(job, pod, datetime.now(UTC), self.runtime.pending_timeout_seconds)
         for phase, ended, outcome in (
             (Phase.OVERDUE, ENDED_PENDING_TIMEOUT, Phase.DEAD),
@@ -390,7 +406,7 @@ class KubernetesBackend:
     def _image_of(job: Obj) -> str:
         return str(job["spec"]["template"]["spec"]["containers"][0]["image"])
 
-    def _settled(self, name: str, seconds: float) -> tuple[Obj | None, Observed]:
+    def _settled(self, name: str, seconds: float) -> tuple[Obj, Obj | None, Observed]:
         """Wait up to ``seconds`` for the run to end. IMAGE_MISSING raises."""
         deadline = time.monotonic() + seconds
         while True:
@@ -398,10 +414,10 @@ class KubernetesBackend:
             if observed.phase is Phase.IMAGE_MISSING:
                 raise image_missing(self._image_of(job))
             if observed.phase in {Phase.EXITED, Phase.DEAD}:
-                return pod, observed
+                return job, pod, observed
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return pod, observed
+                return job, pod, observed
             self._await_pod_event(job, version, remaining)
 
     def _log(self, pod: Obj | None, observed: Observed) -> str:
@@ -472,7 +488,8 @@ class KubernetesBackend:
             except ApiError:
                 logger.exception("Cannot stop Job %s for the jobs filesystem reserve", name)
                 continue
-            ended.append(name)
+            # By uid, since agent Job names repeat for every run of a job.
+            ended.append(_uid(job))
         return ended
 
     def _delete(self, name: str, propagation: str = "Foreground") -> None:
@@ -546,7 +563,7 @@ class KubernetesBackend:
                 self._delete(name, propagation="Background")
             except ApiError as exc:
                 logger.warning("Cannot delete agent Job %s: %s", name, exc.message)
-            self._storage.forget(name)
+            self._storage.forget(_uid(job))
             raise
         return {"id": name, "short_id": name, "name": name, "status": "created"}
 
@@ -556,8 +573,8 @@ class KubernetesBackend:
         job = self._create(_templated(lambda: executor_job(self.cfg, self.runtime, req)))
         name = str(job["metadata"]["name"])
         try:
-            pod, observed = self._settled(name, req.timeout_seconds)
-            self._storage.raise_if_stopped(name)
+            _settled_job, pod, observed = self._settled(name, req.timeout_seconds)
+            self._storage.raise_if_stopped(_uid(job))
             if observed.ended == ENDED_PENDING_TIMEOUT:
                 raise runtime_error(
                     RuntimeError(
@@ -573,11 +590,11 @@ class KubernetesBackend:
             except ApiError as exc:
                 if exc.status != 404:
                     logger.warning("Cannot delete executor Job %s: %s", name, exc.message)
-            self._storage.forget(name)
+            self._storage.forget(_uid(job))
 
     def inspect(self, ref: str) -> State:
-        self._storage.raise_if_stopped(ref)
         job, _pod, observed, _version = self._observe(ref)
+        self._storage.raise_if_stopped(_uid(job))
         if observed.phase is Phase.IMAGE_MISSING:
             raise image_missing(self._image_of(job))
         return {"status": _STATUS[observed.phase], "exit_code": observed.exit_code}
@@ -596,19 +613,19 @@ class KubernetesBackend:
             self._settled(ref, AGENT_GRACE_SECONDS + _SETTLE_SECONDS)
 
     def remove(self, ref: str) -> None:
-        self._job(ref)
+        uid = _uid(self._job(ref))
         self._delete_until_gone(ref)
-        self._storage.forget(ref)
+        self._storage.forget(uid)
 
     def logs(self, ref: str) -> str:
         _job, pod, observed, _version = self._observe(ref)
         return self._log(pod, observed)
 
     def wait(self, ref: str, timeout_seconds: int) -> WaitOutcome:
-        _pod, observed = self._settled(ref, timeout_seconds)
+        job, _pod, observed = self._settled(ref, timeout_seconds)
         if observed.phase not in {Phase.EXITED, Phase.DEAD}:
             return {"exit_code": None, "timeout": True}
-        self._storage.raise_if_stopped(ref)
+        self._storage.raise_if_stopped(_uid(job))
         return {"exit_code": observed.exit_code, "timeout": False}
 
     def stats(self, ref: str) -> Stats:

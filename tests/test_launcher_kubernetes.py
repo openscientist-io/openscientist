@@ -109,9 +109,20 @@ def _claim_mounts(pod: dict[str, Any]) -> list[tuple[str, str, bool]]:
 
 class TestConfiguration:
     @pytest.mark.parametrize("key", ["AGENT_IMAGE", "EXECUTOR_IMAGE"])
-    def test_an_image_by_tag_is_refused(self, jobs_root: Path, key: str) -> None:
+    @pytest.mark.parametrize(
+        "image",
+        ["registry.example/image:latest", f"registry.example/image@{AGENT_DIGEST}\n"],
+        ids=["by-tag", "trailing-newline"],
+    )
+    def test_an_image_not_by_digest_is_refused(self, jobs_root: Path, key: str, image: str) -> None:
         with pytest.raises(ConfigError, match=key):
-            _config(jobs_root, **{key: "registry.example/image:latest"})
+            _config(jobs_root, **{key: image})
+
+    def test_the_pending_bound_has_no_default(self, jobs_root: Path) -> None:
+        env = _env(jobs_root)
+        del env["JOBS_PENDING_TIMEOUT_SECONDS"]
+        with pytest.raises(ConfigError, match="JOBS_PENDING_TIMEOUT_SECONDS"):
+            LauncherConfig.from_env(env)
 
     @pytest.mark.parametrize(
         ("key", "value"),
@@ -121,6 +132,10 @@ class TestConfiguration:
             ("JOBS_PENDING_TIMEOUT_SECONDS", "0"),
             ("LAUNCHER_INSTANCE_ID", "a" * 64),
             ("LAUNCHER_INSTANCE_ID", "team/launcher"),
+            # A value read from a file-made Secret or a YAML block keeps its newline.
+            ("JOBS_NAMESPACE", "openscientist-jobs\n"),
+            ("JOBS_CLAIM", "jobs\n"),
+            ("LAUNCHER_INSTANCE_ID", "test\n"),
         ],
     )
     def test_malformed_settings_are_refused(self, jobs_root: Path, key: str, value: str) -> None:
@@ -158,7 +173,10 @@ class TestAgentJob:
         assert job["spec"]["backoffLimit"] == 0
         assert pod["restartPolicy"] == "Never"
         assert pod["activeDeadlineSeconds"] == 600
+        assert pod["terminationGracePeriodSeconds"] == 10
         assert pod["automountServiceAccountToken"] is False
+        assert pod["enableServiceLinks"] is False
+        assert pod["securityContext"] == {"seccompProfile": {"type": "RuntimeDefault"}}
         security = pod["containers"][0]["securityContext"]
         assert security["allowPrivilegeEscalation"] is False
         assert security["readOnlyRootFilesystem"] is True
@@ -238,6 +256,16 @@ class TestExecutorJob:
         env = {item["name"]: item["value"] for item in pod["containers"][0]["env"]}
         assert env["OPENSCIENTIST_FIREWALL_MODE"] == "airgap"
 
+    def test_a_cpu_share_below_a_millicore_keeps_a_limit(self, jobs_root: Path) -> None:
+        """The kubelet reads a zero CPU limit as no limit at all."""
+        (jobs_root / JOB_ID / "out").mkdir()
+        cfg, runtime = _config(jobs_root)
+        req = validate_exec_request({**_exec_body(jobs_root), "cpu": 0.0004}, cfg)
+        resources = executor_job(cfg, runtime, req)["spec"]["template"]["spec"]["containers"][0][
+            "resources"
+        ]
+        assert resources["limits"]["cpu"] == "1m"
+
 
 def _job(created: datetime, **spec: object) -> dict[str, Any]:
     return {
@@ -260,6 +288,15 @@ def _deleting(pod: dict[str, Any]) -> dict[str, Any]:
 
 def _failed(job: dict[str, Any], **status: object) -> dict[str, Any]:
     return {**job, "status": status}
+
+
+def _ended_by(pod: dict[str, Any], reason: str, *conditions: str) -> dict[str, Any]:
+    status = {
+        **pod["status"],
+        "reason": reason,
+        "conditions": [{"type": condition, "status": "True"} for condition in conditions],
+    }
+    return {**pod, "status": status}
 
 
 RECENT = NOW - timedelta(seconds=10)
@@ -300,6 +337,25 @@ class TestClassify:
                 Observed(Phase.DEAD),
             ),
             (_failed(_job(OLD), failed=1), _pod("Running", running={}), Observed(Phase.DEAD)),
+            (
+                _job(RECENT),
+                _ended_by(
+                    _pod("Failed", terminated={"exitCode": 137}), "Evicted", "DisruptionTarget"
+                ),
+                Observed(Phase.DEAD),
+            ),
+            (
+                _job(RECENT),
+                _ended_by(
+                    _pod("Failed", terminated={"exitCode": 143}), "Terminated", "DisruptionTarget"
+                ),
+                Observed(Phase.DEAD),
+            ),
+            (
+                _job(RECENT),
+                _ended_by(_pod("Failed", terminated={"exitCode": 143}), "DeadlineExceeded"),
+                Observed(Phase.EXITED, 143),
+            ),
         ],
         ids=[
             "no-pod-yet",
@@ -316,6 +372,9 @@ class TestClassify:
             "running-pod-being-deleted",
             "pod-ended-by-its-deletion",
             "job-failed-under-a-silent-node",
+            "evicted-under-node-pressure",
+            "ended-for-a-node-shutdown",
+            "ended-by-its-deadline",
         ],
     )
     def test_phase(
@@ -331,27 +390,30 @@ class TestClassify:
         assert classify(job, None, NOW, 300).phase is Phase.IMAGE_MISSING
 
 
-def test_a_silent_api_server_holds_a_call_for_one_read_timeout(
+def test_an_observation_rereads_a_job_whose_pod_is_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """urllib3 retries a read timeout of GET and DELETE three times by default,
-    which held a worker thread past the web's own bound."""
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(16)
-    accepted: list[socket.socket] = []
+    """A pod removed between the Job read and the pod list is already counted
+    on the Job, so a run past the pending bound reads as dead, not as overdue."""
+    _use_kubeconfig("http://127.0.0.1:9", tmp_path, monkeypatch)
+    cfg, runtime = _config(tmp_path / "jobs")
+    backend = kubernetes_backend.KubernetesBackend(cfg, runtime)
+    reads = iter([_job(OLD), _failed(_job(OLD), failed=1)])
+    suspended: list[str] = []
+    monkeypatch.setattr(backend, "_job", lambda name: next(reads))
+    monkeypatch.setattr(
+        backend, "_pods", lambda job: {"items": [], "metadata": {"resourceVersion": "1"}}
+    )
+    monkeypatch.setattr(backend, "_suspend", lambda name, ended=None: suspended.append(name))
+    try:
+        _job_read, pod, observed, _version = backend._observe("run")
+    finally:
+        backend.close()
+    assert (pod, observed, suspended) == (None, Observed(Phase.DEAD), [])
 
-    def accept() -> None:
-        while True:
-            try:
-                connection, _address = listener.accept()
-            except OSError:
-                return
-            accepted.append(connection)
 
-    Thread(target=accept, daemon=True).start()
+def _use_kubeconfig(server: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     kubeconfig = tmp_path / "kubeconfig"
-    server = f"http://127.0.0.1:{listener.getsockname()[1]}"
     kubeconfig.write_text(
         json.dumps(
             {
@@ -369,6 +431,38 @@ def test_a_silent_api_server_holds_a_call_for_one_read_timeout(
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
     monkeypatch.setattr(kube_config, "KUBE_CONFIG_DEFAULT_LOCATION", str(kubeconfig))
     monkeypatch.setattr(kubernetes_backend, "_REQUEST_TIMEOUT", (1, 1))
+
+
+def _listener(answer: bytes | None) -> tuple[socket.socket, list[socket.socket]]:
+    """A server accepting every connection, sending ``answer`` on each, then
+    staying silent."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    accepted: list[socket.socket] = []
+
+    def accept() -> None:
+        while True:
+            try:
+                connection, _address = listener.accept()
+            except OSError:
+                return
+            accepted.append(connection)
+            if answer is not None:
+                connection.recv(65536)
+                connection.sendall(answer)
+
+    Thread(target=accept, daemon=True).start()
+    return listener, accepted
+
+
+def test_a_silent_api_server_holds_a_call_for_one_read_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """urllib3 retries a read timeout of GET and DELETE three times by default,
+    which held a worker thread past the web's own bound."""
+    listener, accepted = _listener(None)
+    _use_kubeconfig(f"http://127.0.0.1:{listener.getsockname()[1]}", tmp_path, monkeypatch)
     api = kubernetes_backend._api_client()
     batch = k8s.BatchV1Api(api)
     try:
@@ -379,6 +473,28 @@ def test_a_silent_api_server_holds_a_call_for_one_read_timeout(
             # Four read timeouts with the default retries, one without.
             assert time.monotonic() - started < 2.5
             assert raised.value.status == 502
+    finally:
+        api.close()
+        listener.close()
+        for connection in accepted:
+            connection.close()
+
+
+def test_a_log_stream_cut_short_is_a_runtime_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log is proxied from the kubelet, so its body can stall after the headers."""
+    listener, accepted = _listener(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1000\r\n\r\npartial"
+    )
+    _use_kubeconfig(f"http://127.0.0.1:{listener.getsockname()[1]}", tmp_path, monkeypatch)
+    api = kubernetes_backend._api_client()
+    try:
+        with pytest.raises(ApiError) as raised:
+            kubernetes_backend._body(
+                k8s.CoreV1Api(api).read_namespaced_pod_log, "run", "jobs", container="run"
+            )
+        assert raised.value.status == 502
     finally:
         api.close()
         listener.close()

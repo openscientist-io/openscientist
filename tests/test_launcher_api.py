@@ -1504,18 +1504,24 @@ print('bounded scratch and read-only root')
         assert not list(out_dir.iterdir())
 
 
+def _server(launcher: Launcher, monkeypatch: pytest.MonkeyPatch, **overrides: str) -> Server:
+    """A launcher server in this process, on the backend ``launcher`` runs on."""
+    if "KUBECONFIG" in launcher.env:
+        monkeypatch.setenv("KUBECONFIG", launcher.env["KUBECONFIG"])
+    return Server(LauncherConfig.from_env({**launcher.env, **overrides}))
+
+
 class TestStorageReserve:
     @pytest.mark.parametrize("reserve", ["0", "-1", "nan"])
     def test_invalid_reserve_refuses_startup(self, launcher: Launcher, reserve: str) -> None:
         with pytest.raises(ConfigError, match="JOBS_FREE_SPACE_RESERVE_MIB"):
             LauncherConfig.from_env({**launcher.env, "JOBS_FREE_SPACE_RESERVE_MIB": reserve})
 
+    @both_backends
     def test_configured_reserve_accepts_exact_threshold(
         self, launcher: Launcher, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        server = Server(
-            LauncherConfig.from_env({**launcher.env, "JOBS_FREE_SPACE_RESERVE_MIB": "2"})
-        )
+        server = _server(launcher, monkeypatch, JOBS_FREE_SPACE_RESERVE_MIB="2")
         monkeypatch.setattr(
             os,
             "statvfs",
@@ -1527,13 +1533,14 @@ class TestStorageReserve:
         finally:
             server.close()
 
+    @both_backends
     def test_low_space_refuses_launches_and_recovers(
         self,
         launcher: Launcher,
         docker_client: docker.DockerClient,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        server = Server(LauncherConfig.from_env(launcher.env))
+        server = _server(launcher, monkeypatch)
         real_statvfs = os.statvfs
         try:
             monkeypatch.setattr(
@@ -1579,13 +1586,14 @@ class TestStorageReserve:
             server.remove(ref)
             server.close()
 
+    @both_backends
     def test_unreadable_filesystem_refuses_launch(
         self,
         launcher: Launcher,
         docker_client: docker.DockerClient,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        server = Server(LauncherConfig.from_env(launcher.env))
+        server = _server(launcher, monkeypatch)
 
         def unavailable(path: object) -> os.statvfs_result:
             raise OSError("filesystem unavailable")
@@ -2188,16 +2196,13 @@ class TestKubernetes:
         kubernetes_cluster: KubernetesCluster,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("KUBECONFIG", launcher.env["KUBECONFIG"])
-        server = Server(LauncherConfig.from_env(launcher.env))
-        pending_server = Server(
-            LauncherConfig.from_env({**launcher.env, "LAUNCHER_AGENT_PLATFORM": "linux/s390x"})
-        )
+        server = _server(launcher, monkeypatch)
+        pending_server = _server(launcher, monkeypatch, LAUNCHER_AGENT_PLATFORM="linux/s390x")
         running = str(server.create_agent(_agent_body())["id"])
         pending = str(pending_server.create_agent(_agent_body(mode="chat", chat_turn="hi"))["id"])
         try:
             deadline = time.monotonic() + 60
-            while server.inspect(running)["status"] != "running":
+            while STAND_IN_LOG not in str(server.logs(running)["logs"]):
                 assert time.monotonic() < deadline, "the agent never ran"
                 time.sleep(0.2)
             assert server.inspect(pending)["status"] == "created"
@@ -2212,13 +2217,64 @@ class TestKubernetes:
                     server.inspect(ref)
                 with pytest.raises(ApiError, match="jobs filesystem"):
                     server.wait(ref, b'{"timeout_seconds": 30}')
-                assert pending_server.wait(ref, b'{"timeout_seconds": 30}')["timeout"] is False
+            # D5 ends the running pod with its deadline, so its log and exit code stay.
+            ended = pending_server.wait(running, b'{"timeout_seconds": 30}')
+            assert ended["timeout"] is False and ended["exit_code"] in {137, 143}, ended
+            assert STAND_IN_LOG in str(pending_server.logs(running)["logs"])
+            assert pending_server.wait(pending, b'{"timeout_seconds": 30}') == {
+                "exit_code": None,
+                "timeout": False,
+            }
             assert self._job(kubernetes_cluster, pending)["spec"]["suspend"] is True
         finally:
             for ref in (running, pending):
                 server.remove(ref)
             server.close()
             pending_server.close()
+
+    def test_a_run_the_reserve_ended_leaves_no_mark_on_its_relaunch(
+        self,
+        launcher: Launcher,
+        kubernetes_cluster: KubernetesCluster,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Agent Job names repeat per job, so a reserve ending outliving its Job
+        would fail every later run of that job."""
+        server = _server(launcher, monkeypatch)
+        real_statvfs = os.statvfs
+        name = str(server.create_agent(_agent_body())["id"])
+        try:
+            monkeypatch.setattr(
+                os,
+                "statvfs",
+                lambda path: os.statvfs_result((4096, 4096, 1, 0, 0, 1, 1, 1, 0, 255)),
+            )
+            server.enforce_storage_reserve()
+            with pytest.raises(ApiError, match="jobs filesystem"):
+                server.inspect(name)
+            monkeypatch.setattr(os, "statvfs", real_statvfs)
+            api_call(
+                kubernetes_cluster.batch.delete_namespaced_job,
+                name,
+                kubernetes_cluster.namespace,
+                propagation_policy="Background",
+            )
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    server.inspect(name)
+                except ApiError as exc:
+                    if exc.status == 404:
+                        break
+                    assert exc.status == 507, exc.message
+                assert time.monotonic() < deadline, "the Job was never deleted"
+                time.sleep(0.2)
+            assert server.create_agent(_agent_body())["id"] == name
+            assert server.inspect(name)["status"] in {"created", "running"}
+        finally:
+            with suppress(ApiError):
+                server.remove(name)
+            server.close()
 
     def test_foreign_jobs_get_uniform_404(
         self, launcher: Launcher, kubernetes_cluster: KubernetesCluster

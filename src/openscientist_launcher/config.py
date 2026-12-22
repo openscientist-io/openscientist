@@ -61,14 +61,14 @@ def _digests(env: Mapping[str, str], key: str) -> frozenset[str]:
 
 def _matching(env: Mapping[str, str], key: str, pattern: re.Pattern[str], shape: str) -> str:
     value = _require(env, key)
-    if not pattern.match(value):
+    if not pattern.fullmatch(value):
         raise ConfigError(f"{key} is not {shape}")
     return value
 
 
 def reference_digest(image: str) -> str | None:
     """The digest an image reference pins, as in ``repo@sha256:...``, or None."""
-    match = _DIGEST_REFERENCE.match(image)
+    match = _DIGEST_REFERENCE.fullmatch(image)
     return match.group(1) if match else None
 
 
