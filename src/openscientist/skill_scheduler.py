@@ -63,10 +63,10 @@ class SkillSyncScheduler:
 
         Args:
             sync_interval: Seconds between sync runs
-            github_token: Optional GitHub token (uses settings.provider.github_token if not provided)
+            github_token: Optional GitHub token (uses settings.skill_sync.github_token if not provided)
         """
         self.sync_interval = sync_interval
-        self.github_token = github_token or get_settings().provider.github_token
+        self.github_token = github_token or get_settings().skill_sync.github_token
         self._task: asyncio.Task[Any] | None = None
         self._running = False
         self._last_sync: dict[str, datetime] = {}  # source_id -> last sync time
