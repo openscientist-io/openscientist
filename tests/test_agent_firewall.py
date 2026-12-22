@@ -116,6 +116,34 @@ def _default_gateway() -> str | None:
     return None
 
 
+_RTF_UP = 0x1
+_RTF_REJECT = 0x200
+
+
+def _onlink_drops() -> list[str]:
+    """The drops of the subnets this host is directly attached to, read from the
+    route tables independently of the script and sorted the way it sorts."""
+    rules = set()
+    for line in Path("/proc/net/route").read_text(encoding="ascii").splitlines()[1:]:
+        iface, destination, gateway, flags, *_rest, mask = line.split()[:8]
+        up = int(flags, 16) & _RTF_UP and not int(flags, 16) & _RTF_REJECT
+        if iface == "lo" or gateway != "00000000" or mask == "00000000" or not up:
+            continue
+        address = ".".join(str(int(destination[i : i + 2], 16)) for i in (6, 4, 2, 0))
+        rules.add(f"ip daddr {address}/{bin(int(mask, 16)).count('1')} drop")
+    routes6 = Path("/proc/net/ipv6_route")
+    for line in routes6.read_text(encoding="ascii").splitlines() if routes6.exists() else []:
+        destination, length, _source, _source_length, next_hop, *_rest, flags, iface = line.split()
+        up = int(flags, 16) & _RTF_UP and not int(flags, 16) & _RTF_REJECT
+        if iface == "lo" or set(next_hop) != {"0"} or length == "00" or not up:
+            continue
+        if destination.startswith("ff"):
+            continue
+        address = ":".join(destination[i : i + 4] for i in range(0, 32, 4))
+        rules.add(f"ip6 daddr {address}/{int(length, 16)} drop")
+    return sorted(rules)
+
+
 def _resolv_nameservers() -> list[str]:
     """The nameservers the entrypoint pins from /etc/resolv.conf, deduped and
     sorted the way the script does."""
@@ -334,6 +362,7 @@ class TestRestrictedRulesetRendering:
             "        type filter hook output priority 0; policy accept;",
             '        oif "lo" accept',
             "        ct state established,related accept",
+            "        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept",
             "        ip daddr 172.26.0.2 tcp dport 5432 accept",
             "        ip daddr 172.26.0.3 tcp dport 8081 accept",
             "        ip daddr 172.26.0.3 tcp dport 8082 accept",
@@ -354,6 +383,7 @@ class TestRestrictedRulesetRendering:
             "        ip6 daddr fe80::/10 drop",
             "        ip6 daddr fc00::/7 drop",
             "        ip6 daddr fd00:ec2::254 drop",
+            *[f"        {rule}" for rule in _onlink_drops()],
         ]
         if gateway is not None:
             expected.append(f"        ip daddr {gateway} drop")
@@ -841,6 +871,7 @@ class _Lab:
         extra_environment: dict[str, str] | None = None,
         extra_networks: list[Any] | None = None,
         resolv_conf: Path | None = None,
+        network: Any | None = None,
     ) -> dict[str, Any]:
         """The first network connected is the default route; the extras add
         direct routes for the link-local listeners. `resolv_conf` bind-mounts
@@ -873,9 +904,9 @@ class _Lab:
             security_opt=["no-new-privileges:true"],
         )
         self.started.append(container)
-        self.network.connect(container)
-        for network in extra_networks or []:
-            network.connect(container)
+        (network or self.network).connect(container)
+        for extra in extra_networks or []:
+            extra.connect(container)
         container.start()
         status = container.wait(timeout=120)
         stdout = container.logs(stdout=True, stderr=False).decode()
@@ -1176,6 +1207,102 @@ class TestRestrictedFirewallBehaviour:
     def test_the_probe_ran_unprivileged(self, probe: dict[str, Any]) -> None:
         assert probe["uid"] != 0
         assert probe["cap_eff"] == "0000000000000000"
+
+
+_DUAL_STACK_LISTENER = dedent(
+    """
+    import socket, threading
+
+    def serve(port):
+        server = socket.create_server(("::", port), family=socket.AF_INET6, dualstack_ipv6=True)
+        while True:
+            connection, _ = server.accept()
+            connection.close()
+
+    for port in (8000, 5432):
+        threading.Thread(target=serve, args=(port,)).start()
+    """
+)
+
+_ONLINK_PROBE = dedent(
+    """
+    import json, os, socket
+
+    def tcp(host, port):
+        s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+        s.settimeout(5)
+        try:
+            s.connect((host, port))
+            return "open"
+        except OSError as exc:
+            return type(exc).__name__
+        finally:
+            s.close()
+
+    targets = json.loads(os.environ["PROBE_TARGETS"])
+    print(json.dumps({label: tcp(host, port) for label, (host, port) in targets.items()}))
+    """
+)
+
+
+@pytest.mark.integration
+class TestRestrictedOnLinkNeighbours:
+    """A launcher network addressed outside the private ranges, in both families,
+    still keeps its neighbours out of reach of a restricted run."""
+
+    @pytest.fixture(scope="class")
+    def probe(self, docker_client: Any, firewall_image: str) -> Iterator[dict[str, Any]]:
+        with _lab(docker_client) as lab:
+            public = docker_client.networks.create(
+                f"openscientist-firewall-public-{lab.suffix}",
+                driver="bridge",
+                enable_ipv6=True,
+                ipam={
+                    "config": [
+                        {"subnet": "198.51.100.0/24", "gateway": "198.51.100.1"},
+                        {"subnet": "2001:db8:5e::/64", "gateway": "2001:db8:5e::1"},
+                    ]
+                },
+            )
+            lab.extra_networks.append(public)
+            neighbour = lab.start_listener(
+                "onlink", [8000, 5432], network=public, source=_DUAL_STACK_LISTENER
+            )
+            settings = docker_client.containers.get(neighbour).attrs["NetworkSettings"]
+            addresses = settings["Networks"][public.name]
+            yield lab.run_probe(
+                f"{neighbour}:8000",
+                _ONLINK_PROBE,
+                neighbour,
+                mode="restrict",
+                network=public,
+                extra_environment={
+                    "PROBE_TARGETS": json.dumps(
+                        {
+                            "allowlisted": [addresses["IPAddress"], 8000],
+                            "neighbour_ipv4": [addresses["IPAddress"], 5432],
+                            "neighbour_ipv6": [addresses["GlobalIPv6Address"], 5432],
+                            "public_https": ["1.1.1.1", 443],
+                        }
+                    )
+                },
+            )
+
+    def test_an_allowlisted_neighbour_stays_reachable(self, probe: dict[str, Any]) -> None:
+        assert probe["allowlisted"] == "open"
+
+    def test_a_neighbour_outside_the_private_ranges_is_unreachable(
+        self, probe: dict[str, Any]
+    ) -> None:
+        assert probe["neighbour_ipv4"] == "TimeoutError"
+
+    def test_a_neighbour_on_a_global_ipv6_prefix_is_unreachable(
+        self, probe: dict[str, Any]
+    ) -> None:
+        assert probe["neighbour_ipv6"] == "TimeoutError"
+
+    def test_public_internet_stays_reachable(self, probe: dict[str, Any]) -> None:
+        assert probe["public_https"] == "open"
 
 
 _DNS_LISTENER_SOURCE = dedent(
