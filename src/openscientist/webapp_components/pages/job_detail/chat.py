@@ -10,7 +10,7 @@ from openscientist.auth import is_current_user_admin
 from openscientist.database.models import JobChatMessage
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session_ctx
-from openscientist.exceptions import BudgetExceededError
+from openscientist.exceptions import BudgetExceededError, ModelProfileUnavailableError
 from openscientist.job.types import JobStatus
 from openscientist.job_chat import (
     ChatAdmissionError,
@@ -495,7 +495,12 @@ class _ChatTabController:
             self._toggle_typing_indicator(False)
             self._play_sound("sound-receive")
             await self._append_new_messages()
-        except (BudgetExceededError, ChatAdmissionError, ChatResponseTooLargeError) as exc:
+        except (
+            BudgetExceededError,
+            ChatAdmissionError,
+            ChatResponseTooLargeError,
+            ModelProfileUnavailableError,
+        ) as exc:
             logger.warning("Chat turn refused: %s", exc)
             if guard.is_connected:
                 self._toggle_typing_indicator(False)
