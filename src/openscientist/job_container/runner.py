@@ -92,10 +92,16 @@ AGENT_APP_DIR = "/agent"
 
 
 class ContainerGone(Enum):
-    """The answer of :meth:`JobContainerRunner.get_exit_code` when the launcher
-    has no agent container for the job."""
+    """The answer of :meth:`JobContainerRunner.get_exit_code` when the agent
+    container ended without an exit code."""
 
+    #: The launcher has no agent container for the job.
     GONE = "gone"
+    #: The run ended before its container started, or lost it, as a pod
+    #: that never scheduled or whose node went away.
+    DEAD = "dead"
+    #: The node cannot pull the agent image.
+    IMAGE_MISSING = "image_missing"
 
 
 class JobContainerRunner:
@@ -372,13 +378,16 @@ class JobContainerRunner:
                 outcome = self.client.wait(ref, timeout_seconds=timeout)
             except LauncherStorageError:
                 raise
+            except LauncherImageMissingError as error:
+                # Kubernetes pulls after the create, so a missing image surfaces here.
+                raise MissingImageError(get_settings().container.agent_image) from error
             except LauncherError as error:
                 raise RuntimeError(f"Chat turn did not finish within {timeout}s") from error
             if outcome["timeout"]:
                 raise RuntimeError(f"Chat turn did not finish within {timeout}s")
             exit_code = outcome["exit_code"]
             if exit_code is None:
-                exit_code = 1
+                raise RuntimeError("Chat container ended without an exit code")
             if exit_code != 0:
                 logs = self.client.logs(ref)
                 raise RuntimeError(f"Chat container exited with code {exit_code}: {logs[-2000:]}")
@@ -528,8 +537,8 @@ class JobContainerRunner:
 
     def get_exit_code(self, job_id: str) -> int | ContainerGone | None:
         """
-        Return the exit code of the agent container if it has stopped,
-        :attr:`ContainerGone.GONE` if the launcher has none for the job, else None.
+        Return the exit code of the agent container if it has stopped, a
+        :class:`ContainerGone` member if it ended without one, else None.
 
         Returns None if the container is still running or the launcher cannot be asked.
         """
@@ -544,6 +553,8 @@ class JobContainerRunner:
             result = self.client.inspect(entry["id"])
         except LauncherNotFoundError:
             return ContainerGone.GONE
+        except LauncherImageMissingError:
+            return ContainerGone.IMAGE_MISSING
         except LauncherStorageError:
             raise
         except LauncherError as error:
@@ -562,6 +573,8 @@ class JobContainerRunner:
                         job_id,
                         exit_code,
                     )
+            elif result["status"] == "dead":
+                return ContainerGone.DEAD
         return None
 
     def _listed_labels(self) -> list[dict[str, str]] | None:
