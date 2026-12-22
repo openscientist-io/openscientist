@@ -35,6 +35,12 @@ TEST_DOCKERFILE = REPO_ROOT / "docker" / "Dockerfile.firewall-test"
 TEST_IMAGE = "openscientist-firewall-test:latest"
 
 DEFAULT_HOSTS = {"postgres": ["172.26.0.2"], "openscientist": ["172.26.0.3"]}
+INPUT_RULES = [
+    "type filter hook input priority 0; policy drop;",
+    'iif "lo" accept',
+    "ct state established,related accept",
+    "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept",
+]
 # nft loads the ruleset and setpriv drops privileges.
 REQUIRED_PACKAGES = ("nftables", "util-linux")
 
@@ -56,14 +62,20 @@ class Rendered:
         self.setpriv_argv = setpriv_argv
         self.trace = trace
 
+    def _chain(self, name: str) -> list[str]:
+        """The named chain's body, including its `type ... policy` line."""
+        lines = self.ruleset.splitlines()
+        start = lines.index(f"    chain {name} {{") + 1
+        end = lines.index("    }", start)
+        return [line.strip() for line in lines[start:end] if line.strip()]
+
     @property
     def rules(self) -> list[str]:
-        """The chain body, including its `type ... policy` line."""
-        return [
-            line.strip()
-            for line in self.ruleset.splitlines()
-            if line.startswith(" " * 8) and line.strip()
-        ]
+        return self._chain("output")
+
+    @property
+    def input_rules(self) -> list[str]:
+        return self._chain("input")
 
     @property
     def accepts(self) -> list[str]:
@@ -197,9 +209,22 @@ class TestRulesetRendering:
                     ip daddr 172.26.0.2 tcp dport 5432 accept
                     ip daddr 172.26.0.3 tcp dport 8082 accept
                 }
+                chain input {
+                    type filter hook input priority 0; policy drop;
+                    iif "lo" accept
+                    ct state established,related accept
+                    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+                }
             }
             """
         )
+
+    @pytest.mark.parametrize("mode", ["airgap", "restrict"])
+    def test_only_replies_and_neighbour_discovery_come_in(self, tmp_path: Path, mode: str) -> None:
+        """A listener a neighbour reaches answers through the established rule of
+        the output chain, so an open input hook carries data out of the run."""
+        rendered = _render(tmp_path, "postgres:5432", mode=mode)
+        assert rendered.input_rules == INPUT_RULES
 
     def test_every_accept_rule_pins_a_destination(self, tmp_path: Path) -> None:
         """An `accept` without an `ip daddr` is reachable to anywhere, whatever port
@@ -325,12 +350,14 @@ class TestRestrictedRulesetRendering:
             "        ip daddr 172.16.0.0/12 drop",
             "        ip daddr 192.168.0.0/16 drop",
             "        ip daddr 100.64.0.0/10 drop",
+            "        ip daddr 168.63.129.16 drop",
             "        ip6 daddr fe80::/10 drop",
             "        ip6 daddr fc00::/7 drop",
             "        ip6 daddr fd00:ec2::254 drop",
         ]
         if gateway is not None:
             expected.append(f"        ip daddr {gateway} drop")
+        expected += ["    }", "    chain input {", *[f"        {rule}" for rule in INPUT_RULES]]
         expected += ["    }", "}"]
         assert rendered.ruleset.splitlines() == expected
 
@@ -346,6 +373,7 @@ class TestRestrictedRulesetRendering:
             "ip daddr 172.16.0.0/12 drop",
             "ip daddr 192.168.0.0/16 drop",
             "ip daddr 100.64.0.0/10 drop",
+            "ip daddr 168.63.129.16 drop",
             "ip6 daddr fe80::/10 drop",
             "ip6 daddr fc00::/7 drop",
             "ip6 daddr fd00:ec2::254 drop",
@@ -493,6 +521,55 @@ _HELPERS = dedent(
             s.close()
 
     target = os.environ["PROBE_TARGET"]
+
+    def inbound(callback):
+        # The callback connects back to the peer of this connection on port 7000.
+        import threading
+
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("0.0.0.0", 7000))
+        listener.listen(1)
+
+        def serve():
+            try:
+                connection, _ = listener.accept()
+                connection.sendall(b"leaked")
+                connection.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            with socket.create_connection((callback, 8000), timeout=15) as reply:
+                reply.settimeout(15)
+                return reply.recv(64).decode()
+        except OSError as exc:
+            return "callback " + type(exc).__name__
+        finally:
+            listener.close()
+    """
+)
+
+# A neighbour on the bridge that tries to connect into whoever calls it.
+_CALLBACK_SOURCE = dedent(
+    """
+    import socket
+
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("0.0.0.0", 8000))
+    server.listen(4)
+    while True:
+        connection, (peer, _) = server.accept()
+        try:
+            with socket.create_connection((peer, 7000), timeout=3) as probe:
+                probe.settimeout(3)
+                result = probe.recv(64).decode() or "empty"
+        except OSError as exc:
+            result = type(exc).__name__
+        connection.sendall(result.encode())
+        connection.close()
     """
 )
 
@@ -524,6 +601,7 @@ _PROBE = _HELPERS + dedent(
         "uid": os.getuid(),
         "cap_eff": caps,
         "resolved_target": resolved,
+        "inbound": inbound(os.environ["PROBE_CALLBACK"]),
         "tcp_allowlisted": tcp(target, 8000),
         "tcp_other_port_same_host": tcp(target, 9000),
         "udp_public_dns": udp("8.8.8.8", 53),
@@ -576,6 +654,7 @@ _RESTRICT_PROBE = _HELPERS + dedent(
         "cap_eff": caps,
         "resolved_target": resolved,
         "gateway": gateway,
+        "inbound": inbound(os.environ["PROBE_CALLBACK"]),
         "tcp_proxy": tcp(target, 8000),
         "tcp_broker": tcp(target, 8001),
         "tcp_postgres": tcp(target, 8002),
@@ -622,12 +701,18 @@ class _Lab:
         *,
         alias: str | None = None,
         network: Any | None = None,
+        source: str | None = None,
     ) -> str:
-        """Created then connected, because an alias only attaches before start."""
+        """Created then connected, because an alias only attaches before start.
+        A `source` serves the ports itself in place of `http.server`."""
         name = f"openscientist-firewall-{label}-{self.suffix}"
-        serve = " ".join(f"python3 -m http.server {port} --bind 0.0.0.0 &" for port in ports)
+        if source is None:
+            serve = " ".join(f"python3 -m http.server {port} --bind 0.0.0.0 &" for port in ports)
+            entrypoint, command = ["sh", "-c"], [f"{serve} wait"]
+        else:
+            entrypoint, command = ["python3", "-c"], [source]
         container = self._client.containers.create(
-            TEST_IMAGE, entrypoint=["sh", "-c"], command=[f"{serve} wait"], name=name
+            TEST_IMAGE, entrypoint=entrypoint, command=command, name=name
         )
         self.started.append(container)
         (network or self.network).connect(container, aliases=[alias] if alias else None)
@@ -960,12 +1045,16 @@ class TestFirewallBehaviour:
             # Two listeners, so a blocked connect is not confused with nothing
             # listening on the unallowlisted port.
             target = lab.start_listener("target", [8000, 9000])
+            callback = lab.start_listener("callback", [8000], source=_CALLBACK_SOURCE)
             yield lab.run_probe(
-                f"{target}:8000",
+                f"{target}:8000,{callback}:8000",
                 _PROBE,
                 target,
                 mode="airgap",
-                extra_environment={"RES_OPTIONS": "attempts:1 timeout:1"},
+                extra_environment={
+                    "RES_OPTIONS": "attempts:1 timeout:1",
+                    "PROBE_CALLBACK": callback,
+                },
             )
 
     def test_service_names_still_resolve(self, probe: dict[str, Any]) -> None:
@@ -983,6 +1072,9 @@ class TestFirewallBehaviour:
 
     def test_unallowlisted_external_traffic_is_blocked(self, probe: dict[str, Any]) -> None:
         assert probe["tcp_public_https"] != "open"
+
+    def test_a_neighbour_cannot_connect_in(self, probe: dict[str, Any]) -> None:
+        assert probe["inbound"] == "TimeoutError"
 
     def test_the_agent_cannot_undo_the_firewall(self, probe: dict[str, Any]) -> None:
         assert probe["nft_flush_rc"] != 0
@@ -1034,12 +1126,16 @@ class TestRestrictedFirewallBehaviour:
             )
             lab.extra_networks.append(meta_network)
             meta = lab.start_listener("meta", [8000], network=meta_network)
+            callback = lab.start_listener("callback", [8000], source=_CALLBACK_SOURCE)
             yield lab.run_probe(
-                f"{target}:8000,{target}:8001,{target}:8002",
+                f"{target}:8000,{target}:8001,{target}:8002,{callback}:8000",
                 _RESTRICT_PROBE,
                 target,
                 mode="restrict",
-                extra_environment={"PROBE_METADATA_TARGET": lab.address_of(meta, meta_network)},
+                extra_environment={
+                    "PROBE_METADATA_TARGET": lab.address_of(meta, meta_network),
+                    "PROBE_CALLBACK": callback,
+                },
                 extra_networks=[meta_network],
             )
 
@@ -1069,6 +1165,9 @@ class TestRestrictedFirewallBehaviour:
 
     def test_public_internet_stays_reachable(self, probe: dict[str, Any]) -> None:
         assert probe["tcp_public_https"] == "open"
+
+    def test_a_neighbour_cannot_connect_in(self, probe: dict[str, Any]) -> None:
+        assert probe["inbound"] == "TimeoutError"
 
     def test_the_agent_cannot_undo_the_firewall(self, probe: dict[str, Any]) -> None:
         assert probe["nft_flush_rc"] != 0
