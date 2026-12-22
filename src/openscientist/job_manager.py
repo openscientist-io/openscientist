@@ -34,6 +34,7 @@ from openscientist.database.retry import (
     retry_sync,
 )
 from openscientist.database.session import thread_safe_admin_session
+from openscientist.datasets import record_job_datasets
 from openscientist.exceptions import BudgetExceededError, IterationLimitError, ProviderError
 from openscientist.job.agent_error import take_agent_error
 from openscientist.job.repository import (
@@ -59,6 +60,7 @@ from openscientist.job.types import (
     JobStatusUpdateResult,
     completed_iterations,
 )
+from openscientist.job_container.secrets import RunCredentials, runs_mounting
 from openscientist.ntfy import (
     ensure_user_has_topic,
     notify_job_budget_hold,
@@ -251,6 +253,14 @@ class JobManager:
         except Exception as e:
             logger.error("Failed to create job in database: %s", e)
             raise ValueError(f"Failed to create job in database: {e}") from e
+        if owner_uuid is not None:
+            try:
+                async with thread_safe_admin_session() as session:
+                    await record_job_datasets(session, UUID(job_id), owner_uuid)
+            except Exception as e:
+                logger.error("Failed to record the datasets of job %s: %s", job_id, e)
+                await asyncio.to_thread(self._rollback_failed_job_creation, job_id, owner_uuid)
+                raise ValueError(f"Failed to record the job's datasets: {e}") from e
         return owner_uuid
 
     def _rollback_failed_job_creation(self, job_id: str, owner_uuid: UUID | None) -> None:
@@ -483,7 +493,9 @@ class JobManager:
                         "Job %s asked for %d iterations and runs the cap of %d", job_id, asked, cap
                     )
             take_agent_error(job_dir)  # an earlier run's, which this run must not report
-            runner.launch(job_id, job_dir, run_mode=run_mode)
+            job_model = run_sync(get_job(job_id))
+            owner = job_model.owner_id if job_model is not None else None
+            runner.launch(job_id, job_dir, run_mode=run_mode, user_id=owner)
             logger.info("Agent container launched for job %s (mode=%s)", job_id, run_mode)
 
             # Poll until the agent writes a terminal status or the container crashed without one.
@@ -686,12 +698,11 @@ class JobManager:
         while self._start_next_queued_job():
             pass
 
-    async def cancel_job(self, job_id: str) -> None:
+    async def cancel_job(self, job_id: str, cancellation_reason: str = "Cancelled by user") -> None:
         """Cancel a job that has not ended, stopping its container if it has one."""
         if await get_job(job_id) is None:
             raise ValueError(f"Job {job_id} not found")
 
-        cancellation_reason = "Cancelled by user"
         target = await set_job_status(
             job_id,
             JobStatus.CANCELLED,
@@ -717,6 +728,31 @@ class JobManager:
 
         logger.info("Job %s cancelled", job_id)
         await asyncio.to_thread(self._start_next_queued_job)
+
+    async def stop_dataset_runs(self, dataset_id: UUID, user_id: UUID | None, reason: str) -> None:
+        """Stop the runs mounting ``dataset_id``, only those launched for
+        ``user_id`` unless it is None, after the removal is committed.
+
+        A discovery run is cancelled with ``reason``, a report run's container
+        is stopped, and a chat turn's sender reads ``reason``."""
+        from openscientist.job_container.runner import DATASET_LAUNCH_LOCK, JobContainerRunner
+
+        def mounting() -> dict[str, RunCredentials]:
+            with DATASET_LAUNCH_LOCK:
+                return runs_mounting(dataset_id, user_id)
+
+        runner = JobContainerRunner()
+        for role, run in (await asyncio.to_thread(mounting)).items():
+            logger.info("Stopping the %s run of job %s: %s", run.kind, run.job_id, reason)
+            try:
+                if run.kind == "chat":
+                    await asyncio.to_thread(runner.stop_chat_turn, role, reason)
+                elif run.kind == "report":
+                    await asyncio.to_thread(runner.stop, run.job_id)
+                else:
+                    await self.cancel_job(run.job_id, reason)
+            except Exception:
+                logger.exception("Failed to stop the %s run of job %s", run.kind, run.job_id)
 
     async def finish_early(self, job_id: str, reason: str) -> None:
         """Ask a job to stop iterating and write its report from the findings so far.

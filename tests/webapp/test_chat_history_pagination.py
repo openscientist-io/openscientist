@@ -252,7 +252,7 @@ async def test_two_simultaneous_presses_load_one_page(
 
 
 async def _send_and_commit_turn(
-    session: AsyncSession, job_id: UUID, message: str, job_dir: Path
+    session: AsyncSession, job_id: UUID, message: str, job_dir: Path, sender_id: UUID
 ) -> str:
     """Commit the turn's user and assistant rows the way the container path does."""
     now = datetime.now(UTC)

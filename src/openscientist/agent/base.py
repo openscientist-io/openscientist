@@ -10,6 +10,7 @@ import abc
 import asyncio
 import enum
 import inspect
+import json
 import logging
 import os
 import shutil
@@ -19,13 +20,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from openscientist.agent.mcp_specs import McpServerSpec
-from openscientist.agent.skills import render_skill_md
+from openscientist.agent.skills import DATASET_SKILL_CATEGORY, DATASET_SKILLS_FILE, render_skill_md
+from openscientist.database.models import Skill
 from openscientist.models import ModelProfile
 from openscientist.providers.base import Provider
 from openscientist.transcript import TranscriptEntry
 
 if TYPE_CHECKING:
-    from openscientist.database.models import Skill
     from openscientist.prompts.common import BackendFragments
     from openscientist.settings import Settings
 
@@ -287,6 +288,8 @@ class AbstractAgent[P: Provider](abc.ABC):
         from openscientist.database.session import async_session_local
         from openscientist.prompts import get_enabled_skills
 
+        skills_root = self._config.job_dir / self.skills_subdir
+        self._write_dataset_skills(skills_root)
         try:
             async with async_session_local() as session:
                 skills = await get_enabled_skills(session)
@@ -296,13 +299,38 @@ class AbstractAgent[P: Provider](abc.ABC):
         if not skills:
             logger.info("No enabled skills to write")
             return
-        skills_root = self._config.job_dir / self.skills_subdir
         try:
             for skill in skills:
                 self._write_skill(skills_root, skill)
             logger.info("Wrote %d skill files to %s", len(skills), skills_root)
         except Exception as e:
             logger.warning("Failed to write skills to %s: %s", skills_root, e)
+
+    def _write_dataset_skills(self, skills_root: Path) -> None:
+        """Replace the dataset skills in ``skills_root`` with the ones the web
+        wrote for this run, which mounts exactly those datasets."""
+        if skills_root.is_dir():
+            for stale in skills_root.glob(f"{DATASET_SKILL_CATEGORY}--*"):
+                if stale.is_dir():
+                    shutil.rmtree(stale)
+                else:
+                    stale.unlink()
+        path = self._config.job_dir / DATASET_SKILLS_FILE
+        if not path.is_file():
+            return
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        for entry in entries:
+            self._write_skill(
+                skills_root,
+                Skill(
+                    category=DATASET_SKILL_CATEGORY,
+                    slug=entry["slug"],
+                    name=entry["name"],
+                    description=entry["description"],
+                    content=entry["content"],
+                ),
+            )
+        logger.info("Wrote %d dataset skills to %s", len(entries), skills_root)
 
     def _write_skill(self, skills_root: Path, skill: Skill) -> None:
         """Write one skill as ``<skills_root>/<name>/SKILL.md``, the Agent Skills layout

@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import stat
@@ -13,15 +14,18 @@ from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
+from uuid import UUID
 
 import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from openscientist.agent.skills import DATASET_SKILLS_FILE
 from openscientist.artifact_packager import artifact_file
-from openscientist.exceptions import MissingImageError
+from openscientist.database.models import Skill
+from openscientist.exceptions import ChatStoppedError, MissingImageError
 from openscientist.exec_broker_client import EXEC_TOKEN_ENV
 from openscientist.job_container import runner as runner_module
 from openscientist.job_container.db_login import AGENT_LOGIN_LABEL, AgentLogin
@@ -42,12 +46,14 @@ from openscientist.job_container.runner import (
     JobContainerRunner,
 )
 from openscientist.job_container.secrets import (
+    RunDataset,
     broker_accepts,
     derive_job_secret,
     issue_run_credentials,
     proxy_accepts,
     proxy_run,
     revoke_run_credentials,
+    runs_mounting,
 )
 from openscientist.providers.base import AirgapEgress, AirgapPosture
 from openscientist.settings import Settings, clear_settings_cache
@@ -402,7 +408,7 @@ class TestContainerDatabaseLogin:
         client.logs.return_value = "boom"
         a, b = self._launch_patches()
         with a, b, pytest.raises(RuntimeError, match="exited with code 1"):
-            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1")
+            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1", user_id=None)
         agent_login.opened.assert_called_once_with("job-123", lifetime_seconds=300)
         agent_login.closed.assert_called_once_with(_LOGIN.role)
 
@@ -998,7 +1004,7 @@ class TestChatTurnLaunch:
                 return_value=MagicMock(RUN_HOME=None),
             ),
         ):
-            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1")
+            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1", user_id=None)
         return runner, client
 
     def test_chat_turn_launches_hardened_container(self) -> None:
@@ -1041,7 +1047,7 @@ class TestChatTurnLaunch:
             ),
             pytest.raises(LauncherStorageError) as raised,
         ):
-            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1")
+            runner.run_chat_turn("job-123", Path("/app/jobs/job-123"), "t1", user_id=None)
         assert raised.value is error
         client.stop.assert_called_once_with("c" * 64, timeout_seconds=_STOP_GRACE_SECONDS)
         client.remove.assert_called_once_with("c" * 64)
@@ -1066,3 +1072,101 @@ class TestChatTurnLaunch:
         # A container already gone is swallowed silently, cleanup still runs.
         client.remove.assert_called_once_with("c" * 64)
         agent_login.closed.assert_called_once_with(_LOGIN.role)
+
+
+_ATLAS = RunDataset(dataset_id=UUID(int=1), name="Mouse atlas", key="atlas-v2", slug="atlas")
+_ATLAS_SKILL = Skill(
+    category="dataset",
+    slug="atlas",
+    name="Mouse atlas",
+    description="Single-cell atlas",
+    content="# Mouse atlas",
+)
+_OWNER = UUID(int=7)
+
+
+class TestRunDatasets:
+    """A run mounts the job's datasets its user holds, and a discovery or
+    report run hands their skills to its agent."""
+
+    @staticmethod
+    def _patches(mounted: list[tuple[RunDataset, Skill]]):
+        return (
+            patch(
+                "openscientist.job_container.runner.get_settings",
+                return_value=TestContainerDatabaseLogin._settings(),
+            ),
+            patch(
+                "openscientist.agent.factory.agent_class_for_provider_id",
+                return_value=MagicMock(RUN_HOME=None),
+            ),
+            patch(
+                "openscientist.job_container.runner.run_datasets",
+                new_callable=AsyncMock,
+                return_value=mounted,
+            ),
+        )
+
+    def test_a_discovery_run_mounts_its_datasets_and_writes_their_skills(
+        self, tmp_path: Path
+    ) -> None:
+        runner, client = _runner_with_client()
+        a, b, c = self._patches([(_ATLAS, _ATLAS_SKILL)])
+        try:
+            with a, b, c as resolve:
+                runner.launch("job-123", tmp_path, user_id=_OWNER)
+            resolve.assert_awaited_once_with("job-123", _OWNER)
+            assert _request(client)["datasets"] == [{"key": "atlas-v2", "slug": "atlas"}]
+            assert json.loads((tmp_path / DATASET_SKILLS_FILE).read_text()) == [
+                {
+                    "slug": "atlas",
+                    "name": "Mouse atlas",
+                    "description": "Single-cell atlas",
+                    "content": "# Mouse atlas",
+                }
+            ]
+            assert set(runs_mounting(_ATLAS.dataset_id, _OWNER)) == {_LOGIN.role}
+            assert runs_mounting(_ATLAS.dataset_id, UUID(int=8)) == {}
+        finally:
+            revoke_run_credentials(_LOGIN.role)
+
+    def test_a_run_without_datasets_drops_the_earlier_skills(self, tmp_path: Path) -> None:
+        (tmp_path / DATASET_SKILLS_FILE).write_text("[]")
+        runner, client = _runner_with_client()
+        a, b, c = self._patches([])
+        try:
+            with a, b, c:
+                runner.launch("job-123", tmp_path, user_id=_OWNER)
+        finally:
+            revoke_run_credentials(_LOGIN.role)
+        assert "datasets" not in _request(client)
+        assert not (tmp_path / DATASET_SKILLS_FILE).exists()
+
+    def test_a_chat_turn_mounts_its_datasets_and_keeps_the_job_skills(self, tmp_path: Path) -> None:
+        (tmp_path / DATASET_SKILLS_FILE).write_text("job skills")
+        runner, client = _runner_with_client()
+        client.wait.return_value = {"exit_code": 0, "timeout": False}
+        a, b, c = self._patches([(_ATLAS, _ATLAS_SKILL)])
+        with a, b, c:
+            runner.run_chat_turn("job-123", tmp_path, "t1", user_id=_OWNER)
+        assert _request(client)["datasets"] == [{"key": "atlas-v2", "slug": "atlas"}]
+        assert (tmp_path / DATASET_SKILLS_FILE).read_text() == "job skills"
+
+    def test_a_chat_turn_stopped_for_a_removed_dataset_says_why(self, tmp_path: Path) -> None:
+        runner, client = _runner_with_client()
+        reason = "Stopped because access to the dataset Mouse atlas was removed"
+        client.list_containers.return_value = [
+            _listed_entry({AGENT_LOGIN_LABEL: _LOGIN.role}, "c" * 64)
+        ]
+
+        def wait(ref: str, timeout_seconds: int) -> dict[str, object]:
+            runner.stop_chat_turn(_LOGIN.role, reason)
+            return {"exit_code": 137, "timeout": False}
+
+        client.wait.side_effect = wait
+        a, b, c = self._patches([(_ATLAS, _ATLAS_SKILL)])
+        with a, b, c, pytest.raises(ChatStoppedError, match=reason):
+            runner.run_chat_turn("job-123", tmp_path, "t1", user_id=_OWNER)
+        client.list_containers.assert_any_call([f"{AGENT_LOGIN_LABEL}={_LOGIN.role}"])
+        client.stop.assert_any_call("c" * 64, timeout_seconds=_STOP_GRACE_SECONDS)
+        client.logs.assert_not_called()

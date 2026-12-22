@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from openscientist.database.models import Skill
 
+#: The category of a dataset's skill, rendered per job and never stored.
+DATASET_SKILL_CATEGORY = "dataset"
+#: The file in the job directory holding the dataset skills of the next
+#: discovery or report run, written by the web before it launches the run.
+DATASET_SKILLS_FILE = ".dataset_skills.json"
+
 
 def _yaml_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'

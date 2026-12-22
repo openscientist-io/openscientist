@@ -272,7 +272,7 @@ def test_a_chat_turn_removes_its_home_when_it_ends(
     job_dir = launches.jobs_dir / "job-1"
     job_dir.mkdir(parents=True)
     launches.client.wait.return_value = {"exit_code": 0, "timeout": False}
-    launches.runner.run_chat_turn("job-1", job_dir, "t1")
+    launches.runner.run_chat_turn("job-1", job_dir, "t1", user_id=None)
     request = cast(dict[str, Any], launches.client.create_agent.call_args.args[0])
     assert request["mode"] == "chat"
     assert not Path(str(request["run_home"]["path"])).exists()

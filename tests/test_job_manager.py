@@ -1224,3 +1224,54 @@ class TestQueuedJobBudgetHold:
                 await self._cleanup(test_engine, owner, job)
                 budget_mod._billed = None
         budget_mod._billed_at = 0.0
+
+
+@pytest.mark.asyncio
+async def test_removing_a_dataset_stops_only_the_runs_mounting_it(tmp_path: Path) -> None:
+    """A removed grant stops that user's runs mounting the dataset, and a
+    deletion stops every run mounting it, each the way its kind stops."""
+    from openscientist.job_container.runner import JobContainerRunner
+    from openscientist.job_container.secrets import (
+        RunDataset,
+        RunKind,
+        issue_run_credentials,
+        revoke_run_credentials,
+    )
+
+    atlas, other = UUID(int=1), UUID(int=2)
+    alice, bob = UUID(int=10), UUID(int=11)
+    table: list[tuple[str, RunKind, UUID, UUID]] = [
+        ("job-a", "discovery", alice, atlas),
+        ("job-b", "chat", alice, atlas),
+        ("job-c", "report", alice, atlas),
+        ("job-d", "discovery", bob, atlas),
+        ("job-e", "chat", alice, other),
+    ]
+    runs = {f"agent_{uuid4().hex}": run for run in table}
+    for role, (job, kind, user, dataset) in runs.items():
+        mounted = RunDataset(dataset_id=dataset, name="Atlas", key="atlas-v1", slug="atlas")
+        issue_run_credentials(job, role, kind, airgapped=False, user_id=user, datasets=(mounted,))
+    chat_role = next(role for role, run in runs.items() if run[0] == "job-b")
+    manager = _new_manager(tmp_path)
+    removed = "Stopped because access to the dataset Atlas was removed"
+    deleted = "Stopped because the dataset Atlas was deleted"
+    try:
+        with (
+            patch.object(manager, "cancel_job", new_callable=AsyncMock) as cancel,
+            patch.object(JobContainerRunner, "stop_chat_turn") as stop_chat,
+            patch.object(JobContainerRunner, "stop") as stop,
+        ):
+            await manager.stop_dataset_runs(atlas, alice, removed)
+            assert cancel.await_args_list == [(("job-a", removed),)]
+            stop_chat.assert_called_once_with(chat_role, removed)
+            stop.assert_called_once_with("job-c")
+
+            cancel.reset_mock()
+            await manager.stop_dataset_runs(atlas, None, deleted)
+            assert sorted(call.args for call in cancel.await_args_list) == [
+                ("job-a", deleted),
+                ("job-d", deleted),
+            ]
+    finally:
+        for role in runs:
+            revoke_run_credentials(role)

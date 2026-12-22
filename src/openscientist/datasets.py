@@ -18,12 +18,14 @@ from sqlalchemy import Select, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openscientist.agent.skills import skill_document
+from openscientist.agent.skills import DATASET_SKILL_CATEGORY, render_skill_md
 from openscientist.database.models import (
     Administrator,
     Dataset,
     DatasetGrant,
     DatasetVersion,
+    JobDataset,
+    Skill,
     User,
 )
 from openscientist.database.models.dataset import (
@@ -34,8 +36,9 @@ from openscientist.database.models.dataset import (
 )
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
-from openscientist.database.session import thread_safe_user_session
+from openscientist.database.session import thread_safe_admin_session, thread_safe_user_session
 from openscientist.job_container.launcher_client import DatasetMeasureResponse
+from openscientist.job_container.secrets import RunDataset
 from openscientist.sizes import format_size
 
 _SLUG = re.compile(SLUG_PATTERN)
@@ -471,19 +474,130 @@ async def dataset_versions(
     return [VersionRow(*row) for row in page.tuples()], total
 
 
-def dataset_skill(view: DatasetView) -> str:
-    """The skill a job with the dataset's latest version gives its agent."""
-    version = view.latest
+def dataset_skill(
+    *, slug: str, name: str, description: str, agent_notes: str, version: VersionView
+) -> Skill:
+    """The unsaved skill a job using ``version`` of the dataset gives its agent."""
+    mount_path = f"/datasets/{slug}"
     lines = [
-        f"# {view.name}",
+        f"# {name}",
         "",
-        f"Mounted read-only at `{view.mount_path}`, version {version.number} "
+        f"Mounted read-only at `{mount_path}`, version {version.number} "
         f"registered {version.registered_at:%Y-%m-%d}, {format_size(version.size_bytes)} "
-        f"in {version.file_count} files.",
+        f"in {version.file_count} files. A run for someone without access to the "
+        "dataset does not have it mounted.",
     ]
-    if view.agent_notes.strip():
-        lines += ["", view.agent_notes.strip()]
+    if agent_notes.strip():
+        lines += ["", agent_notes.strip()]
     if version.entries:
         lines += ["", "## Top-level entries", ""]
-        lines += [f"- `{view.mount_path}/{entry}`" for entry in version.entries]
-    return skill_document(f"dataset--{view.slug}", view.description, view.name, "\n".join(lines))
+        lines += [f"- `{mount_path}/{entry}`" for entry in version.entries]
+    return Skill(
+        category=DATASET_SKILL_CATEGORY,
+        slug=slug,
+        name=name,
+        description=description,
+        content="\n".join(lines),
+    )
+
+
+def dataset_skill_document(view: DatasetView) -> str:
+    """The ``SKILL.md`` a new job using the dataset gives its agent."""
+    return render_skill_md(
+        dataset_skill(
+            slug=view.slug,
+            name=view.name,
+            description=view.description,
+            agent_notes=view.agent_notes,
+            version=view.latest,
+        )
+    )
+
+
+async def record_job_datasets(session: AsyncSession, job_id: UUID, owner_id: UUID) -> None:
+    """Give a new job the latest version of every live dataset its owner is granted."""
+    latest = await session.scalars(
+        select(DatasetVersion.id)
+        .distinct(DatasetVersion.dataset_id)
+        .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+        .join(DatasetGrant, DatasetGrant.dataset_id == Dataset.id)
+        .where(DatasetGrant.user_id == owner_id, Dataset.deleted_at.is_(None))
+        .order_by(DatasetVersion.dataset_id, DatasetVersion.number.desc())
+    )
+    session.add_all(JobDataset(job_id=job_id, dataset_version_id=version) for version in latest)
+    await session.commit()
+
+
+def _granted_to(user_id: UUID) -> Select[tuple[UUID]]:
+    return select(DatasetGrant.dataset_id).where(DatasetGrant.user_id == user_id)
+
+
+async def run_datasets(job_id: str, user_id: UUID | None) -> list[tuple[RunDataset, Skill]]:
+    """The job's dataset versions a run for ``user_id`` mounts, the live ones
+    ``user_id`` is granted now, each with the skill its agent reads."""
+    if user_id is None:
+        return []
+    async with thread_safe_admin_session() as session:
+        rows = await session.execute(
+            select(
+                Dataset.id,
+                Dataset.slug,
+                Dataset.name,
+                Dataset.description,
+                Dataset.agent_notes,
+                DatasetVersion.source_key,
+                DatasetVersion.id.label("version_id"),
+                DatasetVersion.number,
+                DatasetVersion.created_at,
+                DatasetVersion.size_bytes,
+                DatasetVersion.file_count,
+                DatasetVersion.entries,
+            )
+            .join(DatasetVersion, DatasetVersion.dataset_id == Dataset.id)
+            .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
+            .where(
+                JobDataset.job_id == UUID(job_id),
+                Dataset.deleted_at.is_(None),
+                Dataset.id.in_(_granted_to(user_id)),
+            )
+            .order_by(Dataset.slug)
+        )
+    return [
+        (
+            RunDataset(dataset_id=row.id, name=row.name, key=row.source_key, slug=row.slug),
+            dataset_skill(
+                slug=row.slug,
+                name=row.name,
+                description=row.description,
+                agent_notes=row.agent_notes,
+                version=VersionView(
+                    row.version_id,
+                    row.number,
+                    row.created_at,
+                    row.size_bytes,
+                    row.file_count,
+                    row.entries,
+                ),
+            ),
+        )
+        for row in rows
+    ]
+
+
+async def still_granted(
+    datasets: tuple[RunDataset, ...], user_id: UUID | None
+) -> tuple[RunDataset, ...]:
+    """The ``datasets`` that are live and granted to ``user_id`` now."""
+    if not datasets or user_id is None:
+        return ()
+    async with thread_safe_admin_session() as session:
+        allowed = set(
+            await session.scalars(
+                select(Dataset.id).where(
+                    Dataset.id.in_([dataset.dataset_id for dataset in datasets]),
+                    Dataset.deleted_at.is_(None),
+                    Dataset.id.in_(_granted_to(user_id)),
+                )
+            )
+        )
+    return tuple(dataset for dataset in datasets if dataset.dataset_id in allowed)

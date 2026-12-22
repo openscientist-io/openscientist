@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from openscientist_launcher.config import LauncherConfig
+from openscientist_launcher.datasets import DATASET_SLUG, MAX_DATASETS, source_path
 
 JOB_ID = re.compile(r"^[0-9a-f-]{36}$")
 LOGIN_ROLE = re.compile(r"^agent_[0-9a-f]{32}$")
@@ -96,6 +97,14 @@ class ValidationError(Exception):
 
 
 @dataclass(frozen=True)
+class DatasetMount:
+    """The dataset source ``key``, which a container sees read-only at ``/datasets/<slug>``."""
+
+    slug: str
+    key: str
+
+
+@dataclass(frozen=True)
 class AgentLaunch:
     job_id: str
     mode: str
@@ -110,6 +119,7 @@ class AgentLaunch:
     airgapped: bool
     egress_allow: tuple[str, ...]
     pids_limit: int
+    datasets: tuple[DatasetMount, ...]
 
 
 @dataclass(frozen=True)
@@ -129,6 +139,7 @@ class ExecRequest:
     iteration: int
     data_files: tuple[dict[str, object], ...]
     pids_limit: int
+    datasets: tuple[DatasetMount, ...]
 
 
 def _as_mapping(body: object, key: str) -> dict[str, object]:
@@ -280,6 +291,36 @@ def _refuse_symlinked_components(jobs_root: Path, path_str: str, *, what: str) -
             raise ValidationError(f"{what} crosses a symlink below the jobs root")
 
 
+def _datasets(body: dict[str, object], cfg: LauncherConfig) -> tuple[DatasetMount, ...]:
+    """The sources the request names by key, each under a distinct slug."""
+    raw = body.get("datasets")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValidationError("datasets must be a list")
+    if not raw:
+        return ()
+    if cfg.datasets_root is None:
+        raise ValidationError("datasets are not configured on the launcher")
+    if len(raw) > MAX_DATASETS:
+        raise ValidationError("datasets exceeds the launcher's bound")
+    mounts: list[DatasetMount] = []
+    slugs: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, dict) or set(entry) != {"key", "slug"}:
+            raise ValidationError("each datasets entry must carry key and slug")
+        key, slug = entry["key"], entry["slug"]
+        if not isinstance(slug, str) or not DATASET_SLUG.match(slug):
+            raise ValidationError("a datasets slug is not a dataset path name")
+        if slug in slugs:
+            raise ValidationError("a datasets slug is repeated")
+        if not isinstance(key, str) or source_path(cfg.datasets_root, key) is None:
+            raise ValidationError("a datasets key names no dataset source")
+        slugs.add(slug)
+        mounts.append(DatasetMount(slug=slug, key=key))
+    return tuple(mounts)
+
+
 def _run_home(body: dict[str, object], cfg: LauncherConfig) -> Path | None:
     raw = body.get("run_home")
     if raw is None:
@@ -311,6 +352,7 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
             "pids_limit",
             "airgapped",
             "egress_allow",
+            "datasets",
         ),
     )
     if unknown:
@@ -384,6 +426,7 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
         pids_limit=_pids_limit(body, maximum=cfg.agent_max_pids),
         airgapped=airgapped,
         egress_allow=egress_allow,
+        datasets=_datasets(body, cfg),
     )
 
 
@@ -401,6 +444,7 @@ def validate_exec_request(body: object, cfg: LauncherConfig) -> ExecRequest:
             "airgapped",
             "egress_allow",
             "input",
+            "datasets",
         ),
     )
     if unknown:
@@ -482,4 +526,5 @@ def validate_exec_request(body: object, cfg: LauncherConfig) -> ExecRequest:
         description=description,
         iteration=iteration,
         data_files=tuple(data_files),
+        datasets=_datasets(body, cfg),
     )

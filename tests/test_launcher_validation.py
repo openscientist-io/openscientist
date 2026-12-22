@@ -739,3 +739,70 @@ class TestExecutorTemplate:
         assert "cap_add" not in kwargs
         assert kwargs["entrypoint"] == []
         assert "environment" not in kwargs
+
+
+def _dataset_source(tmp_path: Path) -> Path:
+    root = tmp_path / "datasets"
+    (root / "atlas-v1").mkdir(parents=True)
+    (root / "cohort-2026").mkdir()
+    (root / "notes.txt").write_text("not a source", encoding="utf-8")
+    return root
+
+
+class TestDatasetMounts:
+    @pytest.mark.parametrize("agent", [True, False])
+    def test_each_dataset_is_its_own_read_only_mount(self, tmp_path: Path, agent: bool) -> None:
+        jobs = _jobs(tmp_path)
+        root = _dataset_source(tmp_path)
+        cfg = _config(jobs, datasets_root=root)
+        datasets = [
+            {"key": "atlas-v1", "slug": "mouse-atlas"},
+            {"key": "cohort-2026", "slug": "cohort"},
+        ]
+        if agent:
+            launch = validate_agent_request(_agent_request(datasets=datasets), cfg)
+            kwargs = agent_run_kwargs(cfg, launch, network="bridge")
+        else:
+            body = {**_executor_body(jobs), "datasets": datasets}
+            kwargs = executor_run_kwargs(cfg, validate_exec_request(body, cfg), network="bridge")
+        binds = _binds(kwargs)
+        assert binds[str(root / "atlas-v1")] == ("/datasets/mouse-atlas", True)
+        assert binds[str(root / "cohort-2026")] == ("/datasets/cohort", True)
+        assert str(root) not in binds
+
+    @pytest.mark.parametrize(
+        ("datasets", "message"),
+        [
+            ([{"key": "missing", "slug": "x"}], "names no dataset source"),
+            ([{"key": "notes.txt", "slug": "x"}], "names no dataset source"),
+            ([{"key": "../jobs", "slug": "x"}], "names no dataset source"),
+            ([{"key": "atlas-v1", "slug": "../etc"}], "not a dataset path name"),
+            ([{"key": "atlas-v1", "slug": "Atlas"}], "not a dataset path name"),
+            (
+                [{"key": "atlas-v1", "slug": "x"}, {"key": "cohort-2026", "slug": "x"}],
+                "slug is repeated",
+            ),
+            ([{"key": "atlas-v1"}], "must carry key and slug"),
+            ([{"key": "atlas-v1", "slug": "x", "path": "/"}], "must carry key and slug"),
+            ({"key": "atlas-v1", "slug": "x"}, "must be a list"),
+        ],
+    )
+    @pytest.mark.parametrize("agent", [True, False])
+    def test_a_bad_dataset_is_refused(
+        self, tmp_path: Path, agent: bool, datasets: object, message: str
+    ) -> None:
+        jobs = _jobs(tmp_path)
+        cfg = _config(jobs, datasets_root=_dataset_source(tmp_path))
+        with pytest.raises(ValidationError, match=message):
+            if agent:
+                validate_agent_request(_agent_request(datasets=datasets), cfg)
+            else:
+                validate_exec_request({**_executor_body(jobs), "datasets": datasets}, cfg)
+
+    def test_datasets_need_a_configured_source(self, tmp_path: Path) -> None:
+        jobs = _jobs(tmp_path)
+        cfg = _config(jobs)
+        datasets = [{"key": "atlas-v1", "slug": "atlas"}]
+        with pytest.raises(ValidationError, match="not configured"):
+            validate_agent_request(_agent_request(datasets=datasets), cfg)
+        assert validate_agent_request(_agent_request(datasets=[]), cfg).datasets == ()
