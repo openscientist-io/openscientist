@@ -1,0 +1,14 @@
+# The cluster of the Kubernetes launcher tests. Its node pulls from the
+# registry kind-action starts, and sees the runner's shared directory at the
+# same path, so the jobs roots the tests create are the pods' claims.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: /tmp/openscientist-kind
+        containerPath: /tmp/openscientist-kind

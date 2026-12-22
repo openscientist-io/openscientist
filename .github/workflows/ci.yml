@@ -153,8 +153,11 @@ jobs:
       id-token: write
 
     env:
-      # A test whose image is missing fails here instead of skipping.
+      # A test whose image or cluster is missing fails here instead of skipping.
       OPENSCIENTIST_REQUIRE_SYSTEM_TESTS: "1"
+      OPENSCIENTIST_TEST_KUBE_CONTEXT: kind-openscientist
+      OPENSCIENTIST_TEST_REGISTRY: localhost:5000
+      OPENSCIENTIST_TEST_KUBERNETES_SHARED_DIR: /tmp/openscientist-kind
 
     steps:
       # Codecov files a pull request's coverage under its head commit, as in the test job.
@@ -180,6 +183,25 @@ jobs:
           docker build -f Dockerfile.executor -t openscientist-executor:latest \
             --build-arg BASE_IMAGE=openscientist-base:latest \
             --build-arg OPENSCIENTIST_COMMIT="$(git rev-parse HEAD)" .
+
+      # Created before the cluster, so the node's mount of it is the runner's own directory.
+      - run: mkdir -p "$OPENSCIENTIST_TEST_KUBERNETES_SHARED_DIR"
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
+        with:
+          cluster_name: openscientist
+          config: .github/kind.yaml
+          registry: true
+          registry_image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+
+      # Docker pushes over plain HTTP only to localhost, so the node maps that name to the registry.
+      - name: Node pulls localhost:5000 from the registry
+        run: |
+          for node in $(kind get nodes --name openscientist); do
+            docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5000
+            echo '[host."http://kind-registry:5000"]' |
+              docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/localhost:5000/hosts.toml
+          done
 
       - name: Launcher tests
         run: .venv/bin/python -m pytest -m "(requires_base_image or requires_executor_image) and not network" -rs --cov=src/openscientist --cov-report=term-missing --cov-report=xml
