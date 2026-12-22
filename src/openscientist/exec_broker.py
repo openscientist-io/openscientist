@@ -25,8 +25,9 @@ from openscientist.budget import check_budget
 from openscientist.container_manager import ContainerManager, get_container_manager
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import get_admin_session
+from openscientist.datasets import still_granted
 from openscientist.exec_broker_client import EXEC_TOKEN_HEADER, RUST_MIN_TIMEOUT_SECONDS
-from openscientist.job_container.secrets import broker_accepts
+from openscientist.job_container.secrets import broker_accepts, broker_run
 from openscientist.job_container.utils import HostPathSettings, to_container_path
 from openscientist.job_manager import _effective_model
 from openscientist.listener import bind_listener
@@ -97,7 +98,8 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
         if not isinstance(job_id, str) or not job_id:
             return JSONResponse({"error": "missing job_id"}, status_code=400)
 
-        if not presented or not broker_accepts(job_id, presented):
+        run = broker_run(job_id, presented) if presented else None
+        if run is None:
             return Response("unauthorized", status_code=401)
 
         language = body.get("language", "python")
@@ -172,6 +174,13 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
         except _PathConfinementError as exc:
             return JSONResponse({"error": str(exc)}, status_code=403)
 
+        try:
+            # A removed grant or a deleted dataset leaves the run's later executions.
+            datasets = await still_granted(run.datasets, run.user_id)
+        except Exception:
+            logger.exception("Failed to read the datasets of job %s", job_id)
+            return Response("the job's datasets could not be read", status_code=500)
+
         active = executions.setdefault(job_id, set())
         if len(active) >= cs.executor_max_concurrent_per_job:
             return JSONResponse(
@@ -191,6 +200,7 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
                 iteration=iteration,
                 data_files=data_files,
                 language=language,
+                datasets=datasets,
             )
             return JSONResponse(_bounded_result(result))
 

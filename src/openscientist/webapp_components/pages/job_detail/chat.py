@@ -10,7 +10,7 @@ from openscientist.auth import is_current_user_admin
 from openscientist.database.models import JobChatMessage
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session_ctx
-from openscientist.exceptions import BudgetExceededError
+from openscientist.exceptions import BudgetExceededError, ChatStoppedError
 from openscientist.job.types import JobStatus
 from openscientist.job_chat import (
     ChatAdmissionError,
@@ -456,7 +456,13 @@ class _ChatTabController:
     async def _send_message_to_backend(self, message: str) -> None:
         async with get_session_ctx() as session:
             await set_current_user(session, UUID(self.context.user_id))
-            await send_chat_message(session, self.job_uuid, message, self.context.job_dir)
+            await send_chat_message(
+                session,
+                self.job_uuid,
+                message,
+                self.context.job_dir,
+                UUID(self.context.user_id),
+            )
 
     def _restore_input(self, guard: ClientGuard) -> None:
         if not guard.is_connected or self.send_btn is None or self.chat_input is None:
@@ -495,7 +501,12 @@ class _ChatTabController:
             self._toggle_typing_indicator(False)
             self._play_sound("sound-receive")
             await self._append_new_messages()
-        except (BudgetExceededError, ChatAdmissionError, ChatResponseTooLargeError) as exc:
+        except (
+            BudgetExceededError,
+            ChatAdmissionError,
+            ChatResponseTooLargeError,
+            ChatStoppedError,
+        ) as exc:
             logger.warning("Chat turn refused: %s", exc)
             if guard.is_connected:
                 self._toggle_typing_indicator(False)

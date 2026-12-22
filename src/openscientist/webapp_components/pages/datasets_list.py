@@ -10,7 +10,7 @@ from nicegui import ui
 from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
 from openscientist.datasets import (
     dataset_rows,
-    dataset_skill,
+    dataset_skill_document,
     dataset_versions,
     dataset_view,
     version_directories,
@@ -219,5 +219,7 @@ async def dataset_detail_page(slug: str) -> None:
             "up front and reads the rest when the question needs it."
         ).classes("text-xs text-gray-600")
         ui.add_css(".os-wrapped-code pre { white-space: pre-wrap; overflow-wrap: anywhere; }")
-        ui.code(dataset_skill(view), language="markdown").classes("w-full os-wrapped-code")
+        ui.code(dataset_skill_document(view), language="markdown").classes(
+            "w-full os-wrapped-code"
+        )
     await versions.show_first_page()

@@ -479,6 +479,7 @@ async def _open_delete_dialog(dataset_id: UUID, name: str, slug: str, on_changed
             except DatasetError as exc:
                 ui.notify(str(exc), type="negative")
                 return
+            await _stop_runs(dataset_id, None, f"Stopped because the dataset {name} was deleted")
             dialog.close()
             ui.notify(f"{name} deleted", type="positive")
             await on_changed()
@@ -491,6 +492,13 @@ async def _open_delete_dialog(dataset_id: UUID, name: str, slug: str, on_changed
         )
         button.bind_enabled_from(confirm, "value", backward=lambda value: value == slug)
     dialog.open()
+
+
+async def _stop_runs(dataset_id: UUID, user_id: UUID | None, reason: str) -> None:
+    """Stop the runs a committed removal took the dataset from."""
+    from openscientist.web_app import get_job_manager
+
+    await get_job_manager().stop_dataset_runs(dataset_id, user_id, reason)
 
 
 async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -> None:
@@ -568,6 +576,11 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
                     except DatasetError as exc:
                         ui.notify(str(exc), type="negative")
                     else:
+                        await _stop_runs(
+                            dataset_id,
+                            user_id,
+                            f"Stopped because access to the dataset {name} was removed",
+                        )
                         ui.notify(f"{who} no longer has access to {name}", type="positive")
                     confirm.close()
                     await changed()
