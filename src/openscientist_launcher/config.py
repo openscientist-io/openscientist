@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-_BACKENDS = frozenset({"docker"})
 
 
 class ConfigError(Exception):
@@ -52,10 +51,30 @@ def _digests(env: Mapping[str, str], key: str) -> frozenset[str]:
 
 
 @dataclass(frozen=True)
+class DockerRuntime:
+    """The settings only the Docker backend reads."""
+
+    network: str | None
+    phenix_host_path: str | None
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "DockerRuntime":
+        return cls(
+            network=env.get("LAUNCHER_NETWORK") or None,
+            phenix_host_path=env.get("PHENIX_HOST_PATH") or None,
+        )
+
+
+_RUNTIMES: dict[str, type[DockerRuntime]] = {
+    "docker": DockerRuntime,
+}
+
+
+@dataclass(frozen=True)
 class LauncherConfig:
     """Every bound the launcher enforces comes from here, never from a request."""
 
-    backend: str
+    runtime: DockerRuntime
     jobs_root: Path
     agent_image: str
     executor_image: str
@@ -65,9 +84,7 @@ class LauncherConfig:
     web_uid: int
     web_gid: int
     socket_path: Path
-    network: str | None
     agent_platform: str | None
-    phenix_host_path: str | None
     agent_max_memory_mib: int
     agent_max_cpu: float
     executor_max_memory_mib: int
@@ -77,6 +94,10 @@ class LauncherConfig:
     jobs_free_space_reserve_mib: int = 1024
     agent_max_pids: int = 4096
     executor_max_pids: int = 4096
+
+    @property
+    def phenix_host_path(self) -> str | None:
+        return self.runtime.phenix_host_path
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "LauncherConfig":
@@ -105,10 +126,11 @@ class LauncherConfig:
         if agent_max_pids <= 0 or executor_max_pids <= 0:
             raise ConfigError("the PID bounds must be positive")
         backend = _require(env, "LAUNCHER_BACKEND")
-        if backend not in _BACKENDS:
-            raise ConfigError(f"LAUNCHER_BACKEND must be one of {', '.join(sorted(_BACKENDS))}")
+        runtime = _RUNTIMES.get(backend)
+        if runtime is None:
+            raise ConfigError(f"LAUNCHER_BACKEND must be one of {', '.join(sorted(_RUNTIMES))}")
         return cls(
-            backend=backend,
+            runtime=runtime.from_env(env),
             jobs_root=Path(_require(env, "JOBS_ROOT")),
             agent_image=_require(env, "AGENT_IMAGE"),
             executor_image=_require(env, "EXECUTOR_IMAGE"),
@@ -118,9 +140,7 @@ class LauncherConfig:
             web_uid=web_uid,
             web_gid=web_gid,
             socket_path=Path(env.get("LAUNCHER_SOCKET_PATH", "/run/launcher/launcher.sock")),
-            network=env.get("LAUNCHER_NETWORK") or None,
             agent_platform=env.get("LAUNCHER_AGENT_PLATFORM") or None,
-            phenix_host_path=env.get("PHENIX_HOST_PATH") or None,
             agent_max_memory_mib=agent_max_memory_mib,
             agent_max_cpu=agent_max_cpu,
             executor_max_memory_mib=executor_max_memory_mib,
