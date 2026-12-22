@@ -91,8 +91,11 @@ jobs:
       OPENSCIENTIST_REQUIRE_SYSTEM_TESTS: "1"
 
     steps:
+      # Codecov files a pull request's coverage under its head commit, so the
+      # lines measured must be the head's and never those of the merge commit.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -154,8 +157,10 @@ jobs:
       OPENSCIENTIST_REQUIRE_SYSTEM_TESTS: "1"
 
     steps:
+      # Codecov files a pull request's coverage under its head commit, as in the test job.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -174,7 +179,7 @@ jobs:
           docker build -f Dockerfile.base -t openscientist-base:latest .
           docker build -f Dockerfile.executor -t openscientist-executor:latest \
             --build-arg BASE_IMAGE=openscientist-base:latest \
-            --build-arg OPENSCIENTIST_COMMIT="$GITHUB_SHA" .
+            --build-arg OPENSCIENTIST_COMMIT="$(git rev-parse HEAD)" .
 
       - name: Launcher tests
         run: .venv/bin/python -m pytest -m "(requires_base_image or requires_executor_image) and not network" -rs --cov=src/openscientist --cov-report=term-missing --cov-report=xml
