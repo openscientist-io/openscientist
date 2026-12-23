@@ -21,7 +21,6 @@ from openscientist.webapp_components.components.common import (
     render_field_row,
 )
 from openscientist.webapp_components.components.paged_table import (
-    COMPACT_ROWS_PER_PAGE_OPTIONS,
     PagedTable,
     TablePage,
 )
@@ -148,7 +147,6 @@ def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> Pa
         marker="share-list",
         setup=setup,
         dense=True,
-        rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
     )
 
 

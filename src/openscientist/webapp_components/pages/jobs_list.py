@@ -55,7 +55,6 @@ from openscientist.webapp_components.components.job_table import (
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
-    COMPACT_ROWS_PER_PAGE_OPTIONS,
     PagedTable,
     TablePage,
 )
@@ -609,7 +608,6 @@ async def jobs_page() -> None:
                 error_message="Couldn't load your jobs. Retrying.",
                 marker="owned-jobs",
                 setup=setup_my_jobs,
-                rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
             )
 
         with ui.tab_panel(shared_tab):
@@ -651,7 +649,6 @@ async def jobs_page() -> None:
                 error_message="Couldn't load the shared jobs. Retrying.",
                 marker="shared-jobs",
                 setup=setup_shared_jobs,
-                rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
             )
 
     # NiceGUI sends the page as soon as anything on it waits for the browser,

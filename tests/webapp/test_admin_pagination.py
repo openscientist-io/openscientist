@@ -131,11 +131,11 @@ async def test_the_users_table_sends_one_page_and_fetches_the_next_on_request(
         await browser.open("/")
         await browser.should_see(kind=ui.table, retries=50)
         table = _table(browser)
-        assert _ids(table) == newest_users[:25]
+        assert _ids(table) == newest_users[:10]
         assert table.pagination["rowsNumber"] == others
 
-        browser.find(ui.table).trigger("request", {"pagination": {"page": 2, "rowsPerPage": 25}})
-        await _eventually(lambda: _ids(table)[:5] == newest_users[25:])
+        browser.find(ui.table).trigger("request", {"pagination": {"page": 2, "rowsPerPage": 10}})
+        await _eventually(lambda: _ids(table) == newest_users[10:20])
         assert table.pagination["page"] == 2
         assert str(admin.id) not in _ids(table)
 
@@ -156,7 +156,7 @@ async def test_the_cost_ledger_totals_every_record_while_the_table_holds_one_pag
         await browser.should_see("Input Tokens: 300")
         await browser.should_see(kind=ui.table, retries=50)
         table = _table(browser)
-        assert len(table.rows) == 25
+        assert len(table.rows) == 10
         assert table.pagination["rowsNumber"] == 30
 
 
@@ -221,7 +221,7 @@ async def test_a_search_without_matches_says_so_and_clearing_it_lists_everything
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("requested", "shown"), [(0, 25), (100_000, 25), (True, 25), ("50", 25), (50, 50)]
+    ("requested", "shown"), [(0, 10), (100_000, 10), (True, 10), ("50", 10), (50, 50)]
 )
 async def test_a_page_size_the_table_does_not_offer_keeps_the_current_one(
     requested: object, shown: int
