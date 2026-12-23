@@ -68,6 +68,7 @@ from openscientist.webapp_components.components.paged_table import (
     TableSort,
 )
 from openscientist.webapp_components.pages.billing import render_billing_panel
+from openscientist.webapp_components.pages.datasets_panel import render_datasets_panel
 from openscientist.webapp_components.pages.feedback_panel import render_feedback_panel
 from openscientist.webapp_components.pages.queue_panel import render_queue_panel
 from openscientist.webapp_components.pages.settings_panel import render_settings_panel
@@ -128,6 +129,7 @@ async def admin_page() -> None:
             with users_tab:
                 pending_badge = ui.badge(color="orange").props("floating")
                 pending_badge.set_visibility(False)
+            datasets_tab = ui.tab("Datasets", icon="dataset")
             feedback_tab = ui.tab("Feedback", icon="feedback")
             with feedback_tab:
                 unread_badge = ui.badge(color="red").props("floating")
@@ -153,6 +155,10 @@ async def admin_page() -> None:
 
             with orphaned_panel:
                 ui.timer(0.1, render_orphaned_jobs_panel, once=True)
+
+            # Datasets Panel (deferred)
+            with ui.tab_panel(datasets_tab):
+                ui.timer(0.1, render_datasets_panel, once=True)
 
             # Feedback Panel (deferred), whose loads keep the tab's unread count
             def show_unread(count: int) -> None:

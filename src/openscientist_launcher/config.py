@@ -77,6 +77,7 @@ class LauncherConfig:
     jobs_free_space_reserve_mib: int = 1024
     agent_max_pids: int = 4096
     executor_max_pids: int = 4096
+    datasets_root: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "LauncherConfig":
@@ -130,4 +131,5 @@ class LauncherConfig:
             max_lifetime_seconds=max_lifetime_seconds,
             max_egress_entries=max_egress_entries,
             jobs_free_space_reserve_mib=reserve_mib,
+            datasets_root=Path(env["DATASETS_ROOT"]) if env.get("DATASETS_ROOT") else None,
         )
