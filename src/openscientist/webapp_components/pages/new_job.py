@@ -16,6 +16,7 @@ from openscientist.auth import (
     is_current_user_admin,
     require_auth,
 )
+from openscientist.datasets import dataset_rows
 from openscientist.exceptions import BudgetExceededError, IterationLimitError
 from openscientist.providers import check_provider_config
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
@@ -24,6 +25,7 @@ from openscientist.webapp_components.components.banners import (
     render_pending_approval_notice,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
+from openscientist.webapp_components.pages.datasets_list import granted_datasets_table
 from openscientist.webapp_components.utils.permissions import revalidate_session
 from openscientist.webapp_components.utils.session import (
     PendingUpload,
@@ -206,6 +208,33 @@ class _JobUpload(ui.upload):
         return super().reset()
 
 
+async def _render_datasets_line(user_id: uuid.UUID) -> None:
+    """How many datasets a new job gets, with View listing them, nothing while there are none."""
+    _, total = await dataset_rows(user_id, "", 0, 1)
+    if total == 0:
+        return
+    with ui.dialog() as dialog, ui.card().classes("w-[960px] max-w-full"):
+        ui.label("Datasets of the Job").classes("text-h6")
+        ui.label(
+            "The job reads each dataset you have access to, at its latest version, "
+            "read-only under /datasets."
+        ).classes("text-sm text-gray-600")
+        datasets = granted_datasets_table(user_id, new_tab=True)
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Close", on_click=dialog.close).props("flat")
+
+    async def view() -> None:
+        dialog.open()
+        await datasets.show_first_page()
+
+    with ui.row().classes("items-center gap-2 text-sm text-gray-700"):
+        ui.icon("dataset", size="sm").classes("text-gray-500")
+        ui.label(
+            f"This job gets {total} dataset{'' if total == 1 else 's'} read-only under /datasets."
+        )
+        ui.button("View", on_click=view).props("flat dense no-caps color=primary")
+
+
 @ui.page("/new")
 @require_auth
 async def new_job_page() -> None:
@@ -256,6 +285,8 @@ async def new_job_page() -> None:
         )
 
         _JobUpload(session_id, max_file_size_mb).classes("w-full os-compact-upload")
+        if user_id is not None:
+            await _render_datasets_line(uuid.UUID(user_id))
 
         ui.separator()
 

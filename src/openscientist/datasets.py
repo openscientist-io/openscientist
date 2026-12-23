@@ -531,6 +531,34 @@ async def record_job_datasets(job_id: UUID, owner_id: UUID) -> None:
         await session.commit()
 
 
+@dataclass(frozen=True)
+class JobDatasetRow:
+    """A dataset version a job uses, as its page lists it."""
+
+    slug: str
+    name: str
+    version: int
+
+
+async def job_dataset_rows(
+    user_id: UUID, job_id: UUID, offset: int, limit: int
+) -> tuple[list[JobDatasetRow], int]:
+    """One page by name of the dataset versions the job uses that RLS shows
+    ``user_id``, and the total."""
+    listed = (
+        select(Dataset.slug, Dataset.name, DatasetVersion.number)
+        .join(DatasetVersion, DatasetVersion.dataset_id == Dataset.id)
+        .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
+        .where(JobDataset.job_id == job_id)
+    )
+    async with thread_safe_user_session(user_id) as session:
+        page = await session.execute(
+            listed.order_by(Dataset.name, Dataset.slug).offset(offset).limit(limit)
+        )
+        total = await count_rows(session, listed)
+    return [JobDatasetRow(*row) for row in page.tuples()], total
+
+
 async def run_datasets(job_id: str, user_id: UUID | None) -> list[tuple[RunDataset, Skill]]:
     """The job's dataset versions RLS shows ``user_id`` now, which a run for
     ``user_id`` mounts, each with the skill its agent reads."""

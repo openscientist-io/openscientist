@@ -13,6 +13,7 @@ from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_data_file import JobDataFile
 from openscientist.database.paging import count_rows
 from openscientist.database.session import thread_safe_user_session
+from openscientist.datasets import job_dataset_rows
 from openscientist.job.types import JobInfo, JobStatus, completed_iterations
 from openscientist.job_files import list_job_files
 from openscientist.knowledge_state import KnowledgeState
@@ -128,6 +129,25 @@ async def load_attachment_page(
             for file_id, name, path, size in files.tuples()
         ]
     return TablePage(rows, total)
+
+
+async def load_job_dataset_page(
+    job_id: str, user_id: str, _search: str, offset: int, limit: int
+) -> TablePage:
+    """The page by name of the job's dataset versions RLS shows the page's viewer."""
+    rows, total = await job_dataset_rows(UUID(user_id), UUID(job_id), offset, limit)
+    return TablePage(
+        [
+            {
+                "slug": row.slug,
+                "name": row.name,
+                "version": row.version,
+                "title": f"Read-only at /datasets/{row.slug}",
+            }
+            for row in rows
+        ],
+        total,
+    )
 
 
 def _render_access_lost() -> None:
