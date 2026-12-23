@@ -331,6 +331,7 @@ async def test_the_job_page_follows_the_job_from_feedback_to_completion(
             patch("openscientist.webapp_components.components.navigation.ui", mock_ui),
             patch("openscientist.webapp_components.components.navigation.app", fake_app),
             patch("openscientist.webapp_components.components.notifications.ui", mock_ui),
+            patch("openscientist.webapp_components.components.paged_table.ui", mock_ui),
             patch.object(client_guard, "is_client_connected", return_value=True),
             patch.object(client_guard, "ui", mock_ui),
             patch.object(middleware, "app", fake_app),

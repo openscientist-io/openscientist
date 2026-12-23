@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import ValueChangeEventArguments
+from nicegui.events import GenericEventArguments
 from pydantic_settings import BaseSettings
 from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
@@ -34,7 +34,12 @@ from openscientist.settings import (
     get_settings,
 )
 from openscientist.webapp_components.components.banners import render_alert_banner
-from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.components.common import make_action_button_slot
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    list_page,
+)
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
 logger = logging.getLogger(__name__)
@@ -426,7 +431,7 @@ async def _render_settings(container: ui.column) -> None:
             cost_visibility = ui.switch(_COST_VISIBILITY[1], value=current.show_job_costs)
 
             ui.label("Sign-up").classes("text-subtitle2 font-bold text-gray-700 mt-4")
-            _render_approved_domains(current.auto_approve_email_domains, reload_history)
+            await _render_approved_domains(current.auto_approve_email_domains, reload_history)
 
             async def save() -> None:
                 try:
@@ -490,11 +495,18 @@ async def _history_page(search: str, offset: int, limit: int) -> TablePage | Non
     return TablePage(rows, total)
 
 
-def _render_approved_domains(
+_DOMAIN_COLUMNS: list[dict[str, str]] = [
+    {"name": "domain", "label": "Domain", "field": "domain", "align": "left"},
+    {"name": "actions", "label": "", "field": "domain", "align": "right"},
+]
+
+
+async def _render_approved_domains(
     stored: Sequence[str], on_change: Callable[[], Awaitable[None]]
 ) -> None:
-    """The auto-approve domains as removable chips under an input that adds
-    one, each change saved at once, then ``on_change`` awaited."""
+    """The auto-approve domains in a paged table, each with a button removing
+    it, under an input that adds one, each change saved at once, then
+    ``on_change`` awaited."""
     domains = list(stored)
 
     with ui.column().classes("w-full gap-1"):
@@ -515,7 +527,31 @@ def _render_approved_domains(
             "exactly, so lab.example.edu needs its own entry. Adding or removing one saves "
             "it at once."
         ).classes("text-xs text-gray-500")
-        chips = ui.row().classes("w-full gap-1 mt-1")
+
+        async def load(search: str, offset: int, limit: int) -> TablePage:
+            wanted = search.casefold()
+            listed = [{"domain": domain} for domain in domains if wanted in domain]
+            return list_page(listed, offset, limit)
+
+        def setup(table: ui.table) -> None:
+            table.add_slot(
+                "body-cell-actions",
+                make_action_button_slot(
+                    label="Remove", event_name="remove", icon="delete", color="negative"
+                ),
+            )
+
+        listing = PagedTable(
+            load,
+            columns=_DOMAIN_COLUMNS,
+            row_key="domain",
+            search_placeholder="Search domains",
+            empty="No domain is approved, so every new account waits for an admin.",
+            error_message="Failed to load the approved domains",
+            marker="approved-domains",
+            setup=setup,
+            dense=True,
+        )
 
     async def store(edit: Callable[[list[str]], list[str]]) -> bool:
         success, message = await _save_settings({_AUTO_APPROVE[0]: edit})
@@ -523,23 +559,9 @@ def _render_approved_domains(
             ui.notify(message, type="negative")
             return False
         domains[:] = (await current_admin_settings()).auto_approve_email_domains
+        await listing.reload()
         await on_change()
         return True
-
-    def show() -> None:
-        chips.clear()
-        with chips:
-            if not domains:
-                ui.label("No domain is approved, so every new account waits for an admin.").classes(
-                    "text-sm text-gray-600"
-                )
-            for domain in domains:
-                chip = ui.chip(domain, icon="alternate_email", color="grey-3", removable=True).mark(
-                    "approved-domain"
-                )
-                chip.on_value_change(
-                    lambda event, chip=chip, domain=domain: remove(event, chip, domain)
-                )
 
     async def add() -> None:
         try:
@@ -556,21 +578,17 @@ def _render_approved_domains(
             return
         if await store(lambda current: sorted({*current, *new})):
             entry.set_value("")
-            show()
             ui.notify(f"Approved {', '.join(new)}", type="positive")
 
-    async def remove(event: ValueChangeEventArguments[bool], chip: ui.chip, domain: str) -> None:
-        if event.value:
-            return
+    async def remove(event: GenericEventArguments) -> None:
+        domain = str(event.args["domain"])
         if await store(lambda current: [kept for kept in current if kept != domain]):
-            show()
             ui.notify(f"Removed {domain}", type="positive")
-        else:
-            chip.set_value(True)
 
+    listing.table.on("remove", remove)
     add_button.on_click(add)
     entry.on("keydown.enter", add)
-    show()
+    await listing.reload()
 
 
 def _history_table() -> PagedTable:

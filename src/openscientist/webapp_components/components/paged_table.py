@@ -114,8 +114,9 @@ class PagedTable:
     search. A load that changes nothing sends nothing to the browser.
 
     Without ``search_placeholder`` there is no search box, and ``load`` always
-    hears the empty string. ``marker`` marks the table, its empty state with
-    ``-empty`` and its error banner with ``-load-error`` appended.
+    hears the empty string. ``marker`` marks the table, its search box with
+    ``-search``, its empty state with ``-empty`` and its error banner with
+    ``-load-error`` appended.
     ``setup`` adds the slots and event handlers to the table. With
     ``selection`` the ticked rows stay ticked across pages. ``beside_search``
     moves next to the search box. With ``sort`` the table starts in that
@@ -177,6 +178,8 @@ class PagedTable:
         self._no_match = self._placeholder()
         if marker is not None:
             self._table.mark(marker)
+            if self._search_box is not None:
+                self._search_box.mark(f"{marker}-search")
             self._empty.mark(f"{marker}-empty")
             self._error.mark(f"{marker}-load-error")
 
