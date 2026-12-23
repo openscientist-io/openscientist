@@ -174,6 +174,13 @@ def _executor_image_unavailable() -> str | None:
     return executor_image_problem()
 
 
+def _kubernetes_unavailable() -> str | None:
+    """Why the launcher cannot run on the test cluster, or None when it can."""
+    from tests.launcher import kubernetes_problem
+
+    return kubernetes_problem()
+
+
 #: Each marker of a test that needs a system program uv cannot install, with
 #: the check that says why the program is missing and the reason a skip reports.
 _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
@@ -192,6 +199,7 @@ _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
         _executor_image_unavailable,
         "this checkout's executor image not built",
     ),
+    "requires_kubernetes": (_kubernetes_unavailable, "no test cluster configured"),
 }
 
 
