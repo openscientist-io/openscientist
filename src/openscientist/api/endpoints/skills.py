@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from openscientist.api.auth import get_current_user_from_api_key
-from openscientist.api.utils import parse_uuid
+from openscientist.api.utils import DEFAULT_PAGE_LIMIT, PageLimit, PageOffset, parse_uuid
 from openscientist.database.models import Skill, SkillSource, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
@@ -335,19 +335,25 @@ def _source_to_response(source: SkillSource) -> SkillSourceResponse:
 
 @router.get("/sources", response_model=SkillSourceListResponse)
 async def list_skill_sources(
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
+    offset: PageOffset = 0,
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> SkillSourceListResponse:
-    """List all skill sources. Requires admin access, enforced by the RLS policy."""
+    """List a page of the skill sources by name. Requires admin access,
+    enforced by the RLS policy."""
     await set_current_user(session, user.id)
 
-    stmt = select(SkillSource).order_by(SkillSource.name)
+    total = await session.scalar(select(func.count(SkillSource.id)))
+    stmt = (
+        select(SkillSource).order_by(SkillSource.name, SkillSource.id).offset(offset).limit(limit)
+    )
     result = await session.execute(stmt)
     sources = list(result.scalars().all())
 
     return SkillSourceListResponse(
         sources=[_source_to_response(s) for s in sources],
-        total=len(sources),
+        total=total or 0,
     )
 
 

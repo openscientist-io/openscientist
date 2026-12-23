@@ -7,14 +7,13 @@ from uuid import UUID
 
 from nicegui import ui
 from nicegui.events import GenericEventArguments
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import select
 
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
-from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session
 from openscientist.job.types import FINISH_EARLY_STATUSES, STOPPED_BY_USER, JobInfo, JobStatus
-from openscientist.share_service import find_share_target_by_email
+from openscientist.share_service import find_share_target_by_email, job_shares_page
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
     make_action_button_slot,
@@ -54,35 +53,14 @@ async def owned_job_for_caller(job_id: str, current_user_id: str | None) -> Job 
     return job_obj
 
 
-def _job_shares_query(job_id: str, search: str) -> Select[tuple[JobShare, User]]:
-    """The shares of the job whose recipient's name or email holds ``search``."""
-    listed = (
-        select(JobShare, User)
-        .join(User, JobShare.shared_with_user_id == User.id)
-        .where(JobShare.job_id == UUID(job_id))
-    )
-    if search:
-        listed = listed.where(or_(contains(User.name, search), contains(User.email, search)))
-    return listed
-
-
 async def _load_job_shares(
     job_id: str, current_user_id: str | None, search: str, offset: int, limit: int
 ) -> TablePage:
     """The page of share rows of a job the caller owns, by recipient email,
-    and no rows otherwise.
-
-    The recipient user rows are read through the admin session because RLS
-    hides other users' rows from the caller's own session.
-    """
+    and no rows otherwise."""
     if await owned_job_for_caller(job_id, current_user_id) is None:
         return TablePage([], 0)
-    listed = _job_shares_query(job_id, search)
-    async with get_admin_session() as session:
-        total = await session.scalar(select(func.count()).select_from(listed.subquery()))
-        result = await session.execute(
-            listed.order_by(User.email, JobShare.id).offset(offset).limit(limit)
-        )
+    shares, total = await job_shares_page(UUID(job_id), search=search, offset=offset, limit=limit)
     return TablePage(
         [
             {
@@ -91,9 +69,9 @@ async def _load_job_shares(
                 "email": target_user.email,
                 "permission": share.permission_level,
             }
-            for share, target_user in result.tuples()
+            for share, target_user in shares
         ],
-        total or 0,
+        total,
     )
 
 
