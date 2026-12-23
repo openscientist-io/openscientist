@@ -50,7 +50,8 @@ async def remove_user(session: AsyncSession, user: User) -> None:
 async def delete_account(user_id: UUID, job_manager: "JobManager") -> None:
     """Delete the user's jobs with their files and containers, the feedback
     they sent and the user row, whose sessions, API keys, logins and shares
-    go with it. Cost records stay without the user.
+    go with it, and stop their runs on other users' jobs that mount a dataset.
+    Cost records stay without the user.
 
     Raises:
         AdministratorAccountError: The user is an administrator.
@@ -74,7 +75,8 @@ async def delete_account(user_id: UUID, job_manager: "JobManager") -> None:
             await session.execute(delete(UserFeedback).where(UserFeedback.user_id == user_id))
             await remove_user(session, user)
             await session.commit()
-            return
+        await job_manager.stop_dataset_runs("Stopped because its user was deleted", user_id=user_id)
+        return
 
 
 async def _refuse_administrator(session: AsyncSession, user_id: UUID) -> None:
