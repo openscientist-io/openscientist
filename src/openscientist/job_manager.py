@@ -34,7 +34,7 @@ from openscientist.database.retry import (
     retry_sync,
 )
 from openscientist.database.session import thread_safe_admin_session
-from openscientist.datasets import record_job_datasets
+from openscientist.datasets import record_job_datasets, still_visible
 from openscientist.exceptions import BudgetExceededError, IterationLimitError, ProviderError
 from openscientist.job.agent_error import take_agent_error
 from openscientist.job.repository import (
@@ -255,8 +255,7 @@ class JobManager:
             raise ValueError(f"Failed to create job in database: {e}") from e
         if owner_uuid is not None:
             try:
-                async with thread_safe_admin_session() as session:
-                    await record_job_datasets(session, UUID(job_id), owner_uuid)
+                await record_job_datasets(UUID(job_id), owner_uuid)
             except Exception as e:
                 logger.error("Failed to record the datasets of job %s: %s", job_id, e)
                 await asyncio.to_thread(self._rollback_failed_job_creation, job_id, owner_uuid)
@@ -729,20 +728,33 @@ class JobManager:
         logger.info("Job %s cancelled", job_id)
         await asyncio.to_thread(self._start_next_queued_job)
 
-    async def stop_dataset_runs(self, dataset_id: UUID, user_id: UUID | None, reason: str) -> None:
-        """Stop the runs mounting ``dataset_id``, only those launched for
-        ``user_id`` unless it is None, after the removal is committed.
+    async def stop_dataset_runs(
+        self, reason: str, *, dataset_id: UUID | None = None, user_id: UUID | None = None
+    ) -> None:
+        """Stop the runs mounting a dataset RLS no longer shows the run's user,
+        after a committed change that can hide one. Only runs launched for
+        ``user_id`` are checked unless it is None, and only ``dataset_id``
+        unless it is None.
 
         A discovery run is cancelled with ``reason``, a report run's container
         is stopped, and a chat turn's sender reads ``reason``."""
         from openscientist.job_container.runner import DATASET_LAUNCH_LOCK, JobContainerRunner
 
-        def mounting() -> dict[str, RunCredentials]:
+        def losing() -> dict[str, RunCredentials]:
             with DATASET_LAUNCH_LOCK:
-                return runs_mounting(dataset_id, user_id)
+                lost: dict[str, RunCredentials] = {}
+                for role, run in runs_mounting(dataset_id, user_id).items():
+                    checked = tuple(
+                        dataset
+                        for dataset in run.datasets
+                        if dataset_id is None or dataset.dataset_id == dataset_id
+                    )
+                    if run_sync(still_visible(checked, run.user_id)) != checked:
+                        lost[role] = run
+                return lost
 
         runner = JobContainerRunner()
-        for role, run in (await asyncio.to_thread(mounting)).items():
+        for role, run in (await asyncio.to_thread(losing)).items():
             logger.info("Stopping the %s run of job %s: %s", run.kind, run.job_id, reason)
             try:
                 if run.kind == "chat":

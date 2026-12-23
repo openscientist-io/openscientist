@@ -197,7 +197,7 @@ class TestExecBrokerServer:
         assert resp.status_code == 401
         manager.execute_code.assert_not_called()
 
-    def test_an_execution_mounts_the_run_datasets_still_granted(
+    def test_an_execution_mounts_the_run_datasets_rls_still_shows(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The executor's datasets come from the run, filtered by the grants of
@@ -205,8 +205,8 @@ class TestExecBrokerServer:
         owner = UUID(int=7)
         atlas = RunDataset(dataset_id=UUID(int=1), name="Atlas", key="atlas-v1", slug="atlas")
         cohort = RunDataset(dataset_id=UUID(int=2), name="Cohort", key="cohort-v1", slug="cohort")
-        still_granted = AsyncMock(return_value=(atlas,))
-        monkeypatch.setattr(exec_broker, "still_granted", still_granted)
+        still_visible = AsyncMock(return_value=(atlas,))
+        monkeypatch.setattr(exec_broker, "still_visible", still_visible)
         role = f"agent_{uuid4().hex}"
         token = issue_run_credentials(
             "job-1", role, "discovery", airgapped=False, user_id=owner, datasets=(atlas, cohort)
@@ -218,7 +218,7 @@ class TestExecBrokerServer:
         finally:
             revoke_run_credentials(role)
         assert resp.status_code == 200
-        still_granted.assert_awaited_once_with((atlas, cohort), owner)
+        still_visible.assert_awaited_once_with((atlas, cohort), owner)
         assert manager.execute_code.call_args.kwargs["datasets"] == (atlas,)
 
     def test_ignores_non_execute_code_fields(self, token_for) -> None:

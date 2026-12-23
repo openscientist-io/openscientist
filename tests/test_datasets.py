@@ -42,7 +42,7 @@ from openscientist.datasets import (
     register_dataset,
     revoke_dataset,
     run_datasets,
-    still_granted,
+    still_visible,
     suggested_slug,
     update_dataset,
     version_directories,
@@ -70,7 +70,7 @@ async def people(web_login: None, test_engine: AsyncEngine) -> AsyncIterator[_Pe
         await session.commit()
     yield _People(admin=admin.id, alice=alice.id, bob=bob.id)
     async with AsyncSession(test_engine) as session:
-        await session.execute(delete(Job).where(Job.owner_id.in_([alice.id, bob.id])))
+        await session.execute(delete(Job).where(Job.owner_id.in_([admin.id, alice.id, bob.id])))
         await session.execute(delete(Dataset).where(Dataset.created_by == admin.id))
         await session.execute(delete(User).where(User.id.in_([admin.id, alice.id, bob.id])))
         await session.commit()
@@ -105,7 +105,7 @@ async def _job_of(owner: UUID) -> UUID:
         job = Job(owner_id=owner, research_question="Which genes drive fibrosis?")
         session.add(job)
         await session.commit()
-        await record_job_datasets(session, job.id, owner)
+    await record_job_datasets(job.id, owner)
     return job.id
 
 
@@ -150,12 +150,12 @@ async def test_a_removed_grant_or_dataset_leaves_the_runs_of_existing_jobs(
 
     async with get_admin_session() as session:
         await revoke_dataset(session, atlas, people.alice)
-    assert [dataset.dataset_id for dataset in await still_granted(mounted, people.alice)] == [
+    assert [dataset.dataset_id for dataset in await still_visible(mounted, people.alice)] == [
         cohort
     ]
     async with get_admin_session() as session:
         await delete_dataset(session, cohort, people.admin)
-    assert await still_granted(mounted, people.alice) == ()
+    assert await still_visible(mounted, people.alice) == ()
     assert await run_datasets(str(job), people.alice) == []
 
 
@@ -190,7 +190,7 @@ async def test_a_user_lists_and_opens_only_the_datasets_granted_to_them(people: 
 
 
 @pytest.mark.asyncio
-async def test_an_admin_lists_and_opens_every_live_dataset_without_a_grant(
+async def test_an_admin_lists_opens_and_uses_every_live_dataset_without_a_grant(
     people: _People,
 ) -> None:
     slug = _unique("atlas")
@@ -213,6 +213,42 @@ async def test_an_admin_lists_and_opens_every_live_dataset_without_a_grant(
     holders, total = await dataset_holders(people.alice, atlas, "", 0, 25)
     assert [holder.user_id for holder in holders] == [people.alice]
     assert total == 1
+
+    job = await _job_of(people.admin)
+    mounted = {dataset.dataset_id for dataset, _ in await run_datasets(str(job), people.admin)}
+    assert atlas in mounted and gone not in mounted
+
+
+@pytest.mark.asyncio
+async def test_an_admin_keeps_a_revoked_dataset_until_losing_admin_rights(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    atlas = await _register(people, _unique("atlas"), _unique("atlas-v1"))
+    cohort = await _register(people, _unique("cohort"), _unique("cohort-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.admin, people.admin)
+        await grant_dataset(session, cohort, people.admin, people.admin)
+    job = await _job_of(people.admin)
+    mounted = tuple(
+        dataset
+        for dataset, _ in await run_datasets(str(job), people.admin)
+        if dataset.dataset_id in (atlas, cohort)
+    )
+    assert {dataset.dataset_id for dataset in mounted} == {atlas, cohort}
+
+    async with get_admin_session() as session:
+        await revoke_dataset(session, atlas, people.admin)
+    assert await still_visible(mounted, people.admin) == mounted
+
+    async with AsyncSession(test_engine) as session:
+        await session.execute(delete(Administrator).where(Administrator.user_id == people.admin))
+        await session.commit()
+    assert [dataset.dataset_id for dataset in await still_visible(mounted, people.admin)] == [
+        cohort
+    ]
+    assert [dataset.dataset_id for dataset, _ in await run_datasets(str(job), people.admin)] == [
+        cohort
+    ]
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,7 @@ from openscientist.budget import check_budget
 from openscientist.container_manager import ContainerManager, get_container_manager
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import get_admin_session
-from openscientist.datasets import still_granted
+from openscientist.datasets import still_visible
 from openscientist.exec_broker_client import EXEC_TOKEN_HEADER, RUST_MIN_TIMEOUT_SECONDS
 from openscientist.job_container.secrets import broker_accepts, broker_run
 from openscientist.job_container.utils import HostPathSettings, to_container_path
@@ -175,8 +175,8 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
             return JSONResponse({"error": str(exc)}, status_code=403)
 
         try:
-            # A removed grant or a deleted dataset leaves the run's later executions.
-            datasets = await still_granted(run.datasets, run.user_id)
+            # A dataset RLS no longer shows the run's user leaves its later executions.
+            datasets = await still_visible(run.datasets, run.user_id)
         except Exception:
             logger.exception("Failed to read the datasets of job %s", job_id)
             return Response("the job's datasets could not be read", status_code=500)

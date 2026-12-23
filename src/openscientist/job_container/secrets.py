@@ -110,14 +110,14 @@ def held_run_roles_of(job_id: str, kinds: Collection[RunKind]) -> list[str]:
         return [role for role, run in _runs.items() if run.job_id == job_id and run.kind in kinds]
 
 
-def runs_mounting(dataset_id: UUID, user_id: UUID | None) -> dict[str, RunCredentials]:
-    """The live runs mounting ``dataset_id`` by database login, only those
-    launched for ``user_id`` unless it is None."""
+def runs_mounting(dataset_id: UUID | None, user_id: UUID | None) -> dict[str, RunCredentials]:
+    """The live runs mounting ``dataset_id``, or any dataset when it is None,
+    by database login, only those launched for ``user_id`` unless it is None."""
     with _runs_lock:
         return {
             role: run
             for role, run in _runs.items()
-            if any(dataset.dataset_id == dataset_id for dataset in run.datasets)
+            if any(dataset_id in (None, dataset.dataset_id) for dataset in run.datasets)
             and (user_id is None or run.user_id == user_id)
         }
 
