@@ -28,7 +28,6 @@ from openscientist.webapp_components.components.common import (
     render_dialog_actions,
 )
 from openscientist.webapp_components.components.paged_table import (
-    COMPACT_ROWS_PER_PAGE_OPTIONS,
     PagedTable,
     TablePage,
 )
@@ -378,7 +377,6 @@ async def render_feedback_panel(
             marker="feedback-list",
             setup=setup,
             beside_search=bulk_actions,
-            rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
         )
 
     @in_page_client

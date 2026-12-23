@@ -63,7 +63,6 @@ from openscientist.webapp_components.components.job_table import (
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
-    COMPACT_ROWS_PER_PAGE_OPTIONS,
     PagedTable,
     TablePage,
     TableSort,
@@ -301,7 +300,6 @@ def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
         error_message="Error loading users. Check server logs for details.",
         setup=setup,
         dense=True,
-        rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
     )
 
 
@@ -1220,7 +1218,6 @@ class _ContainersDashboard:
                     marker="admin-orphan-containers",
                     setup=_setup_dashboard_orphan_table,
                     dense=True,
-                    rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
                 )
 
     async def _job_page(self, search: str, offset: int, limit: int) -> TablePage:

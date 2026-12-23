@@ -21,10 +21,8 @@ from openscientist.webapp_components.components.common import (
 
 logger = logging.getLogger(__name__)
 
-ROWS_PER_PAGE_OPTIONS = (25, 50, 100)
-
-COMPACT_ROWS_PER_PAGE_OPTIONS = (10, 25, 50)
-"""The page sizes of a table with tall rows or sharing a dialog or card with other content."""
+ROWS_PER_PAGE_OPTIONS = (10, 25, 50, 100)
+"""The page sizes every table offers, the first one shown."""
 
 NO_MATCH_MESSAGE = "Nothing matches this search."
 
@@ -86,18 +84,14 @@ def _requested_sort(
     return TableSort(str(column), bool(pagination.get("descending")))
 
 
-def requested_rows_per_page(
-    pagination: object, current: int, options: Collection[int] | None = None
-) -> int:
+def requested_rows_per_page(pagination: object, current: int) -> int:
     """The page size a Quasar ``request`` event's pagination asks for when it
-    is one of ``options``, by default ``ROWS_PER_PAGE_OPTIONS``, otherwise
-    ``current``."""
-    allowed = ROWS_PER_PAGE_OPTIONS if options is None else options
+    is one of ``ROWS_PER_PAGE_OPTIONS``, otherwise ``current``."""
     rows_per_page = pagination.get("rowsPerPage") if isinstance(pagination, dict) else None
     if (
         isinstance(rows_per_page, int)
         and not isinstance(rows_per_page, bool)
-        and rows_per_page in allowed
+        and rows_per_page in ROWS_PER_PAGE_OPTIONS
     ):
         return rows_per_page
     return current
@@ -126,8 +120,7 @@ class PagedTable:
     ``selection`` the ticked rows stay ticked across pages. ``beside_search``
     moves next to the search box. With ``sort`` the table starts in that
     order, and a click on the header of a column marked ``sortable`` reorders
-    every page by it. ``rows_per_page_options`` are the page sizes offered,
-    the first one shown, by default ``ROWS_PER_PAGE_OPTIONS``."""
+    every page by it."""
 
     def __init__(
         self,
@@ -144,16 +137,12 @@ class PagedTable:
         selection: Literal["single", "multiple"] | None = None,
         beside_search: ui.element | None = None,
         sort: TableSort | None = None,
-        rows_per_page_options: Sequence[int] | None = None,
     ) -> None:
         self._load = load
         self._sort = sort
         self._sortable = {column["name"] for column in columns if column.get("sortable")}
         self._page = 1
-        self._rows_per_page_options = (
-            ROWS_PER_PAGE_OPTIONS if rows_per_page_options is None else rows_per_page_options
-        )
-        self._rows_per_page = self._rows_per_page_options[0]
+        self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
         self._search = ""
         self._loads = 0
         self._search_box: ui.input | None = None
@@ -172,7 +161,7 @@ class PagedTable:
             row_key=row_key,
             pagination=self._pagination(1, 0),
         ).classes("w-full")
-        self._table.props(f':rows-per-page-options="{list(self._rows_per_page_options)}"')
+        self._table.props(f':rows-per-page-options="{list(ROWS_PER_PAGE_OPTIONS)}"')
         self._table.props("loading")
         if sort is not None:
             self._table.props("binary-state-sort")
@@ -242,7 +231,7 @@ class PagedTable:
             page = 1
         await self._show(
             page,
-            requested_rows_per_page(pagination, self._rows_per_page, self._rows_per_page_options),
+            requested_rows_per_page(pagination, self._rows_per_page),
         )
 
     async def _show(self, page: int, rows_per_page: int) -> None:
