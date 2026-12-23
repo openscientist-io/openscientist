@@ -143,6 +143,7 @@ class PagedTable:
         self._sort = sort
         self._sortable = {column["name"] for column in columns if column.get("sortable")}
         self._page = 1
+        self._total = 0
         self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
         self._search = ""
         self._loads = 0
@@ -173,6 +174,7 @@ class PagedTable:
         if setup is not None:
             setup(self._table)
         self._table.on("request", self._on_request, args=["pagination"])
+        self._table.on_pagination_change(self._restore_pagination)
         self._render_empty = partial(render_empty_state, empty) if isinstance(empty, str) else empty
         self._empty = self._placeholder()
         self._no_match = self._placeholder()
@@ -225,6 +227,12 @@ class PagedTable:
         """Untick every row."""
         self._table.selected = []
 
+    def _restore_pagination(self) -> None:
+        """Put back the loaded page over the initial pagination Quasar emits on mount."""
+        pagination = self._pagination(self._page, self._total)
+        if pagination != self._table.pagination:
+            self._table.pagination = pagination
+
     async def _on_request(self, event: GenericEventArguments) -> None:
         pagination = event.args.get("pagination") if isinstance(event.args, dict) else None
         page = requested_page(pagination)
@@ -265,7 +273,7 @@ class PagedTable:
             self._table.props(remove="loading")
             self._table.set_visibility(bool(self._table.rows))
             return
-        self._page, self._rows_per_page = page, rows_per_page
+        self._page, self._rows_per_page, self._total = page, rows_per_page, loaded.total
         if loaded.rows != self._table.rows:
             self._table.rows = loaded.rows
         pagination = self._pagination(page, loaded.total)
