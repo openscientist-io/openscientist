@@ -241,6 +241,25 @@ async def test_a_page_size_the_table_does_not_offer_keeps_the_current_one(
 
 
 @pytest.mark.asyncio
+async def test_the_pagination_quasar_emits_on_mount_keeps_the_loaded_count() -> None:
+    """A table mounted after its first page loaded emits its initial, empty
+    pagination, which must not reset the shown row count."""
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(3)]
+    async with user_simulation(root=_list_table(rows, [])) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        table = _table(browser)
+        await _eventually(lambda: table.pagination["rowsNumber"] == 3)
+
+        browser.find(ui.table).trigger(
+            "update:pagination",
+            {"sortBy": None, "descending": False, "page": 1, "rowsPerPage": 10, "rowsNumber": 0},
+        )
+
+        assert table.pagination == {"page": 1, "rowsPerPage": 10, "rowsNumber": 3}
+
+
+@pytest.mark.asyncio
 async def test_a_page_emptied_under_the_admin_shows_the_new_last_page() -> None:
     rows: list[dict[str, Any]] = [{"id": index} for index in range(30)]
     built: list[PagedTable] = []
