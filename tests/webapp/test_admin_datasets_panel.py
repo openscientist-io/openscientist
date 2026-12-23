@@ -84,9 +84,13 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
         await browser.should_see("Register dataset", retries=50)
         browser.find(kind=ui.button, content="Register dataset").click()
         await browser.should_see("Register Dataset", retries=50)
-        await _rows_once(browser, "dataset-directories", lambda rows: {"key": source} in rows)
+        directories = await _rows_once(
+            browser, "dataset-directories", lambda rows: any(row["key"] == source for row in rows)
+        )
+        [directory] = [row for row in directories if row["key"] == source]
+        assert (directory["size"], directory["files"]) == ("4.2 MB", 7)
         browser.find(kind=ui.table, marker="dataset-directories").trigger(
-            "selection", {"added": True, "rows": [{"key": source}], "keys": [source]}
+            "selection", {"added": True, "rows": [directory], "keys": [source]}
         )
         browser.find("Name").type("Mouse liver atlas")
         browser.find("Description").type("Single-cell RNA-seq of mouse hepatocytes.")

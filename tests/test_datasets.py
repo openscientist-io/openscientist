@@ -27,6 +27,8 @@ from openscientist.datasets import (
     grantable_users,
     register_dataset,
     revoke_dataset,
+    suggested_slug,
+    version_directories,
 )
 from openscientist.job_container.launcher_client import DatasetMeasureResponse
 
@@ -181,10 +183,31 @@ async def test_deleting_frees_the_path_name_and_directories(people: _People) -> 
     assert second != first
 
 
+@pytest.mark.parametrize(
+    ("directory", "suggested"),
+    [
+        ("mouse-liver-atlas-2024", "mouse-liver-atlas"),
+        ("UK_Biobank_2024_06", "uk-biobank"),
+        ("gtex-v8", "gtex"),
+        ("tcga-brca-v2-2025", "tcga-brca"),
+        ("covid-19-cohort", "covid-19-cohort"),
+        ("cohort-20241234", "cohort-20241234"),
+        ("2024", "2024"),
+    ],
+)
+def test_the_suggested_path_name_drops_a_trailing_year_or_version(
+    directory: str, suggested: str
+) -> None:
+    """Every version of a dataset shares its path, so a year or version in the
+    first directory's name would mislabel the later ones."""
+    assert suggested_slug(directory) == suggested
+
+
 @pytest.mark.asyncio
 async def test_versions_count_up_and_users_keep_access_to_the_latest(people: _People) -> None:
     slug = _unique("atlas")
-    dataset_id = await _register(people, slug, _unique("atlas-v1"))
+    first_key = _unique("atlas-v1")
+    dataset_id = await _register(people, slug, first_key)
     async with get_admin_session() as session:
         await grant_dataset(session, dataset_id, people.alice, people.admin)
     async with get_admin_session() as session:
@@ -197,6 +220,9 @@ async def test_versions_count_up_and_users_keep_access_to_the_latest(people: _Pe
     assert view.latest.number == 2
     versions, total = await dataset_versions(people.alice, slug, 1, 1)
     assert ([version.number for version in versions], total) == ([1], 2)
+    async with get_admin_session() as session:
+        directories = await version_directories(session, [version.id for version in versions])
+    assert directories == {versions[0].id: first_key}
     rows, _ = await dataset_rows(people.alice, "", 0, 25)
     assert [(row.version, row.size_bytes) for row in rows] == [(2, 4096)]
 
