@@ -53,6 +53,13 @@ Reload = Callable[[], Awaitable[None]]
 
 _COLUMNS: list[dict[str, object]] = [
     {"name": "name", "label": "Name", "field": "name", "align": "left"},
+    {
+        "name": "description",
+        "label": "Description",
+        "field": "description",
+        "align": "left",
+        "style": "max-width: 28rem; white-space: normal",
+    },
     {"name": "mount", "label": "Path in jobs", "field": "mount", "align": "left"},
     {"name": "version", "label": "Version", "field": "version", "align": "center"},
     {"name": "size", "label": "Size", "field": "size", "align": "right"},
@@ -62,6 +69,8 @@ _COLUMNS: list[dict[str, object]] = [
 
 _DIRECTORY_COLUMNS: list[dict[str, object]] = [
     {"name": "key", "label": "Directory", "field": "key", "align": "left"},
+    {"name": "size", "label": "Size", "field": "size", "align": "right"},
+    {"name": "files", "label": "Files", "field": "files", "align": "right"},
 ]
 
 _HOLDER_COLUMNS: list[dict[str, object]] = [
@@ -94,7 +103,6 @@ _GIVE_SLOT = r"""
 _NAME_SLOT = r"""
 <q-td :props="props">
   <a :href="'/dataset/' + props.row.slug" class="text-cyan-700 font-medium">{{ props.value }}</a>
-  <q-tooltip max-width="32rem">{{ props.row.description }}</q-tooltip>
 </q-td>
 """
 
@@ -106,7 +114,7 @@ _ACTIONS_SLOT = r"""
 <q-td :props="props">
   <q-btn flat dense round icon="group" color="primary"
          @click="$parent.$emit('grants', props.row)"><q-tooltip>Who has access</q-tooltip></q-btn>
-  <q-btn flat dense round icon="new_releases" color="primary"
+  <q-btn flat dense round icon="library_add" color="primary"
          @click="$parent.$emit('version', props.row)"><q-tooltip>Add a version</q-tooltip></q-btn>
   <q-btn flat dense round icon="edit" color="primary"
          @click="$parent.$emit('edit', props.row)"><q-tooltip>Edit what the agent reads</q-tooltip></q-btn>
@@ -147,12 +155,34 @@ async def _free_source_keys() -> list[str] | None:
 def _directory_picker(
     free: list[str], on_pick: Callable[[str | None], object] | None = None
 ) -> PagedTable:
-    """A table of the ``free`` directories with one row tickable, telling
-    ``on_pick`` the ticked one."""
+    """A table of the ``free`` directories with their sizes and one row
+    tickable, telling ``on_pick`` the ticked one. Only the shown page is measured."""
+    measures: dict[str, tuple[str, int | str]] = {}
+
+    async def measure(key: str) -> tuple[str, int | str]:
+        if key not in measures:
+            try:
+                found = await asyncio.to_thread(_measure, key)
+            except LauncherNotFoundError:
+                measures[key] = ("removed", "removed")
+            except LauncherError as exc:
+                logger.error("Cannot measure dataset source %s: %s", key, exc)
+                measures[key] = ("unknown", "unknown")
+            else:
+                measures[key] = (format_size(found["size_bytes"]), found["file_count"])
+        return measures[key]
 
     async def load(search: str, offset: int, limit: int) -> TablePage:
         wanted = search.casefold()
-        return list_page([{"key": key} for key in free if wanted in key.casefold()], offset, limit)
+        page = list_page([{"key": key} for key in free if wanted in key.casefold()], offset, limit)
+        sizes = await asyncio.gather(*(measure(str(row["key"])) for row in page.rows))
+        return TablePage(
+            [
+                {**row, "size": size, "files": files}
+                for row, (size, files) in zip(page.rows, sizes, strict=True)
+            ],
+            page.total,
+        )
 
     def setup(table: ui.table) -> None:
         if on_pick is not None:

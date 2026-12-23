@@ -7,13 +7,14 @@ from uuid import UUID
 
 from nicegui import ui
 
-from openscientist.auth import get_current_user_id, require_auth
+from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
 from openscientist.datasets import (
     dataset_rows,
     dataset_skill,
     dataset_versions,
     dataset_view,
     format_size,
+    version_directories,
 )
 from openscientist.webapp_components.components.common import (
     render_error_state,
@@ -21,6 +22,7 @@ from openscientist.webapp_components.components.common import (
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.utils.permissions import admin_access
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,13 @@ _VERSION_COLUMNS: list[dict[str, object]] = [
     {"name": "size", "label": "Size", "field": "size", "align": "right"},
     {"name": "files", "label": "Files", "field": "files", "align": "right"},
 ]
+
+_DIRECTORY_COLUMN: dict[str, object] = {
+    "name": "directory",
+    "label": "Directory in the source",
+    "field": "directory",
+    "align": "left",
+}
 
 _COLUMNS: list[dict[str, object]] = [
     {"name": "name", "label": "Name", "field": "name", "align": "left"},
@@ -166,8 +175,16 @@ async def dataset_detail_page(slug: str) -> None:
             "version it started with."
         ).classes("text-xs text-gray-600")
 
+        show_directories = is_current_user_admin()
+
         async def load_versions(_search: str, offset: int, limit: int) -> TablePage:
             rows, total = await dataset_versions(user_id, slug, offset, limit)
+            directories: dict[UUID, str] = {}
+            if show_directories and rows and (access := await admin_access()) is not None:
+                async with access.session() as session:
+                    directories = await version_directories(
+                        session, [version.id for version in rows]
+                    )
             return TablePage(
                 [
                     {
@@ -175,6 +192,7 @@ async def dataset_detail_page(slug: str) -> None:
                         "registered": f"{version.registered_at:%Y-%m-%d}",
                         "size": format_size(version.size_bytes),
                         "files": version.file_count,
+                        "directory": directories.get(version.id, ""),
                     }
                     for version in rows
                 ],
@@ -183,7 +201,9 @@ async def dataset_detail_page(slug: str) -> None:
 
         versions = PagedTable(
             load_versions,
-            columns=_VERSION_COLUMNS,
+            columns=[*_VERSION_COLUMNS, _DIRECTORY_COLUMN]
+            if show_directories
+            else _VERSION_COLUMNS,
             row_key="number",
             search_placeholder=None,
             empty="The dataset is no longer available.",
@@ -198,5 +218,6 @@ async def dataset_detail_page(slug: str) -> None:
             "Every job that has this dataset gets this skill. The agent sees the description "
             "up front and reads the rest when the question needs it."
         ).classes("text-xs text-gray-600")
-        ui.code(dataset_skill(view), language="markdown").classes("w-full")
+        ui.add_css(".os-wrapped-code pre { white-space: pre-wrap; overflow-wrap: anywhere; }")
+        ui.code(dataset_skill(view), language="markdown").classes("w-full os-wrapped-code")
     await versions.show_first_page()

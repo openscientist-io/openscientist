@@ -9,6 +9,7 @@ source keys, for versions RLS already returned.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -37,6 +38,8 @@ from openscientist.database.session import thread_safe_user_session
 from openscientist.job_container.launcher_client import DatasetMeasureResponse
 
 _SLUG = re.compile(SLUG_PATTERN)
+#: A trailing year, date or version marker of a source directory name.
+_VERSION_SUFFIX = re.compile(r"(?:-(?:(?:19|20)\d{2}(?:-\d{1,2}){0,2}|v\d+(?:-\d+)*))+$")
 
 
 class DatasetError(Exception):
@@ -87,8 +90,10 @@ def slug_problem(slug: str) -> str | None:
 
 
 def suggested_slug(source_key: str) -> str:
-    """A path name derived from a source directory name, possibly empty."""
+    """A path name derived from a source directory name without its trailing
+    year or version, which later versions share. Possibly empty."""
     slug = re.sub(r"[^a-z0-9]+", "-", source_key.lower()).strip("-")
+    slug = _VERSION_SUFFIX.sub("", slug) or slug
     return slug[:64].rstrip("-")
 
 
@@ -113,6 +118,18 @@ def _refusal(exc: IntegrityError) -> DatasetError:
     if "uq_dataset_grants_user" in text:
         return DatasetError("The user already has access")
     raise exc
+
+
+async def version_directories(
+    session: AsyncSession, version_ids: Sequence[UUID]
+) -> dict[UUID, str]:
+    """The source directory of each of ``version_ids``, which RLS already showed the reader."""
+    found = await session.execute(
+        select(DatasetVersion.id, DatasetVersion.source_key).where(
+            DatasetVersion.id.in_(version_ids)
+        )
+    )
+    return dict(found.tuples().all())
 
 
 async def held_source_keys(session: AsyncSession) -> set[str]:
@@ -378,6 +395,7 @@ async def dataset_rows(
 
 @dataclass(frozen=True)
 class VersionRow:
+    id: UUID
     number: int
     registered_at: datetime
     size_bytes: int
@@ -419,6 +437,7 @@ async def dataset_view(user_id: UUID, slug: str) -> DatasetView | None:
         latest = (
             await session.execute(
                 select(
+                    DatasetVersion.id,
                     DatasetVersion.number,
                     DatasetVersion.created_at,
                     DatasetVersion.size_bytes,
@@ -446,6 +465,7 @@ async def dataset_versions(
     latest first, and the total."""
     listed = (
         select(
+            DatasetVersion.id,
             DatasetVersion.number,
             DatasetVersion.created_at,
             DatasetVersion.size_bytes,
