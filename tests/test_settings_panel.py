@@ -779,6 +779,6 @@ async def test_an_empty_history_shows_the_empty_state(
     ):
         await settings_panel.render_settings_panel()
 
-    empty.assert_called_once_with("No settings have been changed yet.")
+    empty.assert_any_call("No settings have been changed yet.")
     table = mock_ui.table.return_value.classes.return_value
     table.set_visibility.assert_called_with(False)

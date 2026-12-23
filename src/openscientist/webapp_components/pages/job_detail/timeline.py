@@ -1,6 +1,7 @@
 """Research Log tab: stats badges, timeline content and polling."""
 
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from nicegui import ui
@@ -26,10 +27,14 @@ from openscientist.webapp_components.pages.job_detail.common import (
     _page_snapshot,
     _PageSnapshot,
     _render_access_lost,
+    load_attachment_page,
 )
 from openscientist.webapp_components.pages.job_detail.feedback import _refresh_feedback_panel
 from openscientist.webapp_components.pages.job_detail.iterations import ITERATION_STYLES, _Timeline
-from openscientist.webapp_components.pages.job_detail.prompt import render_research_question
+from openscientist.webapp_components.pages.job_detail.prompt import (
+    render_attachments,
+    render_research_question,
+)
 from openscientist.webapp_components.pages.job_detail.queue import render_queue_panel
 from openscientist.webapp_components.utils import (
     is_client_connected,
@@ -178,7 +183,7 @@ def _open_dialog(dialog: ui.dialog) -> None:
     dialog.open()
 
 
-def _render_research_question_card(context: _JobDetailContext) -> None:
+async def _render_research_question_card(context: _JobDetailContext) -> None:
     with ui.card().classes("w-full mb-4"):
         with ui.row().classes("w-full items-center justify-between gap-2"):
             ui.label("Research Question").classes("text-subtitle2 font-bold")
@@ -200,7 +205,9 @@ def _render_research_question_card(context: _JobDetailContext) -> None:
                 if context.job_info.status in _ENDED
                 else "End or delete job",
             )
-        render_research_question(context.job_info.research_question, context.attachments)
+        render_research_question(context.job_info.research_question)
+        if context.direct_access:
+            await render_attachments(partial(load_attachment_page, context.job_id, context.user_id))
         consensus = context.ks_data.get("consensus_answer") if context.ks_data else None
         if consensus and context.job_info.status == JobStatus.COMPLETED:
             with ui.element("div").classes(
@@ -349,7 +356,7 @@ async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]
 
     render_job_stats()
     start_queue_polling = await render_queue_panel(context)
-    _render_research_question_card(context)
+    await _render_research_question_card(context)
     ui.label("Investigation Timeline").classes("text-h6 font-bold mb-2")
     timeline = _Timeline(context)
     timeline.build_initial()

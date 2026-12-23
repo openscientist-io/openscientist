@@ -11,6 +11,8 @@ from sqlalchemy import select
 
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_data_file import JobDataFile
+from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.database.session import thread_safe_user_session
 from openscientist.job.types import JobInfo, JobStatus, completed_iterations
 from openscientist.job_files import list_job_files
@@ -21,7 +23,8 @@ from openscientist.knowledge_state_db import (
     job_page_snapshot,
 )
 from openscientist.webapp_components.components.dialogs import PreparedDialog
-from openscientist.webapp_components.pages.job_detail.prompt import Attachment, attachment_url
+from openscientist.webapp_components.components.paged_table import TablePage
+from openscientist.webapp_components.pages.job_detail.prompt import attachment_row
 
 if TYPE_CHECKING:
     from openscientist.job_manager import JobManager
@@ -109,18 +112,26 @@ async def _page_snapshot(
     return job_row, _PageSnapshot(job=db_snapshot, plot_names=plot_names)
 
 
-async def _load_attachments(job_id: str, user_id: str) -> list[Attachment]:
-    """The job's attached files in upload order, read as the page's viewer."""
+async def load_attachment_page(
+    job_id: str, user_id: str, search: str, offset: int, limit: int
+) -> TablePage:
+    """The page of the job's attached files in upload order whose name holds
+    ``search``, read as the page's viewer."""
+    listed = select(
+        JobDataFile.id, JobDataFile.filename, JobDataFile.file_path, JobDataFile.file_size
+    ).where(JobDataFile.job_id == UUID(job_id))
+    if search:
+        listed = listed.where(contains(JobDataFile.filename, search))
     async with thread_safe_user_session(UUID(user_id)) as session:
-        rows = await session.execute(
-            select(JobDataFile.filename, JobDataFile.file_path, JobDataFile.file_size)
-            .where(JobDataFile.job_id == UUID(job_id))
-            .order_by(JobDataFile.created_at, JobDataFile.id)
+        total = await count_rows(session, listed)
+        files = await session.execute(
+            listed.order_by(JobDataFile.created_at, JobDataFile.id).offset(offset).limit(limit)
         )
-    return [
-        Attachment(name=name, url=attachment_url(job_id, path), size=size)
-        for name, path, size in rows.all()
-    ]
+        rows = [
+            attachment_row(job_id, file_id, name, path, size)
+            for file_id, name, path, size in files.tuples()
+        ]
+    return TablePage(rows, total)
 
 
 def _render_access_lost() -> None:
@@ -149,7 +160,4 @@ class _JobDetailContext:
     share_dialog: PreparedDialog | None
     delete_dialog: PreparedDialog | None
     notifications_dialog: ui.dialog
-    #: The attached files the viewer may open, none for a reader who sees the
-    #: job only because it is public.
-    attachments: list[Attachment]
     show_costs: bool = True
