@@ -147,6 +147,37 @@ async def render_attachments(load: PageLoader) -> None:
     await table.reload()
 
 
+_DATASET_ITEM_SLOT = r"""
+<div class="q-pa-xs">
+  <a class="os-attachment" :href="'/dataset/' + props.row.slug" :title="props.row.title">
+    <i class="fa-solid fa-database"></i>
+    <span>{{ props.row.name }}, version {{ props.row.version }}</span>
+  </a>
+</div>
+"""
+
+
+def _show_datasets_as_grid(table: ui.table) -> None:
+    table.props("grid hide-header flat")
+    table.add_slot("item", _DATASET_ITEM_SLOT)
+
+
+async def render_job_datasets(load: PageLoader) -> None:
+    """The dataset versions ``load`` pages through by name, each linking to its
+    dataset's page, nothing at all while there are none."""
+    table = PagedTable(
+        load,
+        columns=[{"name": "name", "label": "Name", "field": "name", "align": "left"}],
+        row_key="slug",
+        search_placeholder=None,
+        empty=lambda: None,
+        error_message="Failed to load the job's datasets",
+        marker="job-datasets",
+        setup=_show_datasets_as_grid,
+    )
+    await table.reload()
+
+
 def _toggle_collapsed(body: ui.element, button: ui.button) -> None:
     if "os-prompt-collapsed" in body.classes:
         body.classes(remove="os-prompt-collapsed")

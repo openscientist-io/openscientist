@@ -56,7 +56,7 @@ _COLUMNS: list[dict[str, object]] = [
 
 _NAME_SLOT = r"""
 <q-td :props="props">
-  <a :href="'/dataset/' + props.row.slug" class="text-cyan-700 font-medium">{{ props.value }}</a>
+  <a :href="'/dataset/' + props.row.slug" class="text-cyan-700 font-medium"TARGET>{{ props.value }}</a>
 </q-td>
 """
 
@@ -72,18 +72,14 @@ def _signed_in_user() -> UUID:
     return UUID(user_id)
 
 
-def _setup(table: ui.table) -> None:
-    table.add_slot("body-cell-name", _NAME_SLOT)
-    table.add_slot("body-cell-mount", _MOUNT_SLOT)
+def granted_datasets_table(user_id: UUID, *, new_tab: bool = False) -> PagedTable:
+    """The datasets RLS shows ``user_id``, each linking to its page, in a new
+    browser tab when ``new_tab``. Unloaded until its first page is shown."""
+    name_slot = _NAME_SLOT.replace("TARGET", ' target="_blank" rel="noopener"' if new_tab else "")
 
-
-@ui.page("/datasets")
-@require_auth
-async def datasets_page() -> None:
-    """The datasets the signed-in user has access to."""
-    ui.page_title("Datasets - OpenScientist")
-    render_navigator(active_page="datasets")
-    user_id = _signed_in_user()
+    def setup(table: ui.table) -> None:
+        table.add_slot("body-cell-name", name_slot)
+        table.add_slot("body-cell-mount", _MOUNT_SLOT)
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage:
         rows, total = await dataset_rows(user_id, search, offset, limit)
@@ -102,17 +98,26 @@ async def datasets_page() -> None:
             total,
         )
 
+    return PagedTable(
+        load_page,
+        columns=_COLUMNS,
+        row_key="slug",
+        search_placeholder="Search datasets by name, path or description",
+        empty="No datasets yet. An admin gives access to datasets.",
+        error_message="Couldn't load the datasets. Try again in a moment.",
+        marker="datasets",
+        setup=setup,
+    )
+
+
+@ui.page("/datasets")
+@require_auth
+async def datasets_page() -> None:
+    """The datasets the signed-in user has access to."""
+    ui.page_title("Datasets - OpenScientist")
+    render_navigator(active_page="datasets")
     with ui.column().classes("w-full"):
-        datasets = PagedTable(
-            load_page,
-            columns=_COLUMNS,
-            row_key="slug",
-            search_placeholder="Search datasets by name, path or description",
-            empty="No datasets yet. An admin gives access to datasets.",
-            error_message="Couldn't load the datasets. Try again in a moment.",
-            marker="datasets",
-            setup=_setup,
-        )
+        datasets = granted_datasets_table(_signed_in_user())
     # NiceGUI sends an async page once it returns, so loading here puts the
     # first page into the first HTML.
     await datasets.show_first_page()
@@ -219,7 +224,5 @@ async def dataset_detail_page(slug: str) -> None:
             "up front and reads the rest when the question needs it."
         ).classes("text-xs text-gray-600")
         ui.add_css(".os-wrapped-code pre { white-space: pre-wrap; overflow-wrap: anywhere; }")
-        ui.code(dataset_skill_document(view), language="markdown").classes(
-            "w-full os-wrapped-code"
-        )
+        ui.code(dataset_skill_document(view), language="markdown").classes("w-full os-wrapped-code")
     await versions.show_first_page()

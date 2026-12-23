@@ -38,6 +38,7 @@ from openscientist.datasets import (
     delete_dataset,
     grant_dataset,
     grantable_users,
+    job_dataset_rows,
     record_job_datasets,
     register_dataset,
     revoke_dataset,
@@ -157,6 +158,29 @@ async def test_a_removed_grant_or_dataset_leaves_the_runs_of_existing_jobs(
         await delete_dataset(session, cohort, people.admin)
     assert await still_visible(mounted, people.alice) == ()
     assert await run_datasets(str(job), people.alice) == []
+
+
+@pytest.mark.asyncio
+async def test_a_job_lists_the_versions_it_uses_that_the_viewer_sees(people: _People) -> None:
+    atlas_slug = _unique("atlas")
+    atlas = await _register(people, atlas_slug, _unique("atlas-v1"))
+    cohort = await _register(people, _unique("cohort"), _unique("cohort-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.alice, people.admin)
+        await grant_dataset(session, cohort, people.alice, people.admin)
+    job = await _job_of(people.alice)
+    async with get_admin_session() as session:
+        await add_version(session, atlas, _measure(_unique("atlas-v2")), people.admin)
+
+    rows, total = await job_dataset_rows(people.alice, job, 0, 10)
+    assert total == 2
+    assert [(row.slug, row.version) for row in rows if row.slug == atlas_slug] == [(atlas_slug, 1)]
+
+    async with get_admin_session() as session:
+        await revoke_dataset(session, cohort, people.alice)
+    rows, total = await job_dataset_rows(people.alice, job, 0, 10)
+    assert ([row.slug for row in rows], total) == ([atlas_slug], 1)
+    assert await job_dataset_rows(people.bob, job, 0, 10) == ([], 0)
 
 
 @pytest.mark.asyncio
