@@ -162,12 +162,9 @@ def _timer_with_interval(client: Client, interval: float) -> list[ui.timer]:
     ]
 
 
-def _timer_by_callback_name(client: Client, interval: float, name: str) -> ui.timer:
-    for timer in _timer_with_interval(client, interval):
-        assert timer.callback is not None
-        if timer.callback.__name__ == name:
-            return timer
-    raise AssertionError(f"no {interval} s timer with a callback named {name!r}")
+def _owned_jobs_timer(client: Client) -> ui.timer:
+    """The 5 s timer of the owned jobs table, which the page starts first."""
+    return _timer_with_interval(client, 5.0)[0]
 
 
 async def _deliver(client: Client) -> None:
@@ -217,7 +214,7 @@ async def test_the_jobs_tick_sends_the_page_to_login_once_the_session_is_gone(
     targets = _navigation_spy(monkeypatch)
     client, _ = await served_page(tick_user["token"], jobs_page, lambda c: None)
     assert len(_timer_with_interval(client, 5.0)) == 2
-    owned_tick = _timer_by_callback_name(client, 5.0, "refresh_my_jobs_table")
+    owned_tick = _owned_jobs_timer(client)
     owned_callback = owned_tick.callback
     assert owned_callback is not None
     with client:
@@ -250,7 +247,7 @@ async def test_the_jobs_tick_keeps_refreshing_while_the_session_is_valid(
     """A 5 s tick with a live session refreshes the rows and never navigates."""
     targets = _navigation_spy(monkeypatch)
     client, _ = await served_page(tick_user["token"], jobs_page, lambda c: None)
-    owned_tick = _timer_by_callback_name(client, 5.0, "refresh_my_jobs_table")
+    owned_tick = _owned_jobs_timer(client)
     owned_callback = owned_tick.callback
     assert owned_callback is not None
 

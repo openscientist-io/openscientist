@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
+from typing import Any
 from uuid import UUID
 
 from nicegui import ui
@@ -21,18 +22,15 @@ from openscientist.admin.approvals import (
 )
 from openscientist.database.models import Job, User, UserFeedback
 from openscientist.database.search import contains
-from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     CountedAction,
     format_relative_time,
     render_dialog_actions,
-    render_empty_state,
-    render_field_row,
-    render_table_search,
 )
 from openscientist.webapp_components.components.paged_table import (
-    NO_MATCH_MESSAGE,
-    page_count,
+    COMPACT_ROWS_PER_PAGE_OPTIONS,
+    PagedTable,
+    TablePage,
 )
 from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import admin_access
@@ -49,8 +47,6 @@ class FeedbackEntry:
     sender: User | None
     sender_jobs: int
 
-
-FEEDBACK_PAGE_SIZE = 20
 
 FEEDBACK_CSV_HEADER = (
     "Sent (UTC)",
@@ -221,54 +217,68 @@ def _sender_label(sender: User | None) -> str:
     return f"{sender.name} ({sender.email})"
 
 
-def _render_sender_details(sender: User, jobs: int) -> None:
-    status = approval_status(sender)
-    ui.badge(status, color=_STATUS_COLORS[status])
-    ui.label(f"Joined {format_relative_time(sender.created_at)}").classes(
-        "text-sm text-gray-500"
-    ).tooltip(sender.created_at.strftime("%Y-%m-%d"))
-    ui.label("1 job" if jobs == 1 else f"{jobs} jobs").classes("text-sm text-gray-500")
-
-
-def _render_feedback_card(
-    entry: FeedbackEntry,
-    on_toggle: Callable[[UUID, bool], Awaitable[None]],
-    on_delete: Callable[[UUID], Awaitable[None]],
-) -> None:
+def _feedback_row(entry: FeedbackEntry) -> dict[str, Any]:
+    """One message of the feedback table, as its slots read it."""
     feedback = entry.feedback
     sender = entry.sender
-    unread = feedback.read_at is None
-    with ui.card().classes("w-full gap-2" if unread else "w-full gap-2 opacity-70"):
-        with ui.row().classes("w-full items-start gap-2 no-wrap"):
-            with ui.row().classes("flex-1 min-w-0 items-center gap-x-3 gap-y-1"):
-                if unread:
-                    ui.badge("New", color="primary")
-                ui.label(_sender_label(sender)).classes("font-medium break-words")
-                if sender is not None:
-                    _render_sender_details(sender, entry.sender_jobs)
-                ui.label(f"Sent {feedback.created_at.strftime('%Y-%m-%d %H:%M')}").classes(
-                    "text-sm text-gray-500"
-                )
-            with ui.row().classes("shrink-0 items-center gap-1 no-wrap"):
-                ui.button(
-                    icon="mark_email_read" if unread else "mark_email_unread",
-                    on_click=partial(on_toggle, feedback.id, unread),
-                ).props("flat dense round").tooltip(
-                    "Mark as read" if unread else "Mark as unread"
-                ).mark("mark-read" if unread else "mark-unread")
-                ui.button(
-                    icon="delete",
-                    on_click=partial(
-                        _confirm_delete,
-                        "Delete this message?",
-                        "It cannot be restored.",
-                        "Delete message",
-                        partial(on_delete, feedback.id),
-                    ),
-                ).props("flat dense round color=negative").tooltip("Delete").mark(
-                    f"delete-feedback-{feedback.id}"
-                )
-        ui.label(feedback.message).classes("w-full whitespace-pre-wrap break-words")
+    status = None if sender is None else approval_status(sender)
+    return {
+        "id": str(feedback.id),
+        "unread": feedback.read_at is None,
+        "sender": _sender_label(sender),
+        "status": status,
+        "status_color": None if status is None else _STATUS_COLORS[status],
+        "joined": None if sender is None else f"Joined {format_relative_time(sender.created_at)}",
+        "joined_on": None if sender is None else sender.created_at.strftime("%Y-%m-%d"),
+        "jobs": None
+        if sender is None
+        else ("1 job" if entry.sender_jobs == 1 else f"{entry.sender_jobs} jobs"),
+        "sent": f"Sent {feedback.created_at.strftime('%Y-%m-%d %H:%M')}",
+        "message": feedback.message,
+    }
+
+
+_FEEDBACK_COLUMNS: list[dict[str, Any]] = [
+    {"name": "sender", "label": "Sender", "field": "sender", "align": "left"},
+    {"name": "message", "label": "Message", "field": "message", "align": "left"},
+    {"name": "actions", "label": "", "field": "id", "align": "right"},
+]
+
+_SENDER_SLOT = r"""
+<q-td :props="props" class="align-top" :class="{ 'opacity-70': !props.row.unread }">
+  <div class="row items-center q-gutter-x-sm">
+    <q-badge v-if="props.row.unread" color="primary" label="New" />
+    <span class="text-weight-medium">{{ props.value }}</span>
+    <q-badge v-if="props.row.status" :color="props.row.status_color" :label="props.row.status" />
+  </div>
+  <div v-if="props.row.joined" class="text-xs text-grey-7">
+    <span>{{ props.row.joined }}<q-tooltip>{{ props.row.joined_on }}</q-tooltip></span>
+    <span class="q-ml-sm">{{ props.row.jobs }}</span>
+  </div>
+  <div class="text-xs text-grey-7">{{ props.row.sent }}</div>
+</q-td>
+"""
+
+_MESSAGE_SLOT = r"""
+<q-td :props="props" class="align-top" :class="{ 'opacity-70': !props.row.unread }">
+  <div style="white-space: pre-wrap; overflow-wrap: anywhere; min-width: 16rem">{{ props.value }}</div>
+</q-td>
+"""
+
+_FEEDBACK_ACTIONS_SLOT = r"""
+<q-td :props="props" class="align-top">
+  <div class="row no-wrap q-gutter-x-xs justify-end">
+    <q-btn flat dense round :icon="props.row.unread ? 'mark_email_read' : 'mark_email_unread'"
+           @click="$parent.$emit('toggle-read', props.row)">
+      <q-tooltip>{{ props.row.unread ? 'Mark as read' : 'Mark as unread' }}</q-tooltip>
+    </q-btn>
+    <q-btn flat dense round color="negative" icon="delete"
+           @click="$parent.$emit('delete-feedback', props.row)">
+      <q-tooltip>Delete</q-tooltip>
+    </q-btn>
+  </div>
+</q-td>
+"""
 
 
 def _confirm_delete(
@@ -297,93 +307,79 @@ async def render_feedback_panel(
     it records, with buttons beside the search box deleting, marking read and
     downloading every message listed. ``on_unread`` hears the unread count
     after every load."""
-    search = ""
     with ui.column().classes("w-full gap-4"):
         summary = ui.label().classes("text-sm text-gray-600")
-        with render_field_row():
-            search_box = render_table_search(
-                "Search feedback by message, sender name or email",
-                on_search=lambda text: find(text),
+        with ui.row().classes("flex-1 items-center justify-end gap-2") as bulk_actions:
+            delete_button = CountedAction(
+                "delete-listed",
+                "delete",
+                "negative",
+                "Delete all listed messages",
+                lambda: confirm_delete_listed(),
             )
-            with ui.row().classes("flex-1 items-center justify-end gap-2"):
-                delete_button = CountedAction(
-                    "delete-listed",
-                    "delete",
-                    "negative",
-                    "Delete all listed messages",
-                    lambda: confirm_delete_listed(),
-                )
-                read_button = CountedAction(
-                    "mark-listed-read",
-                    "mark_email_read",
-                    "primary",
-                    "Mark all listed messages as read",
-                    lambda: mark_listed_read(),
-                )
-                export_button = CountedAction(
-                    "export-feedback",
-                    "download",
-                    "primary",
-                    "Download all listed messages with their senders as CSV",
-                    lambda: export_listed(),
-                )
-        entries_container = ui.column().classes("w-full gap-3")
-        pages = ui.pagination(1, 1, direction_links=True, on_change=lambda: load())
-        pages.set_visibility(False)
+            read_button = CountedAction(
+                "mark-listed-read",
+                "mark_email_read",
+                "primary",
+                "Mark all listed messages as read",
+                lambda: mark_listed_read(),
+            )
+            export_button = CountedAction(
+                "export-feedback",
+                "download",
+                "primary",
+                "Download all listed messages with their senders as CSV",
+                lambda: export_listed(),
+            )
 
-    async def find(text: str) -> None:
-        nonlocal search
-        search = text.strip()
-        if pages.value == 1:
-            await load()
-        else:
-            pages.set_value(1)
-
-    async def load() -> None:
-        access = await admin_access()
-        if access is None:
-            return
-        try:
+        async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
+            access = await admin_access()
+            if access is None:
+                return None
             async with access.session() as session:
                 unread, total = await count_feedback(session)
                 listed_unread, listed = (
                     await count_feedback(session, search) if search else (unread, total)
                 )
-                last_page = page_count(listed, FEEDBACK_PAGE_SIZE)
-                page = min(pages.value or 1, last_page)
-                entries = await list_feedback(
-                    session,
-                    search=search,
-                    offset=(page - 1) * FEEDBACK_PAGE_SIZE,
-                    limit=FEEDBACK_PAGE_SIZE,
-                )
-        except Exception:
-            logger.exception("Error loading feedback")
-            entries_container.clear()
-            with entries_container:
-                render_alert_banner(
-                    title="Error",
-                    message="Failed to load feedback. Check server logs.",
-                    severity="error",
-                )
-            return
-        summary.set_text(f"{unread} unread of {total}")
-        search_box.set_visibility(total > 0)
-        delete_button.show(listed)
-        read_button.show(listed_unread)
-        export_button.show(listed)
-        if on_unread is not None:
-            on_unread(unread)
-        pages.max = last_page
-        pages.set_visibility(last_page > 1)
-        if pages.value != page:
-            pages.set_value(page)
-        entries_container.clear()
-        with entries_container:
-            if not entries:
-                render_empty_state(NO_MATCH_MESSAGE if search else "No feedback yet.")
-            for entry in entries:
-                _render_feedback_card(entry, toggle, remove)
+                entries = await list_feedback(session, search=search, offset=offset, limit=limit)
+            summary.set_text(f"{unread} unread of {total}")
+            delete_button.show(listed)
+            read_button.show(listed_unread)
+            export_button.show(listed)
+            if on_unread is not None:
+                on_unread(unread)
+            return TablePage([_feedback_row(entry) for entry in entries], listed, total)
+
+        def setup(table: ui.table) -> None:
+            table.add_slot("body-cell-sender", _SENDER_SLOT)
+            table.add_slot("body-cell-message", _MESSAGE_SLOT)
+            table.add_slot("body-cell-actions", _FEEDBACK_ACTIONS_SLOT)
+            table.on(
+                "toggle-read",
+                lambda event: toggle(UUID(event.args["id"]), bool(event.args["unread"])),
+            )
+            table.on(
+                "delete-feedback",
+                lambda event: _confirm_delete(
+                    "Delete this message?",
+                    "It cannot be restored.",
+                    "Delete message",
+                    partial(remove, UUID(event.args["id"])),
+                ),
+            )
+
+        feedback = PagedTable(
+            load_page,
+            columns=_FEEDBACK_COLUMNS,
+            row_key="id",
+            search_placeholder="Search feedback by message, sender name or email",
+            empty="No feedback yet.",
+            error_message="Failed to load feedback. Check server logs.",
+            marker="feedback-list",
+            setup=setup,
+            beside_search=bulk_actions,
+            rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
+        )
 
     @in_page_client
     async def toggle(feedback_id: UUID, read: bool) -> None:
@@ -401,7 +397,7 @@ async def render_feedback_panel(
             return
         if not found:
             ui.notify("This message no longer exists", type="warning")
-        await load()
+        await feedback.reload()
 
     async def deleted(feedback_ids: Collection[UUID], what: str) -> int | None:
         """Delete ``feedback_ids``, None after a failure the admin is told of
@@ -426,7 +422,7 @@ async def render_feedback_panel(
             ui.notify("Message deleted", type="positive")
         else:
             ui.notify("This message no longer exists", type="warning")
-        await load()
+        await feedback.reload()
 
     @in_page_client
     async def remove_listed(feedback_ids: list[UUID]) -> None:
@@ -434,7 +430,7 @@ async def render_feedback_panel(
         if count is None:
             return
         ui.notify(f"Deleted {message_count(count)}", type="positive" if count else "info")
-        await load()
+        await feedback.reload()
 
     async def confirm_delete_listed() -> None:
         access = await admin_access()
@@ -442,13 +438,13 @@ async def render_feedback_panel(
             return
         try:
             async with access.session() as session:
-                feedback_ids = await listed_feedback_ids(session, search)
+                feedback_ids = await listed_feedback_ids(session, feedback.search_text)
         except Exception:
             logger.exception("Failed to list feedback to delete")
             ui.notify("Failed to load the messages. Please try again.", type="negative")
             return
         if not feedback_ids:
-            await load()
+            await feedback.reload()
             return
         count = message_count(len(feedback_ids))
         _confirm_delete(
@@ -464,13 +460,15 @@ async def render_feedback_panel(
             return
         try:
             async with access.session() as session:
-                marked = await mark_listed_feedback_read(session, search, UUID(page_user_id))
+                marked = await mark_listed_feedback_read(
+                    session, feedback.search_text, UUID(page_user_id)
+                )
         except Exception:
             logger.exception("Failed to mark the listed feedback read")
             ui.notify("Failed to mark the messages read. Please try again.", type="negative")
             return
         ui.notify(f"Marked {message_count(marked)} as read", type="positive" if marked else "info")
-        await load()
+        await feedback.reload()
 
     async def export_listed() -> None:
         access = await admin_access()
@@ -478,7 +476,7 @@ async def render_feedback_panel(
             return
         try:
             async with access.session() as session:
-                text = await feedback_csv(session, search)
+                text = await feedback_csv(session, feedback.search_text)
         except Exception:
             logger.exception("Failed to export feedback")
             ui.notify("Failed to export the messages. Check server logs.", type="negative")
@@ -489,4 +487,4 @@ async def render_feedback_panel(
             text.encode("utf-8-sig"), f"openscientist-feedback-{day}.csv", "text/csv"
         )
 
-    await load()
+    await feedback.reload()

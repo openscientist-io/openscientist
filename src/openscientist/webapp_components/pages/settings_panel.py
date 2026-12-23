@@ -588,7 +588,7 @@ def _history_table() -> PagedTable:
             ],
             row_key="id",
             search_placeholder="Search changes by setting, value or admin",
-            empty_message="No settings have been changed yet.",
+            empty="No settings have been changed yet.",
             error_message="Failed to load the change history. Check server logs.",
         )
 

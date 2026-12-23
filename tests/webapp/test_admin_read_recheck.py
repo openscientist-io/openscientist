@@ -3,21 +3,19 @@ after the admin lost the admin role or the session row while the page stayed ope
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from nicegui import events, ui
+from nicegui import ui
 from nicegui.client import Client
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, Job, Session, User
-from openscientist.webapp_components.components.common import render_user_search
 from openscientist.webapp_components.components.paged_table import PagedTable
 from openscientist.webapp_components.pages import admin as admin_page
 from openscientist.webapp_components.utils import container_dashboard
@@ -83,24 +81,6 @@ def _texts(client: Client) -> str:
     return "\n".join(parts)
 
 
-async def _type(search_input: ui.input, client: Client, query: str) -> None:
-    """Type ``query`` into ``search_input`` and await its change handlers to the end.
-
-    Outside a started app NiceGUI defers the handlers it schedules, so the
-    test runs them itself."""
-    previous = search_input.value
-    search_input.set_value(query)
-    arguments = events.ValueChangeEventArguments(
-        sender=search_input, client=client, value=query, previous_value=previous
-    )
-    with search_input.parent_slot or client:
-        for handler in search_input._change_handlers:
-            run: Callable[..., object] = handler
-            result = run(arguments)
-            if inspect.isawaitable(result):
-                await result
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revocation", REVOCATIONS)
 async def test_the_orphaned_job_search_reads_nothing_once_admin_rights_are_gone(
@@ -141,21 +121,20 @@ async def test_the_assign_user_search_reads_nothing_once_admin_rights_are_gone(
     signed_in_page: OpenPage,
     revocation: str,
 ) -> None:
-    built: list[ui.input] = []
-
-    async def on_select(user_data: dict[str, object]) -> None:
-        return None
+    holder: list[PagedTable] = []
 
     async def build() -> None:
-        search_input, _ = await render_user_search(on_select=on_select)
-        built.append(search_input)
+        with ui.dialog() as dialog:
+            holder.append(admin_page.assignee_table(str(admin_records.orphan.id), dialog))
 
     client = await signed_in_page(admin_records.token, build)
-    await _type(built[0], client, "Admin")
+    with client:
+        await holder[0].search(admin_records.admin.email)
     assert admin_records.admin.email in _texts(client)
 
     await _revoke(test_engine, admin_records.admin, revocation)
-    await _type(built[0], client, "zx-")
+    with client:
+        await holder[0].search(admin_records.owner.email)
 
     assert admin_records.owner.email not in _texts(client)
 
