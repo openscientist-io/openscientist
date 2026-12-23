@@ -1,4 +1,4 @@
-"""Ten JSON endpoints over a unix socket; foreign containers answer a uniform 404."""
+"""Twelve JSON endpoints over a unix socket; foreign containers answer a uniform 404."""
 
 from __future__ import annotations
 
@@ -29,7 +29,13 @@ from openscientist_launcher.backend import (
     make_backend,
 )
 from openscientist_launcher.config import LauncherConfig
-from openscientist_launcher.errors import ApiError, bad_request
+from openscientist_launcher.datasets import Measure, measure_source, source_keys
+from openscientist_launcher.errors import (
+    ApiError,
+    bad_request,
+    dataset_source_unavailable,
+    not_found,
+)
 from openscientist_launcher.validation import (
     ValidationError,
     validate_agent_request,
@@ -89,6 +95,27 @@ class Server:
 
     def health(self) -> Health:
         return self.backend.health()
+
+    def dataset_sources(self) -> dict[str, object]:
+        root = self.cfg.datasets_root
+        if root is None:
+            return {"configured": False, "keys": []}
+        try:
+            return {"configured": True, "keys": source_keys(root)}
+        except OSError as exc:
+            raise dataset_source_unavailable(exc) from exc
+
+    def measure_dataset(self, key: str) -> Measure:
+        root = self.cfg.datasets_root
+        if root is None:
+            raise not_found()
+        try:
+            measure = measure_source(root, key)
+        except OSError as exc:
+            raise dataset_source_unavailable(exc) from exc
+        if measure is None:
+            raise not_found()
+        return measure
 
     def enforce_storage_reserve(self) -> None:
         self.backend.enforce_storage_reserve()
@@ -216,6 +243,13 @@ def create_app(cfg: LauncherConfig) -> Starlette:
     async def stats_container(request: Request) -> JSONResponse:
         return JSONResponse(await blocking(server.stats, request.path_params["ref"]))
 
+    async def dataset_sources(request: Request) -> JSONResponse:
+        return JSONResponse(await blocking(server.dataset_sources))
+
+    async def measure_dataset(request: Request) -> JSONResponse:
+        # Walking a large dataset can take minutes, so it never holds a short-call thread.
+        return JSONResponse(await long_blocking(server.measure_dataset, request.path_params["key"]))
+
     app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -229,6 +263,8 @@ def create_app(cfg: LauncherConfig) -> Starlette:
             Route("/v1/containers/{ref}/wait", wait_container, methods=["POST"]),
             Route("/v1/containers/{ref}/logs", logs_container, methods=["GET"]),
             Route("/v1/containers/{ref}/stats", stats_container, methods=["GET"]),
+            Route("/v1/datasets/sources", dataset_sources, methods=["GET"]),
+            Route("/v1/datasets/sources/{key}", measure_dataset, methods=["GET"]),
         ],
         exception_handlers={
             ApiError: _api_error,

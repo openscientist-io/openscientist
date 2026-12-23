@@ -21,6 +21,7 @@ _CONTROL_TIMEOUT_SECONDS = 30.0
 _CREATE_TIMEOUT_SECONDS = 60.0
 _STOP_TIMEOUT_SECONDS = 90.0
 _EXEC_EXTRA_TIMEOUT_SECONDS = 60.0
+_MEASURE_TIMEOUT_SECONDS = 900.0
 
 
 class LauncherError(Exception):
@@ -115,6 +116,18 @@ class WaitResponse(TypedDict):
 
 class LogsResponse(TypedDict):
     logs: str
+
+
+class DatasetSourcesResponse(TypedDict):
+    configured: bool
+    keys: list[str]
+
+
+class DatasetMeasureResponse(TypedDict):
+    key: str
+    size_bytes: int
+    file_count: int
+    entries: list[str]
 
 
 class LauncherClient:
@@ -235,4 +248,18 @@ class LauncherClient:
         return cast(
             "StatsResponse",
             self._request("GET", f"/v1/containers/{ref}/stats", timeout=_CONTROL_TIMEOUT_SECONDS),
+        )
+
+    def dataset_sources(self) -> DatasetSourcesResponse:
+        """The keys of the directories in the launcher's dataset source."""
+        return cast(
+            "DatasetSourcesResponse",
+            self._request("GET", "/v1/datasets/sources", timeout=_CONTROL_TIMEOUT_SECONDS),
+        )
+
+    def measure_dataset(self, key: str) -> DatasetMeasureResponse:
+        """Size, file count and top-level entries of one source directory."""
+        return cast(
+            "DatasetMeasureResponse",
+            self._request("GET", f"/v1/datasets/sources/{key}", timeout=_MEASURE_TIMEOUT_SECONDS),
         )

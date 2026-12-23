@@ -8,6 +8,7 @@ from .api_key import APIKey
 
 # Cost tracking
 from .cost_record import CostRecord
+from .dataset import Dataset, DatasetGrant, DatasetVersion
 from .feedback_history import FeedbackHistory
 from .finding import Finding
 
@@ -49,6 +50,9 @@ __all__ = [
     "AnalysisLog",
     "AnalysisLogOutput",
     "CostRecord",
+    "Dataset",
+    "DatasetGrant",
+    "DatasetVersion",
     "FeedbackHistory",
     "Finding",
     "Hypothesis",

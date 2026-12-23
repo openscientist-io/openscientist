@@ -1,0 +1,71 @@
+"""The datasets migration downgrades cleanly and upgrades back to forced RLS."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import Connection, text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from openscientist.database.models import Dataset, DatasetGrant, DatasetVersion
+
+DATASET_TABLES = (Dataset.__tablename__, DatasetVersion.__tablename__, DatasetGrant.__tablename__)
+_MIGRATION = (
+    Path(__file__).parent.parent
+    / "src/openscientist/database/migrations/versions"
+    / "2026-12-22_1200_datasets.py"
+)
+
+
+def _migration() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("datasets", _MIGRATION)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _forced(connection: Connection) -> set[str]:
+    return set(
+        connection.execute(
+            text(
+                "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace"
+                " AND relrowsecurity AND relforcerowsecurity AND relname = ANY(:tables)"
+            ),
+            {"tables": list(DATASET_TABLES)},
+        ).scalars()
+    )
+
+
+def _existing(connection: Connection) -> set[str]:
+    return set(
+        connection.execute(
+            text("SELECT tablename FROM pg_tables WHERE tablename = ANY(:tables)"),
+            {"tables": list(DATASET_TABLES)},
+        ).scalars()
+    )
+
+
+@pytest.mark.asyncio
+async def test_datasets_downgrade_and_upgrade_cleanly(test_engine: AsyncEngine) -> None:
+    module = _migration()
+
+    def run(connection: Connection) -> None:
+        # DDL is transactional in Postgres, so rolling back keeps the shared schema.
+        transaction = connection.begin()
+        try:
+            with Operations.context(MigrationContext.configure(connection)):
+                module.downgrade()
+                assert _existing(connection) == set()
+                module.upgrade()
+            assert _forced(connection) == set(DATASET_TABLES)
+        finally:
+            transaction.rollback()
+
+    async with test_engine.connect() as conn:
+        await conn.run_sync(run)
