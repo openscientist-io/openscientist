@@ -146,7 +146,7 @@ async def render_attachments(load: PageLoader) -> None:
         load,
         columns=[{"name": "name", "label": "Name", "field": "name", "align": "left"}],
         row_key="id",
-        search_placeholder="Search attached files",
+        search_placeholder=None,
         empty=lambda: None,
         error_message="Failed to load the attached files",
         marker="attachments",
