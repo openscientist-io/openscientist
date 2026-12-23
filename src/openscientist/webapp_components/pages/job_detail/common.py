@@ -12,7 +12,6 @@ from sqlalchemy import select
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_data_file import JobDataFile
 from openscientist.database.paging import count_rows
-from openscientist.database.search import contains
 from openscientist.database.session import thread_safe_user_session
 from openscientist.job.types import JobInfo, JobStatus, completed_iterations
 from openscientist.job_files import list_job_files
@@ -113,15 +112,12 @@ async def _page_snapshot(
 
 
 async def load_attachment_page(
-    job_id: str, user_id: str, search: str, offset: int, limit: int
+    job_id: str, user_id: str, _search: str, offset: int, limit: int
 ) -> TablePage:
-    """The page of the job's attached files in upload order whose name holds
-    ``search``, read as the page's viewer."""
+    """The page of the job's attached files in upload order, read as the page's viewer."""
     listed = select(
         JobDataFile.id, JobDataFile.filename, JobDataFile.file_path, JobDataFile.file_size
     ).where(JobDataFile.job_id == UUID(job_id))
-    if search:
-        listed = listed.where(contains(JobDataFile.filename, search))
     async with thread_safe_user_session(UUID(user_id)) as session:
         total = await count_rows(session, listed)
         files = await session.execute(
