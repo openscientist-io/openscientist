@@ -174,7 +174,7 @@ def _list_table(rows: list[dict[str, Any]], built: list[PagedTable]) -> Callable
             columns=[{"name": "id", "label": "Id", "field": "id"}],
             row_key="id",
             search_placeholder="Search ids",
-            empty_message="Nothing listed",
+            empty="Nothing listed",
             error_message="Listing failed",
         )
         built.append(table)
@@ -322,7 +322,7 @@ async def test_a_failing_load_shows_the_error_in_place_of_the_table() -> None:
             columns=[{"name": "id", "label": "Id", "field": "id"}],
             search_placeholder="Search ids",
             row_key="id",
-            empty_message="Nothing listed",
+            empty="Nothing listed",
             error_message="Listing failed",
         )
         await table.reload()

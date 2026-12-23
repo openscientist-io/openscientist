@@ -6,16 +6,24 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import select
+from nicegui.events import GenericEventArguments
+from sqlalchemy import Select, func, or_, select
 
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
+from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session
 from openscientist.job.types import FINISH_EARLY_STATUSES, STOPPED_BY_USER, JobInfo, JobStatus
 from openscientist.share_service import find_share_target_by_email
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
+    make_action_button_slot,
     render_field_row,
+)
+from openscientist.webapp_components.components.paged_table import (
+    COMPACT_ROWS_PER_PAGE_OPTIONS,
+    PagedTable,
+    TablePage,
 )
 from openscientist.webapp_components.utils.client_guard import in_page_client
 from openscientist.webapp_components.utils.permissions import (
@@ -47,49 +55,101 @@ async def owned_job_for_caller(job_id: str, current_user_id: str | None) -> Job 
     return job_obj
 
 
-async def _load_job_shares(job_id: str, current_user_id: str | None) -> list[tuple[JobShare, User]]:
-    """Load the share rows for a job the caller owns, nothing otherwise.
+def _job_shares_query(job_id: str, search: str) -> Select[tuple[JobShare, User]]:
+    """The shares of the job whose recipient's name or email holds ``search``."""
+    listed = (
+        select(JobShare, User)
+        .join(User, JobShare.shared_with_user_id == User.id)
+        .where(JobShare.job_id == UUID(job_id))
+    )
+    if search:
+        listed = listed.where(or_(contains(User.name, search), contains(User.email, search)))
+    return listed
+
+
+async def _load_job_shares(
+    job_id: str, current_user_id: str | None, search: str, offset: int, limit: int
+) -> TablePage:
+    """The page of share rows of a job the caller owns, by recipient email,
+    and no rows otherwise.
 
     The recipient user rows are read through the admin session because RLS
     hides other users' rows from the caller's own session.
     """
     if await owned_job_for_caller(job_id, current_user_id) is None:
-        return []
+        return TablePage([], 0)
+    listed = _job_shares_query(job_id, search)
     async with get_admin_session() as session:
+        total = await session.scalar(select(func.count()).select_from(listed.subquery()))
         result = await session.execute(
-            select(JobShare, User)
-            .join(User, JobShare.shared_with_user_id == User.id)
-            .where(JobShare.job_id == UUID(job_id))
-            .order_by(User.email)
+            listed.order_by(User.email, JobShare.id).offset(offset).limit(limit)
         )
-    return list(result.tuples().all())
+    return TablePage(
+        [
+            {
+                "id": str(share.id),
+                "name": target_user.name,
+                "email": target_user.email,
+                "permission": share.permission_level,
+            }
+            for share, target_user in result.tuples()
+        ],
+        total or 0,
+    )
 
 
-def _render_share_rows(
-    shares_container: ui.element,
-    shares: list[tuple[JobShare, User]],
-    on_revoke: Callable[[str], Awaitable[None]],
-) -> None:
-    """Render current share list cards."""
-    shares_container.clear()
-    with shares_container:
-        if not shares:
-            ui.label("No shares yet").classes("text-gray-500 italic")
-            return
-        ui.label("Current Shares").classes("text-subtitle2 font-bold mb-2")
-        for share, target_user in shares:
-            with (
-                ui.card().classes("w-full p-2"),
-                ui.row().classes("items-center justify-between w-full"),
-            ):
-                with ui.column():
-                    ui.label(target_user.name).classes("font-bold")
-                    ui.label(target_user.email).classes("text-sm text-gray-600")
-                with ui.row().classes("items-center gap-2"):
-                    ui.badge(share.permission_level, color="blue")
-                    ui.button(icon="delete", on_click=lambda s=share: on_revoke(str(s.id))).props(
-                        "flat dense color=red"
-                    )
+_SHARE_COLUMNS: list[dict[str, Any]] = [
+    {"name": "user", "label": "User", "field": "email", "align": "left"},
+    {"name": "permission", "label": "Permission", "field": "permission", "align": "center"},
+    {"name": "actions", "label": "", "field": "id", "align": "right"},
+]
+
+_SHARE_USER_SLOT = r"""
+<q-td :props="props">
+  <div class="text-weight-bold">{{ props.row.name }}</div>
+  <div class="text-xs text-grey-7">{{ props.row.email }}</div>
+</q-td>
+"""
+
+_SHARE_PERMISSION_SLOT = r"""
+<q-td :props="props">
+  <q-badge color="blue" :label="props.value" />
+</q-td>
+"""
+
+
+def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> PagedTable:
+    """The paged list of the job's shares, each with a button revoking it."""
+
+    async def load_page(search: str, offset: int, limit: int) -> TablePage:
+        return await _load_job_shares(job_id, get_current_user_id(), search, offset, limit)
+
+    async def revoke(event: GenericEventArguments) -> None:
+        await on_revoke(str(event.args["id"]))
+
+    def setup(table: ui.table) -> None:
+        table.add_slot("body-cell-user", _SHARE_USER_SLOT)
+        table.add_slot("body-cell-permission", _SHARE_PERMISSION_SLOT)
+        table.add_slot(
+            "body-cell-actions",
+            make_action_button_slot(
+                label="Revoke", event_name="revoke", icon="delete", color="negative"
+            ),
+        )
+        table.on("revoke", revoke)
+
+    return PagedTable(
+        load_page,
+        columns=_SHARE_COLUMNS,
+        row_key="id",
+        search_placeholder="Search shares by name or email",
+        empty="No shares yet",
+        error_message="Failed to load shares",
+        marker="share-list",
+        setup=setup,
+        dense=True,
+        rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
+    )
 
 
 async def _revoke_share(job_id: str, share_id: str, current_user_id: str) -> tuple[bool, str]:
@@ -192,7 +252,7 @@ class _ShareDialogController:
     def __init__(
         self,
         job_id: str,
-        shares_container: ui.element,
+        shares: PagedTable,
         public_switch: ui.switch,
         email_input: ui.input,
         selected_user_container: ui.element,
@@ -200,7 +260,7 @@ class _ShareDialogController:
         permission_select: ui.select,
     ) -> None:
         self.job_id = job_id
-        self.shares_container = shares_container
+        self.shares = shares
         self.public_switch = public_switch
         self._syncing_public_switch = False
         self.email_input = email_input
@@ -267,14 +327,7 @@ class _ShareDialogController:
     async def refresh_shares(self) -> None:
         """Reload current shares list and visibility from the database."""
         await self.refresh_public_switch()
-        try:
-            shares = await _load_job_shares(self.job_id, get_current_user_id())
-            _render_share_rows(self.shares_container, shares, self.revoke_share)
-        except Exception as exc:
-            logger.error("Failed to load shares: %s", exc, exc_info=True)
-            self.shares_container.clear()
-            with self.shares_container:
-                ui.label("Failed to load shares").classes("text-red-600")
+        await self.shares.reload()
 
     @in_page_client
     async def revoke_share(self, share_id: str) -> None:
@@ -398,7 +451,12 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
                 "inputs, chat or costs. Outputs printed from the data become visible."
             ).classes("text-xs text-gray-600")
 
-        shares_container = ui.column().classes("w-full mb-4")
+        ui.label("Current Shares").classes("text-subtitle2 font-bold")
+
+        async def revoke(share_id: str) -> None:
+            await controller.revoke_share(share_id)
+
+        shares = _share_table(job_id, revoke)
         ui.separator()
         ui.label("Add New Share").classes("text-subtitle2 font-bold mb-2")
         with render_field_row():
@@ -416,7 +474,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
 
         controller = _ShareDialogController(
             job_id=job_id,
-            shares_container=shares_container,
+            shares=shares,
             public_switch=public_switch,
             email_input=email_input,
             selected_user_container=selected_user_container,

@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 from nicegui import app, ui
 from nicegui.client import Client
-from nicegui.functions.refreshable import RefreshableContainer
+from nicegui.element_filter import ElementFilter
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -126,12 +126,12 @@ def _spend_payload(spend_usd: float = 1.23) -> DashboardData:
 
 
 def _spend_badges(client: Client) -> set[str]:
-    """The dollar figures the panel renders as badges, for a spend check."""
+    """The dollar figures the Containers tab's job rows show, for a spend check."""
     with client:
         return {
-            e.text
-            for e in client.elements.values()
-            if isinstance(e, ui.badge) and isinstance(e.text, str) and e.text.startswith("$")
+            str(row["spend"])
+            for table in ElementFilter(kind=ui.table, marker="admin-container-jobs")
+            for row in table.rows
         }
 
 
@@ -361,8 +361,9 @@ def _deferred_containers_timer(client: Client) -> ui.timer:
     raise AssertionError("the admin page scheduled no timer for the Containers panel")
 
 
-def _dashboard_refreshable(client: Client) -> bool:
-    return any(isinstance(element, RefreshableContainer) for element in client.elements.values())
+def _dashboard_rendered(client: Client) -> bool:
+    with client:
+        return bool(list(ElementFilter(kind=ui.table, marker="admin-container-jobs")))
 
 
 @pytest.mark.asyncio
@@ -396,7 +397,7 @@ async def test_a_signout_before_the_deferred_containers_render_renders_nothing(
     with client:
         await containers_timer.callback()
 
-    assert not _dashboard_refreshable(client)
+    assert not _dashboard_rendered(client)
     assert _timers_with_interval(client, 3.0) == []
 
 

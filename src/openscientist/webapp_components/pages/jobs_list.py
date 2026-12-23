@@ -4,11 +4,11 @@ import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import GenericEventArguments
 from sqlalchemy import ColumnElement, Select, SQLColumnExpression, String, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -39,7 +39,6 @@ from openscientist.webapp_components.components.common import (
     DEFAULT_LANGUAGE,
     render_permission_badge_slot,
     render_stat_badges,
-    render_table_search,
 )
 from openscientist.webapp_components.components.dialogs import (
     owned_job_for_caller,
@@ -56,10 +55,9 @@ from openscientist.webapp_components.components.job_table import (
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
-    NO_MATCH_MESSAGE,
-    page_count,
-    requested_page,
-    requested_rows_per_page,
+    COMPACT_ROWS_PER_PAGE_OPTIONS,
+    PagedTable,
+    TablePage,
 )
 from openscientist.webapp_components.components.queue import queue_explanation
 from openscientist.webapp_components.utils import session_checked_timer
@@ -70,9 +68,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _QUESTION_CHARS = 500
-
-#: Never Quasar's 0, which asks for every row at once.
-_ROWS_PER_PAGE_OPTIONS = (10, 25, 50)
 
 #: The research question wraps and clamps to three lines, the Job ID and the
 #: stat columns drop out under 640px, so the table never runs past a phone
@@ -411,218 +406,114 @@ def _shared_rows(
     ]
 
 
-@dataclass
-class _JobList:
-    """A tab's jobs table, which holds one page fetched from the database, with
-    its search box, and the empty state and the load error that take its place.
-    Only the latest load started shows its rows, so a slow tick never
-    overwrites the page a later page turn or search asked for."""
-
-    table: ui.table
-    search_box: ui.input
-    empty: ui.element
-    error: ui.label
-    noun: str
-    search: str = ""
-    page: int = 1
-    rows_per_page: int = _ROWS_PER_PAGE_OPTIONS[0]
-    loads: int = 0
-
-    def start_load(self) -> int:
-        """Number a new load, which supersedes every earlier one."""
-        self.loads += 1
-        return self.loads
-
-    def is_latest(self, load: int) -> bool:
-        """Whether no load started after ``load``."""
-        return load == self.loads
-
-    def turn_to(self, pagination: object) -> None:
-        """Take the page and page size a Quasar ``request`` event asks for."""
-        self.page = requested_page(pagination)
-        self.rows_per_page = requested_rows_per_page(
-            pagination, self.rows_per_page, _ROWS_PER_PAGE_OPTIONS
-        )
-
-    def search_for(self, text: str) -> None:
-        """Search for ``text`` from the first page on."""
-        self.search = text.strip()
-        self.page = 1
-
-    def set_cost_visibility(self, columns: list[dict[str, str]], show_costs: bool) -> None:
-        if any(column["name"] == "cost" for column in self.table.columns) == show_costs:
-            return
-        self.table.columns = [
-            column for column in columns if show_costs or column["name"] != "cost"
-        ]
-        if not show_costs:
-            for row in self.table.rows:
-                row.pop("cost", None)
-                row["error"] = hide_cost_amounts(row.get("error")) or ""
-        self.table.update()
-
-    def show(self, rows: list[dict[str, object]], total: int) -> None:
-        """Show ``rows``, the current page of the ``total`` jobs matching the
-        search, or the empty state when there are no jobs to search, keeping
-        the wire quiet while what a previous load showed stays unchanged."""
-        if rows != self.table.rows:
-            self.table.rows = rows
-        pagination = {"page": self.page, "rowsPerPage": self.rows_per_page, "rowsNumber": total}
-        if pagination != self.table.pagination:
-            self.table.pagination = pagination
-        self.table.props(remove="loading")
-        has_jobs = total > 0 or bool(self.search)
-        self.table.set_visibility(has_jobs)
-        self.search_box.set_visibility(has_jobs)
-        self.empty.set_visibility(not has_jobs)
-        self.error.set_visibility(False)
-
-    def show_load_error(self) -> None:
-        """Say the list could not be loaded, keeping the rows a previous load showed."""
-        if self.table.rows:
-            self.error.set_text(
-                f"Couldn't refresh {self.noun}. Showing the last list loaded, retrying."
-            )
-        else:
-            self.error.set_text(f"Couldn't load {self.noun}. Retrying.")
-        self.table.props(remove="loading")
-        self.error.set_visibility(True)
-        self.table.set_visibility(bool(self.table.rows))
-        self.search_box.set_visibility(bool(self.table.rows))
-        self.empty.set_visibility(False)
+def _show_cost_column(table: ui.table, columns: list[dict[str, str]], show_costs: bool) -> None:
+    """Show or hide the cost column, taking the hidden amounts out of the rows
+    already shown, so they leave the browser even when the next load fails."""
+    if any(column["name"] == "cost" for column in table.columns) == show_costs:
+        return
+    table.columns = [column for column in columns if show_costs or column["name"] != "cost"]
+    if not show_costs:
+        for row in table.rows:
+            row.pop("cost", None)
+            row["error"] = hide_cost_amounts(row.get("error")) or ""
+    table.update()
 
 
-async def _refresh_owned_jobs(
+async def _load_owned_jobs(
     *,
     current_user_id: str,
     badges: _Badges,
-    view: _JobList,
+    table: ui.table,
     busy_job_ids: Callable[[], Collection[str]],
-) -> None:
-    """Load the page of owned jobs the table is on and the counters above it."""
-    load = view.start_load()
+    search: str,
+    offset: int,
+    limit: int,
+) -> TablePage:
+    """One page of the owned jobs, refreshing the counters above the table."""
     owner_id = UUID(current_user_id)
-    search, rows_per_page = view.search, view.rows_per_page
-    try:
-        show_costs = await costs_visible(is_current_user_admin())
-        view.set_cost_visibility(_OWNED_COLUMNS, show_costs)
-        if not show_costs:
-            badges.hide_spend()
-        async with get_session_ctx() as session:
-            await set_current_user(session, owner_id)
-            status_counts = await _owned_status_counts(session, owner_id)
-            if search:
-                total = await count_rows(session, _owned_jobs(owner_id, search))
-            else:
-                total = sum(status_counts.values())
-            page = min(view.page, page_count(total, rows_per_page))
-            jobs = await _owned_page(
-                session, owner_id, search, (page - 1) * rows_per_page, rows_per_page
-            )
-            job_ids = [job.id for job in jobs]
-            findings_counts = await _batch_findings_counts(session, job_ids)
-            spends = await job_spends(session, job_ids) if show_costs else {}
-            spend = (
-                await owned_jobs_spend(session, owner_id)
-                if show_costs and badges.needs_spend(status_counts)
-                else None
-            )
-    except Exception as exc:
-        logger.error("Failed to load jobs: %s", exc, exc_info=True)
-        if view.is_latest(load):
-            view.show_load_error()
-        return
+    show_costs = await costs_visible(is_current_user_admin())
+    _show_cost_column(table, _OWNED_COLUMNS, show_costs)
+    if not show_costs:
+        badges.hide_spend()
+    async with get_session_ctx() as session:
+        await set_current_user(session, owner_id)
+        status_counts = await _owned_status_counts(session, owner_id)
+        if search:
+            total = await count_rows(session, _owned_jobs(owner_id, search))
+        else:
+            total = sum(status_counts.values())
+        jobs = await _owned_page(session, owner_id, search, offset, limit)
+        job_ids = [job.id for job in jobs]
+        findings_counts = await _batch_findings_counts(session, job_ids)
+        spends = await job_spends(session, job_ids) if show_costs else {}
+        spend = (
+            await owned_jobs_spend(session, owner_id)
+            if show_costs and badges.needs_spend(status_counts)
+            else None
+        )
     standings = await _queue_standings(jobs, busy_job_ids)
-    if not view.is_latest(load):
-        return
     badges.show(status_counts, spend, show_costs)
-    view.page = page
-    view.show(_owned_rows(jobs, findings_counts, spends, show_costs, standings=standings), total)
-
-
-async def _refresh_shared_jobs(
-    *,
-    current_user_id: str,
-    current_user_is_admin: bool,
-    view: _JobList,
-    busy_job_ids: Callable[[], Collection[str]],
-) -> None:
-    """Load the page of shared jobs the table is on."""
-    load = view.start_load()
-    user_id = UUID(current_user_id)
-    search, rows_per_page = view.search, view.rows_per_page
-    try:
-        show_costs = await costs_visible(is_current_user_admin())
-        view.set_cost_visibility(_SHARED_COLUMNS, show_costs)
-        # The owner's name is outside the recipient's RLS view.
-        async with get_admin_session() as session:
-            total = await count_rows(session, _shared_jobs(user_id, search))
-            page = min(view.page, page_count(total, rows_per_page))
-            shared_jobs = await _shared_page(
-                session, user_id, search, (page - 1) * rows_per_page, rows_per_page
-            )
-            job_ids = [job.id for job, _, _ in shared_jobs]
-            findings_counts = await _batch_findings_counts(session, job_ids)
-        # The spend is the recipient's view of the ledger, so it reads on the
-        # recipient's own RLS session.
-        async with get_session_ctx() as session:
-            await set_current_user(session, user_id)
-            spends = await job_spends(session, job_ids) if show_costs else {}
-    except Exception as exc:
-        logger.error("Failed to load shared jobs: %s", exc, exc_info=True)
-        if view.is_latest(load):
-            view.show_load_error()
-        return
-    standings = await _queue_standings((job for job, _, _ in shared_jobs), busy_job_ids)
-    if not view.is_latest(load):
-        return
-    view.page = page
-    view.show(
-        _shared_rows(
-            shared_jobs,
-            findings_counts,
-            current_user_is_admin,
-            spends,
-            show_costs,
-            standings=standings,
-        ),
+    return TablePage(
+        _owned_rows(jobs, findings_counts, spends, show_costs, standings=standings),
         total,
+        unsearched_total=sum(status_counts.values()),
     )
 
 
-def _render_jobs_table(columns: list[dict[str, str]]) -> ui.table:
-    """An empty jobs table showing its loading state until the first load."""
-    table = ui.table(
-        columns=columns,
-        rows=[],
-        row_key="job_id",
-        pagination={"page": 1, "rowsPerPage": _ROWS_PER_PAGE_OPTIONS[0], "rowsNumber": 0},
-    ).classes("w-full os-jobs-table")
-    table.props(f"lang={DEFAULT_LANGUAGE} loading")
-    table.props(f':rows-per-page-options="{list(_ROWS_PER_PAGE_OPTIONS)}"')
-    table.props(f'no-data-label="{NO_MATCH_MESSAGE}"')
-    return table
+async def _load_shared_jobs(
+    *,
+    current_user_id: str,
+    current_user_is_admin: bool,
+    table: ui.table,
+    busy_job_ids: Callable[[], Collection[str]],
+    search: str,
+    offset: int,
+    limit: int,
+) -> TablePage:
+    """One page of the jobs shared with the user."""
+    user_id = UUID(current_user_id)
+    show_costs = await costs_visible(is_current_user_admin())
+    _show_cost_column(table, _SHARED_COLUMNS, show_costs)
+    # The owner's name is outside the recipient's RLS view.
+    async with get_admin_session() as session:
+        total = await count_rows(session, _shared_jobs(user_id, search))
+        shared_jobs = await _shared_page(session, user_id, search, offset, limit)
+        job_ids = [job.id for job, _, _ in shared_jobs]
+        findings_counts = await _batch_findings_counts(session, job_ids)
+    # The spend is the recipient's view of the ledger, so it reads on the
+    # recipient's own RLS session.
+    async with get_session_ctx() as session:
+        await set_current_user(session, user_id)
+        spends = await job_spends(session, job_ids) if show_costs else {}
+    standings = await _queue_standings((job for job, _, _ in shared_jobs), busy_job_ids)
+    rows = _shared_rows(
+        shared_jobs, findings_counts, current_user_is_admin, spends, show_costs, standings=standings
+    )
+    return TablePage(rows, total)
 
 
-def _render_load_error(marker: str) -> ui.label:
-    """A hidden line where a failed load of a tab's list is reported."""
-    error = ui.label().classes("w-full text-negative").mark(marker)
-    error.set_visibility(False)
-    return error
+def _setup_jobs_table(table: ui.table, *, extra_slots: Mapping[str, str]) -> None:
+    """The look, the slots and the view event every jobs table shares."""
+    table.classes("os-jobs-table")
+    table.props(f"lang={DEFAULT_LANGUAGE}")
+    table.add_slot("body-cell-job_id", render_job_id_slot())
+    table.add_slot("body-cell-question", render_question_slot())
+    table.add_slot("body-cell-status", render_status_cell_slot())
+    for name, template in extra_slots.items():
+        table.add_slot(name, template)
+    table.add_slot("body-cell-cost", render_cost_slot())
+    table.add_slot("body-cell-actions", render_actions_slot_with_delete())
+    table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
 
 
-def _render_empty_state(
-    marker: str, title: str, hint: str, *, new_job: bool, icon: str
-) -> ui.element:
-    """A hidden placeholder shown in place of a tab's table while it has no rows."""
-    with ui.column().classes("w-full items-center gap-2 py-12").mark(marker) as empty:
+def _render_empty_state(title: str, hint: str, *, new_job: bool, icon: str) -> None:
+    """What a tab shows in place of its table while it has no jobs."""
+    with ui.column().classes("w-full items-center gap-2 py-12"):
         ui.icon(icon, size="lg").classes("text-grey-5")
         ui.label(title).classes("text-h6")
         ui.label(hint).classes("text-grey-7")
         if new_job:
             ui.button("New job", icon="add", on_click=lambda: ui.navigate.to("/new"))
-    empty.set_visibility(False)
-    return empty
 
 
 async def _show_share_dialog(job_id: str) -> None:
@@ -676,117 +567,96 @@ async def jobs_page() -> None:
         my_jobs_tab = ui.tab("My Jobs", icon="work")
         shared_tab = ui.tab("Shared with me", icon="people")
 
+    def busy_job_ids() -> Collection[str]:
+        return job_manager.busy_job_ids()
+
     with ui.tab_panels(tabs, value=my_jobs_tab).classes("w-full"):
         with ui.tab_panel(my_jobs_tab):
-            my_jobs_error = _render_load_error("owned-jobs-load-error")
-            my_jobs_empty = _render_empty_state(
-                "owned-jobs-empty",
-                "No jobs yet",
-                "Jobs you start show up here.",
-                new_job=is_configured and can_start_jobs,
-                icon="work_outline",
-            )
 
-            async def search_my_jobs(text: str) -> None:
-                my_jobs.search_for(text)
-                await refresh_my_jobs_table()
-
-            async def turn_my_jobs_page(event: GenericEventArguments) -> None:
-                my_jobs.turn_to(event.args.get("pagination"))
-                await refresh_my_jobs_table()
-
-            my_jobs_search = render_table_search(
-                "Search your jobs by ID, question or status", on_search=search_my_jobs
-            )
-            my_jobs_table = _render_jobs_table(_OWNED_COLUMNS)
-            my_jobs = _JobList(
-                my_jobs_table, my_jobs_search, my_jobs_empty, my_jobs_error, "your jobs"
-            )
-            my_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
-            my_jobs_table.add_slot("body-cell-question", render_question_slot())
-            my_jobs_table.add_slot("body-cell-status", render_status_cell_slot())
-            my_jobs_table.add_slot("body-cell-cost", render_cost_slot())
-            my_jobs_table.add_slot("body-cell-actions", render_actions_slot_with_delete())
-            my_jobs_table.on("request", turn_my_jobs_page, args=["pagination"])
-            my_jobs_table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
-            my_jobs_table.on("share-job", lambda e: _show_share_dialog(e.args))
-
-            async def refresh_my_jobs_table() -> None:
-                await _refresh_owned_jobs(
+            async def load_my_jobs(search: str, offset: int, limit: int) -> TablePage:
+                return await _load_owned_jobs(
                     current_user_id=current_user_id,
                     badges=badges,
-                    view=my_jobs,
-                    busy_job_ids=lambda: job_manager.busy_job_ids(),
+                    table=my_jobs.table,
+                    busy_job_ids=busy_job_ids,
+                    search=search,
+                    offset=offset,
+                    limit=limit,
                 )
 
-            my_jobs_table.on(
-                "delete-job",
-                lambda e: _show_delete_dialog(
-                    job_id=e.args,
-                    job_manager=job_manager,
-                    on_changed=refresh_my_jobs_table,
+            def setup_my_jobs(table: ui.table) -> None:
+                _setup_jobs_table(table, extra_slots={})
+                table.on("share-job", lambda e: _show_share_dialog(e.args))
+                table.on(
+                    "delete-job",
+                    lambda e: _show_delete_dialog(
+                        job_id=e.args, job_manager=job_manager, on_changed=my_jobs.reload
+                    ),
+                )
+
+            my_jobs = PagedTable(
+                load_my_jobs,
+                columns=_OWNED_COLUMNS,
+                row_key="job_id",
+                search_placeholder="Search your jobs by ID, question or status",
+                empty=partial(
+                    _render_empty_state,
+                    "No jobs yet",
+                    "Jobs you start show up here.",
+                    new_job=is_configured and can_start_jobs,
+                    icon="work_outline",
                 ),
+                error_message="Couldn't load your jobs. Retrying.",
+                marker="owned-jobs",
+                setup=setup_my_jobs,
+                rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
             )
 
         with ui.tab_panel(shared_tab):
-            shared_jobs_error = _render_load_error("shared-jobs-load-error")
-            shared_jobs_empty = _render_empty_state(
-                "shared-jobs-empty",
-                "Nothing shared with you yet",
-                "Jobs other people share with you show up here.",
-                new_job=False,
-                icon="people_outline",
-            )
 
-            async def search_shared_jobs(text: str) -> None:
-                shared_jobs.search_for(text)
-                await refresh_shared_jobs_table()
-
-            async def turn_shared_jobs_page(event: GenericEventArguments) -> None:
-                shared_jobs.turn_to(event.args.get("pagination"))
-                await refresh_shared_jobs_table()
-
-            shared_jobs_search = render_table_search(
-                "Search shared jobs by ID, question, owner or status",
-                on_search=search_shared_jobs,
-            )
-            shared_jobs_table = _render_jobs_table(_SHARED_COLUMNS)
-            shared_jobs = _JobList(
-                shared_jobs_table,
-                shared_jobs_search,
-                shared_jobs_empty,
-                shared_jobs_error,
-                "the shared jobs",
-            )
-            shared_jobs_table.add_slot("body-cell-job_id", render_job_id_slot())
-            shared_jobs_table.add_slot("body-cell-question", render_question_slot())
-            shared_jobs_table.add_slot("body-cell-status", render_status_cell_slot())
-            shared_jobs_table.add_slot("body-cell-permission", render_permission_badge_slot())
-            shared_jobs_table.add_slot("body-cell-cost", render_cost_slot())
-            shared_jobs_table.add_slot("body-cell-actions", render_actions_slot_with_delete())
-            shared_jobs_table.on("request", turn_shared_jobs_page, args=["pagination"])
-            shared_jobs_table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
-
-            async def refresh_shared_jobs_table() -> None:
-                await _refresh_shared_jobs(
+            async def load_shared_jobs(search: str, offset: int, limit: int) -> TablePage:
+                return await _load_shared_jobs(
                     current_user_id=current_user_id,
                     current_user_is_admin=current_user_is_admin,
-                    view=shared_jobs,
-                    busy_job_ids=lambda: job_manager.busy_job_ids(),
+                    table=shared_jobs.table,
+                    busy_job_ids=busy_job_ids,
+                    search=search,
+                    offset=offset,
+                    limit=limit,
                 )
 
-            shared_jobs_table.on(
-                "delete-job",
-                lambda e: _show_delete_dialog(
-                    job_id=e.args,
-                    job_manager=job_manager,
-                    on_changed=refresh_shared_jobs_table,
+            def setup_shared_jobs(table: ui.table) -> None:
+                _setup_jobs_table(
+                    table, extra_slots={"body-cell-permission": render_permission_badge_slot()}
+                )
+                table.on(
+                    "delete-job",
+                    lambda e: _show_delete_dialog(
+                        job_id=e.args, job_manager=job_manager, on_changed=shared_jobs.reload
+                    ),
+                )
+
+            shared_jobs = PagedTable(
+                load_shared_jobs,
+                columns=_SHARED_COLUMNS,
+                row_key="job_id",
+                search_placeholder="Search shared jobs by ID, question, owner or status",
+                empty=partial(
+                    _render_empty_state,
+                    "Nothing shared with you yet",
+                    "Jobs other people share with you show up here.",
+                    new_job=False,
+                    icon="people_outline",
                 ),
+                error_message="Couldn't load the shared jobs. Retrying.",
+                marker="shared-jobs",
+                setup=setup_shared_jobs,
+                rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
             )
 
     # NiceGUI sends the page as soon as anything on it waits for the browser,
     # as every ui.timer does, and a timer's first tick runs once the browser
     # connects. The tables show their loading state until then, however slow
     # the database is.
-    session_checked_timer(5.0, refresh_my_jobs_table, current_user_id)
-    session_checked_timer(5.0, refresh_shared_jobs_table, current_user_id)
+    session_checked_timer(5.0, my_jobs.reload, current_user_id)
+    session_checked_timer(5.0, shared_jobs.reload, current_user_id)

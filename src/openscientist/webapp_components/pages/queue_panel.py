@@ -8,6 +8,11 @@ from nicegui import ui
 
 from openscientist.job.queue import QueueState, read_queue
 from openscientist.webapp_components.components.banners import render_alert_banner
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    list_page,
+)
 from openscientist.webapp_components.utils import session_checked_timer
 from openscientist.webapp_components.utils.permissions import admin_access
 
@@ -61,6 +66,16 @@ async def _read() -> QueueState | None:
         return None
 
 
+def _matching(rows: list[dict[str, object]], search: str) -> list[dict[str, object]]:
+    """The ``rows`` whose job ID, owner or wait holds ``search``, ignoring case."""
+    wanted = search.casefold()
+    return [
+        row
+        for row in rows
+        if any(wanted in str(row[field]).casefold() for field in ("job_id", "owner", "waits_on"))
+    ]
+
+
 async def render_queue_panel(page_user_id: str) -> None:
     """Render the Queue tab. Every tick rechecks the caller's admin rights, and
     the first tick without them stops the timer."""
@@ -68,11 +83,24 @@ async def render_queue_panel(page_user_id: str) -> None:
         return
     caption = ui.label().classes("text-sm text-gray-600")
     failure = ui.column().classes("w-full")
-    table = ui.table(columns=_COLUMNS, rows=[], row_key="job_id").classes("w-full")
-    table.mark("admin-queue-table")
-    empty = ui.label("No job is waiting.").classes("text-gray-500")
+    rows: list[dict[str, object]] = []
 
-    def show(state: QueueState | None) -> None:
+    async def load_page(search: str, offset: int, limit: int) -> TablePage:
+        return list_page(_matching(rows, search) if search else rows, offset, limit)
+
+    table = PagedTable(
+        load_page,
+        columns=_COLUMNS,
+        row_key="job_id",
+        search_placeholder="Search queued jobs by ID, owner or wait",
+        empty="No job is waiting.",
+        error_message="The queue could not be shown. Check server logs.",
+        marker="admin-queue-table",
+    )
+
+    def show(state: QueueState | None) -> bool:
+        """Show ``state``, telling whether its rows changed."""
+        nonlocal rows
         failure.clear()
         if state is None:
             with failure:
@@ -81,21 +109,22 @@ async def render_queue_panel(page_user_id: str) -> None:
                     message="The queue could not be read. Check server logs.",
                     severity="error",
                 )
-            return
+            return False
         caption.set_text(queue_caption(state))
-        rows = queue_rows(state)
-        if rows != table.rows:
-            table.rows = rows
-            table.update()
-        table.set_visibility(bool(rows))
-        empty.set_visibility(not rows)
+        latest = queue_rows(state)
+        if latest == rows:
+            return False
+        rows = latest
+        return True
 
     show(await _read())
+    await table.reload()
 
     async def guarded_refresh() -> None:
         if await admin_access() is None:
             timer.deactivate()
             return
-        show(await _read())
+        if show(await _read()):
+            await table.reload()
 
     timer = session_checked_timer(REFRESH_SECONDS, guarded_refresh, page_user_id)

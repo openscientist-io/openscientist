@@ -136,7 +136,7 @@ async def test_a_failed_load_says_so_instead_of_an_empty_table(
     client, sent = await served_page(skills_reader["token"], build_without_database, _sent)
     assert sent["skill_ids"] == set()
     assert "Couldn't load the skills. Try again in a moment." in _labels(client)
-    assert _tables(client) == []
+    assert [table for table in _tables(client) if table.visible] == []
 
 
 @pytest_asyncio.fixture

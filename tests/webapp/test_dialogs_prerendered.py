@@ -45,6 +45,7 @@ class OpenSnapshot:
     buttons: list[str]
     switches: list[bool] = field(default_factory=list)
     items: list[str] = field(default_factory=list)
+    rows: list[dict[str, object]] = field(default_factory=list)
 
 
 def _open_snapshots(monkeypatch: pytest.MonkeyPatch) -> list[OpenSnapshot]:
@@ -60,6 +61,7 @@ def _open_snapshots(monkeypatch: pytest.MonkeyPatch) -> list[OpenSnapshot]:
                 buttons=[e.text for e in self.descendants() if isinstance(e, ui.button) and e.text],
                 switches=[bool(e.value) for e in self.descendants() if isinstance(e, ui.switch)],
                 items=[e.text for e in self.descendants() if isinstance(e, ui.item_label)],
+                rows=[row for e in self.descendants() if isinstance(e, ui.table) for row in e.rows],
             )
         )
         real_open(self)
@@ -211,9 +213,9 @@ async def test_the_jobs_list_share_dialog_opens_with_its_share_list(
     snap = snaps[0]
     assert "Share Job" in snap.labels
     assert "Add New Share" in snap.labels
-    assert dialog_world["holder_name"] in snap.labels
-    assert dialog_world["holder_email"] in snap.labels
-    assert "view" in snap.badges
+    assert [(row["name"], row["email"], row["permission"]) for row in snap.rows] == [
+        (dialog_world["holder_name"], dialog_world["holder_email"], "view")
+    ]
 
 
 @pytest.mark.asyncio

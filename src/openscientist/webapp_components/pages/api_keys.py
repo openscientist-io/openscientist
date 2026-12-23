@@ -474,7 +474,7 @@ async def api_keys_page() -> None:
             columns=_api_key_columns(is_admin),
             row_key="id",
             search_placeholder=_search_placeholder(is_admin),
-            empty_message="No API keys yet. Create one to get started.",
+            empty="No API keys yet. Create one to get started.",
             error_message="Failed to load API keys. Check server logs.",
             setup=partial(_setup_api_keys_table, on_revoke=handle_revoke),
             sort=_NEWEST_FIRST,

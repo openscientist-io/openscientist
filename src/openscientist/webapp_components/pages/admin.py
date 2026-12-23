@@ -44,26 +44,26 @@ from openscientist.budget import format_spend
 from openscientist.database.models import Administrator, Job, ReviewToken, Session, User
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
-from openscientist.job.types import JobStatus
 from openscientist.settings import get_settings
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     FONTAWESOME_HEAD_HTML,
-    STATUS_COLORS,
     CountedAction,
+    container_status_color,
     format_uptime,
     make_action_button_slot,
-    render_container_status_badge,
     render_dialog_actions,
-    render_empty_state,
     render_field_row,
     render_stat_badges,
-    render_user_search,
 )
-from openscientist.webapp_components.components.job_table import render_job_id_slot
+from openscientist.webapp_components.components.job_table import (
+    render_job_id_slot,
+    render_status_cell_slot,
+)
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
+    COMPACT_ROWS_PER_PAGE_OPTIONS,
     PagedTable,
     TablePage,
     TableSort,
@@ -245,7 +245,7 @@ def orphaned_jobs_table() -> PagedTable:
         columns=_ORPHANED_JOB_COLUMNS,
         row_key="full_id",
         search_placeholder="Search orphaned jobs by ID or question",
-        empty_message="No orphaned jobs found.",
+        empty="No orphaned jobs found.",
         error_message="Error loading jobs. Check server logs for details.",
         setup=_setup_orphaned_jobs_table,
     )
@@ -256,47 +256,67 @@ async def render_orphaned_jobs_panel() -> None:
     await orphaned_jobs_table().reload()
 
 
+_ASSIGNEE_COLUMNS: list[dict[str, Any]] = [
+    {"name": "name", "label": "Name", "field": "name", "align": "left"},
+    {"name": "email", "label": "Email", "field": "email", "align": "left"},
+    {"name": "actions", "label": "", "field": "actions", "align": "right"},
+]
+
+
+def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
+    """The users the orphaned job may go to, a page at a time, each with a
+    button assigning the job to them."""
+
+    async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
+        access = await admin_access()
+        if access is None:
+            return None
+        listed = admin_users_query(search, "all")
+        async with access.session() as session:
+            total = await count_rows(session, listed)
+            page = await session.scalars(
+                ordered_users(listed, "name", False).offset(offset).limit(limit)
+            )
+            rows: list[dict[str, Any]] = [
+                {"id": str(user.id), "name": user.name, "email": user.email} for user in page
+            ]
+        return TablePage(rows, total)
+
+    def setup(table: ui.table) -> None:
+        table.add_slot(
+            "body-cell-actions",
+            make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
+        )
+        table.on(
+            "assign",
+            lambda event: _confirm_assign_orphaned_job(job_id, event.args["id"], dialog=dialog),
+        )
+
+    return PagedTable(
+        load_page,
+        columns=_ASSIGNEE_COLUMNS,
+        row_key="id",
+        search_placeholder="Search users by name or email",
+        empty="No user to assign the job to.",
+        error_message="Error loading users. Check server logs for details.",
+        setup=setup,
+        dense=True,
+        rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
+    )
+
+
 async def show_assign_dialog(job_id: str) -> None:
     """Show dialog to assign a job to a user."""
-    selected_user: dict[str, Any] | None = None
-
-    with ui.dialog() as dialog, ui.card().classes("w-96"):
+    with ui.dialog() as dialog, ui.card().classes("w-[640px] max-w-full"):
         ui.label("Assign Job to User").classes("text-lg font-bold mb-4")
         with ui.row().classes("items-center gap-2 mb-4"):
             ui.label("Job:").classes("text-sm text-gray-600")
             render_job_id_badge(job_id)
-
-        # User search using shared component
-        async def on_user_select(user_data: dict[str, Any]) -> None:
-            nonlocal selected_user
-            selected_user = user_data
-            search_input.value = f"{user_data['name']} ({user_data['email']})"
-            results_container.clear()
-
-        search_input, results_container = await render_user_search(
-            on_select=on_user_select,
-            placeholder="Search users by email or name",
-        )
-
-        # Action handlers
-        async def do_assign() -> None:
-            if not selected_user:
-                ui.notify("Please select a user", color="negative")
-                return
-            try:
-                user_id = str(selected_user["id"])
-            except KeyError:
-                ui.notify("Invalid user selection", color="negative")
-                return
-            await _confirm_assign_orphaned_job(job_id, user_id, dialog=dialog)
-
-        render_dialog_actions(
-            on_confirm=do_assign,
-            on_cancel=dialog.close,
-            confirm_label="Assign",
-        )
-
+        users = assignee_table(job_id, dialog)
+        with ui.row().classes("w-full justify-end mt-2"):
+            ui.button("Cancel", on_click=dialog.close).props("flat")
     dialog.open()
+    await users.show_first_page()
 
 
 async def _confirm_assign_orphaned_job(
@@ -1042,7 +1062,7 @@ async def render_users_panel(
             columns=_admin_users_columns(),
             row_key="id",
             search_placeholder="Search users by name, email or domain",
-            empty_message="No user has this approval status.",
+            empty="No user has this approval status.",
             error_message="Error loading users. Check server logs for details.",
             setup=setup,
             dense=True,
@@ -1061,37 +1081,206 @@ async def render_containers_panel(page_user_id: str) -> None:
         collect_dashboard_data,
     )
 
-    @ui.refreshable
-    def render_dashboard(view: DashboardView) -> None:
-        _render_dashboard_content(view)
-
     access = await admin_access()
     if access is None:
         return
-    view = _dashboard_view(await collect_dashboard_data(access))
-    render_dashboard(view)
+    dashboard = _ContainersDashboard(_dashboard_view(await collect_dashboard_data(access)))
+    await dashboard.show_first_pages()
 
     async def guarded_refresh() -> None:
-        nonlocal view
         tick_access = await admin_access()
         if tick_access is None:
             timer.deactivate()
             return
-        new_view = _dashboard_view(await collect_dashboard_data(tick_access))
-        if new_view == view:
-            return
-        view = new_view
-        render_dashboard.refresh(new_view)
+        await dashboard.show(_dashboard_view(await collect_dashboard_data(tick_access)))
 
     timer = session_checked_timer(3.0, guarded_refresh, page_user_id)
 
 
-def _job_status_color(status: str) -> str:
-    """The badge colour every other page uses for ``status``."""
-    try:
-        return STATUS_COLORS[JobStatus(status)]
-    except ValueError:
-        return "gray"
+_CONTAINER_LINES_SLOT = r"""
+<q-td :props="props">
+  <div v-for="c in props.value" :key="c.name" class="q-py-xs">
+    <div class="row items-center no-wrap q-gutter-x-sm">
+      <q-icon :name="c.icon" size="xs" color="grey-7" />
+      <span class="text-xs font-mono text-grey-9">{{ c.name }}</span>
+    </div>
+    <div class="row items-center q-gutter-x-sm">
+      <q-badge :color="c.status_color" :label="c.status" class="px-2 py-1" />
+      <span v-if="c.uptime" class="text-xs text-grey-7">{{ c.uptime }}</span>
+      <div v-if="c.memory" style="width: 100px">
+        <q-linear-progress :value="c.memory.fill" size="8px" :color="c.memory.colour" />
+        <div class="text-xs text-grey-6">{{ c.memory.label }}</div>
+      </div>
+      <span v-if="c.cpu" class="text-xs text-grey-7">{{ c.cpu }}</span>
+    </div>
+  </div>
+  <span v-if="!props.value.length" class="text-xs text-grey-6">No containers</span>
+</q-td>
+"""
+
+_SPEND_SLOT = r"""
+<q-td :props="props">
+  <q-badge color="green" text-color="white" :label="props.value" class="px-1.5 py-0.5" />
+</q-td>
+"""
+
+_DASHBOARD_JOB_COLUMNS: list[dict[str, Any]] = [
+    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left"},
+    {"name": "title", "label": "Question", "field": "title", "align": "left"},
+    {"name": "status", "label": "Status", "field": "status", "align": "center"},
+    {"name": "spend", "label": "Spend", "field": "spend", "align": "center"},
+    {"name": "iteration", "label": "Iteration", "field": "iteration", "align": "left"},
+    {"name": "owner", "label": "Owner", "field": "owner", "align": "left"},
+    {"name": "containers", "label": "Containers", "field": "containers", "align": "left"},
+]
+
+_DASHBOARD_ORPHAN_COLUMNS: list[dict[str, Any]] = [
+    {"name": "containers", "label": "Container", "field": "containers", "align": "left"},
+]
+
+_ORPHANS_EXPANDED_KEY = "admin_orphan_containers_expanded"
+
+
+def _container_cell(row: ContainerRowView, icon: str) -> dict[str, Any]:
+    """One container line of a dashboard row, as its slot reads it."""
+    memory = row.memory
+    return {
+        "icon": icon,
+        "name": row.name,
+        "status": row.status,
+        "status_color": container_status_color(row.status),
+        "uptime": row.uptime,
+        "memory": None
+        if memory is None
+        else {"fill": memory.fill, "colour": memory.colour, "label": memory.label},
+        "cpu": row.cpu_label,
+    }
+
+
+def _dashboard_job_row(card: JobCardView) -> dict[str, Any]:
+    """One job of the Containers tab, as its table row."""
+    containers = [_container_cell(card.agent_row, "smart_toy")] if card.agent_row else []
+    containers += [_container_cell(row, "code") for row in card.executor_rows]
+    return {
+        "job_id": card.job_id,
+        "title": card.title_label,
+        "status": card.status,
+        "spend": card.spend_label,
+        "iteration": card.iteration,
+        "owner": card.owner,
+        "containers": containers,
+    }
+
+
+def _setup_dashboard_job_table(table: ui.table) -> None:
+    table.add_slot("body-cell-job_id", render_job_id_slot())
+    table.add_slot("body-cell-status", render_status_cell_slot())
+    table.add_slot("body-cell-spend", _SPEND_SLOT)
+    table.add_slot("body-cell-containers", _CONTAINER_LINES_SLOT)
+    table.on("view-job", lambda event: ui.navigate.to(f"/job/{event.args}"))
+
+
+def _setup_dashboard_orphan_table(table: ui.table) -> None:
+    table.add_slot("body-cell-containers", _CONTAINER_LINES_SLOT)
+
+
+class _ContainersDashboard:
+    """The Containers tab showing one ``DashboardView`` at a time, each job a
+    row of a paged table, redrawing only the parts a new view changes."""
+
+    def __init__(self, view: DashboardView) -> None:
+        self._view = view
+        self._header = ui.column().classes("w-full")
+        self._body = ui.column().classes("w-full")
+        with self._body:
+            self._jobs = PagedTable(
+                self._job_page,
+                columns=_DASHBOARD_JOB_COLUMNS,
+                row_key="job_id",
+                search_placeholder="Search jobs by ID, question or owner",
+                empty="No job has a container.",
+                error_message="Couldn't show the jobs. Check server logs.",
+                marker="admin-container-jobs",
+                setup=_setup_dashboard_job_table,
+            )
+            self._orphans = ui.expansion(
+                icon="warning", value=app.storage.client.get(_ORPHANS_EXPANDED_KEY, False)
+            ).classes("w-full mt-4 border border-orange-200 rounded")
+            self._orphans.on_value_change(
+                lambda event: app.storage.client.update({_ORPHANS_EXPANDED_KEY: event.value})
+            )
+            with self._orphans:
+                self._orphan_table = PagedTable(
+                    self._orphan_page,
+                    columns=_DASHBOARD_ORPHAN_COLUMNS,
+                    row_key="name",
+                    search_placeholder="Search orphan containers by name",
+                    empty="No orphan container.",
+                    error_message="Couldn't show the orphan containers. Check server logs.",
+                    marker="admin-orphan-containers",
+                    setup=_setup_dashboard_orphan_table,
+                    dense=True,
+                    rows_per_page_options=COMPACT_ROWS_PER_PAGE_OPTIONS,
+                )
+
+    async def _job_page(self, search: str, offset: int, limit: int) -> TablePage:
+        wanted = search.casefold()
+        cards = [
+            card
+            for card in self._view.job_cards
+            if not wanted
+            or any(
+                wanted in text.casefold() for text in (card.job_id, card.title_label, card.owner)
+            )
+        ]
+        return TablePage(
+            [_dashboard_job_row(card) for card in cards[offset : offset + limit]], len(cards)
+        )
+
+    async def _orphan_page(self, search: str, offset: int, limit: int) -> TablePage:
+        wanted = search.casefold()
+        rows = [row for row in self._view.orphan_rows if wanted in row.name.casefold()]
+        return TablePage(
+            [
+                {"name": row.name, "containers": [_container_cell(row, "help_outline")]}
+                for row in rows[offset : offset + limit]
+            ],
+            len(rows),
+        )
+
+    def _show_header(self) -> None:
+        self._header.clear()
+        with self._header:
+            unavailable = _render_dashboard_unavailable_state(self._view)
+            if not unavailable:
+                _render_dashboard_totals(self._view.totals)
+        self._body.set_visibility(not unavailable)
+
+    def _show_orphan_count(self) -> None:
+        self._orphans.set_text(f"Orphan Containers ({len(self._view.orphan_rows)})")
+        self._orphans.set_visibility(bool(self._view.orphan_rows))
+
+    async def show_first_pages(self) -> None:
+        """Draw the whole tab for the view it was made with."""
+        self._show_header()
+        self._show_orphan_count()
+        await self._jobs.show_first_page()
+        await self._orphan_table.show_first_page()
+
+    async def show(self, view: DashboardView) -> None:
+        """Show ``view``, redrawing only the parts that differ from the last one."""
+        previous, self._view = self._view, view
+        if (previous.docker_available, previous.error_text, previous.totals) != (
+            view.docker_available,
+            view.error_text,
+            view.totals,
+        ):
+            self._show_header()
+        if previous.job_cards != view.job_cards:
+            await self._jobs.reload()
+        if previous.orphan_rows != view.orphan_rows:
+            self._show_orphan_count()
+            await self._orphan_table.reload()
 
 
 def _render_dashboard_unavailable_state(view: DashboardView) -> bool:
@@ -1129,57 +1318,6 @@ def _render_dashboard_totals(totals: TotalsView) -> None:
             "CPU": "speed",
         },
     )
-
-
-def _render_dashboard_job_groups(view: DashboardView) -> None:
-    for card in view.job_cards:
-        with ui.card().classes("w-full mb-3"):
-            with ui.row().classes("w-full items-center gap-3 flex-wrap"):
-                render_job_id_badge(card.job_id)
-                ui.label(card.title_label).classes("font-medium text-sm flex-grow")
-                ui.badge(card.status, color=_job_status_color(card.status)).classes("px-2")
-                ui.badge(card.spend_label, color="green").props("text-color=white").classes(
-                    "px-1.5 py-0.5"
-                )
-                ui.label(card.iteration).classes("text-xs text-gray-500")
-                ui.label(card.owner).classes("text-xs text-gray-400")
-
-            ui.separator()
-
-            if card.agent_row:
-                _render_container_row(card.agent_row, icon="smart_toy")
-            for row in card.executor_rows:
-                _render_container_row(row, icon="code")
-
-            if card.agent_row is None and not card.executor_rows:
-                ui.label("No containers").classes("text-gray-400 text-sm px-2 py-1")
-
-
-def _render_dashboard_orphan_containers(view: DashboardView) -> None:
-    if not view.orphan_rows:
-        return
-    key = "admin_orphan_containers_expanded"
-    expanded = app.storage.client.get(key, False)
-    exp = ui.expansion(
-        f"Orphan Containers ({len(view.orphan_rows)})",
-        icon="warning",
-        value=expanded,
-    ).classes("w-full mt-4 border border-orange-200 rounded")
-    exp.on_value_change(lambda e: app.storage.client.update({key: e.value}))
-    with exp:
-        for row in view.orphan_rows:
-            _render_container_row(row, icon="help_outline")
-
-
-def _render_dashboard_content(view: DashboardView) -> None:
-    if _render_dashboard_unavailable_state(view):
-        return
-    _render_dashboard_totals(view.totals)
-    if not view.job_cards and not view.orphan_rows:
-        render_empty_state("No OpenScientist containers are currently running.")
-        return
-    _render_dashboard_job_groups(view)
-    _render_dashboard_orphan_containers(view)
 
 
 def _group_title_label(title: str) -> str:
@@ -1335,27 +1473,6 @@ def _dashboard_view(data: DashboardData) -> DashboardView:
         orphan_rows=tuple(_container_row_view(ci) for ci in data.orphan_containers),
         totals=_totals_view(data.totals),
     )
-
-
-def _render_container_row(row: ContainerRowView, icon: str = "dns") -> None:
-    """Render a single container as a compact row."""
-    with ui.row().classes("w-full items-center gap-3 px-2 py-1"):
-        ui.icon(icon, size="sm").classes("text-gray-500")
-        ui.label(row.name).classes("text-xs font-mono text-gray-700").style("min-width: 180px")
-        render_container_status_badge(row.status)
-
-        if row.uptime is not None:
-            ui.label(row.uptime).classes("text-xs text-gray-500")
-
-            if row.memory is not None:
-                with ui.column().classes("gap-0").style("min-width: 100px"):
-                    ui.linear_progress(value=row.memory.fill, size="8px").props(
-                        f"color={row.memory.colour}"
-                    )
-                    ui.label(row.memory.label).classes("text-xs text-gray-400")
-
-            if row.cpu_label is not None:
-                ui.label(row.cpu_label).classes("text-xs text-gray-500")
 
 
 # =============================================================================
@@ -1546,7 +1663,7 @@ async def render_review_tokens_panel() -> None:
             columns=_review_token_columns(),
             row_key="id",
             search_placeholder="Search review tokens by label",
-            empty_message="No review tokens yet. Create one to get started.",
+            empty="No review tokens yet. Create one to get started.",
             error_message="Failed to load review tokens. Check server logs.",
             setup=setup,
         )

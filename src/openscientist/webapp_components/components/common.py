@@ -4,15 +4,10 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from nicegui import ui
-from sqlalchemy import select
 
-from openscientist.database.models import User
-from openscientist.database.search import contains
 from openscientist.job.types import JobStatus
-from openscientist.webapp_components.utils.permissions import admin_access
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +74,6 @@ def format_relative_time(dt: datetime | None) -> str:
     months = int(seconds / 2592000)
     return f"{months} month{'s' if months != 1 else ''} ago"
 
-
-AsyncCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 #: The vendored Font Awesome stylesheets, served same-origin under ``/fa``, for
 #: a page that shows ``fa-solid`` icons.
@@ -326,81 +319,6 @@ def make_action_button_slot(
 """
 
 
-async def render_user_search(
-    on_select: AsyncCallback,
-    placeholder: str = "Search by email or name",
-    action_label: str = "Select",
-    action_icon: str = "check",
-) -> tuple[ui.input, ui.column]:
-    """Render a user search input with results list."""
-    search_input = ui.input(
-        label=placeholder,
-        placeholder="Type to search...",
-    ).classes("w-full mb-4")
-
-    results_container = ui.column().classes("w-full max-h-48 overflow-y-auto")
-
-    async def search_users() -> None:
-        """Search for users by email or name."""
-        query = search_input.value
-        if not query or len(query) < 2:
-            results_container.clear()
-            return
-
-        access = await admin_access()
-        if access is None:
-            results_container.clear()
-            return
-
-        try:
-            async with access.session() as session:
-                stmt = (
-                    select(User)
-                    .where(contains(User.email, query) | contains(User.name, query))
-                    .limit(10)
-                )
-                result = await session.execute(stmt)
-                users = result.scalars().all()
-
-            results_container.clear()
-            with results_container:
-                if not users:
-                    ui.label("No users found").classes("text-gray-500 text-sm p-2")
-                else:
-                    for user in users:
-                        with ui.row().classes(
-                            "w-full items-center gap-2 p-2 hover:bg-gray-100 cursor-pointer"
-                        ):
-                            ui.label(f"{user.name} ({user.email})").classes("flex-grow text-sm")
-
-                            async def select_user(u: Any = user) -> None:
-                                user_data = {
-                                    "id": u.id,
-                                    "name": u.name,
-                                    "email": u.email,
-                                }
-                                await on_select(user_data)
-
-                            ui.button(
-                                action_label,
-                                icon=action_icon,
-                                on_click=select_user,
-                            ).props("size=sm flat")
-
-        except Exception as e:
-            logger.error("Failed to search users: %s", e, exc_info=True)
-            results_container.clear()
-            with results_container:
-                ui.label("Search failed").classes("text-red-500 text-sm")
-
-    async def _on_search_change(_e: Any) -> None:
-        await search_users()
-
-    search_input.on_value_change(_on_search_change)
-
-    return search_input, results_container
-
-
 FIELD_ROW_STYLES = """
 <style>
 .os-field-row > .q-btn {
@@ -481,19 +399,20 @@ _ASSETS_DIR = Path(__file__).parent.parent.parent / "assets"
 OPENSCIENTIST_THINKING_SVG = (_ASSETS_DIR / "thinking.svg").read_text(encoding="utf-8")
 
 
-def render_container_status_badge(status: str) -> None:
-    """Render a Docker container status as a colored Quasar badge."""
-    color_map = {
-        "running": "green",
-        "exited": "grey",
-        "created": "blue",
-        "restarting": "orange",
-        "dead": "red",
-        "removing": "red",
-        "paused": "grey",
-    }
-    color = color_map.get(status, "grey")
-    ui.badge(status, color=color).classes("px-2 py-1")
+_CONTAINER_STATUS_COLORS = {
+    "running": "green",
+    "exited": "grey",
+    "created": "blue",
+    "restarting": "orange",
+    "dead": "red",
+    "removing": "red",
+    "paused": "grey",
+}
+
+
+def container_status_color(status: str) -> str:
+    """The Quasar colour of the badge showing a Docker container status."""
+    return _CONTAINER_STATUS_COLORS.get(status, "grey")
 
 
 def format_uptime(seconds: float) -> str:

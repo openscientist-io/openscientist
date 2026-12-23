@@ -4,7 +4,7 @@ so a long list never reaches the browser whole, with the search box above it."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Literal
@@ -23,15 +23,22 @@ logger = logging.getLogger(__name__)
 
 ROWS_PER_PAGE_OPTIONS = (25, 50, 100)
 
+COMPACT_ROWS_PER_PAGE_OPTIONS = (10, 25, 50)
+"""The page sizes of a table with tall rows or sharing a dialog or card with other content."""
+
 NO_MATCH_MESSAGE = "Nothing matches this search."
 
 
 @dataclass(frozen=True)
 class TablePage:
-    """The rows of one page and the number of rows across every page."""
+    """The rows of one page and the number of rows across every page.
+    ``unsearched_total`` is the number of rows no search narrows, when the
+    load counted it anyway, which spares a second load after a search that
+    matches nothing."""
 
     rows: list[dict[str, Any]]
     total: int
+    unsearched_total: int | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,11 @@ PageLoader = Callable[[str, int, int], Awaitable[TablePage | None]]
 row, from the page starting at the offset and holding at most the limit of
 rows, in the order ``PagedTable.sort`` names, or None when the admin's access
 ended."""
+
+
+def list_page(rows: Sequence[dict[str, Any]], offset: int, limit: int) -> TablePage:
+    """The page of ``rows``, a list already in memory, starting at the offset."""
+    return TablePage(list(rows[offset : offset + limit]), len(rows))
 
 
 def page_count(total: int, page_size: int) -> int:
@@ -91,14 +103,31 @@ def requested_rows_per_page(
     return current
 
 
+EmptyState = str | Callable[[], None]
+"""The message shown, or the renderer of what is shown, while a table has no rows at all."""
+
+
 class PagedTable:
     """A ``ui.table`` showing the page ``load`` returns for the text in the
-    search box above it, or ``empty_message`` while there are no rows at all.
-    ``setup`` adds the slots and event handlers to the table when it is
-    created. With ``selection`` the ticked rows stay ticked across pages.
-    ``beside_search`` moves next to the search box. With ``sort`` the table
-    starts in that order, and a click on the header of a column marked
-    ``sortable`` reorders every page by it."""
+    search box above it.
+
+    The table exists from the start in its loading state, so a page that loads
+    it later, from a timer, is sent at once. While there are no rows at all
+    ``empty`` takes its place, and while a search matches none the no match
+    message does. A failed load keeps the rows already shown under an error
+    banner until the next load succeeds, and only the latest load started
+    shows its rows, so a slow refresh never overwrites a later page turn or
+    search. A load that changes nothing sends nothing to the browser.
+
+    Without ``search_placeholder`` there is no search box, and ``load`` always
+    hears the empty string. ``marker`` marks the table, its empty state with
+    ``-empty`` and its error banner with ``-load-error`` appended.
+    ``setup`` adds the slots and event handlers to the table. With
+    ``selection`` the ticked rows stay ticked across pages. ``beside_search``
+    moves next to the search box. With ``sort`` the table starts in that
+    order, and a click on the header of a column marked ``sortable`` reorders
+    every page by it. ``rows_per_page_options`` are the page sizes offered,
+    the first one shown, by default ``ROWS_PER_PAGE_OPTIONS``."""
 
     def __init__(
         self,
@@ -106,37 +135,61 @@ class PagedTable:
         *,
         columns: list[dict[str, Any]],
         row_key: str,
-        search_placeholder: str,
-        empty_message: str,
+        search_placeholder: str | None,
+        empty: EmptyState,
         error_message: str,
+        marker: str | None = None,
         setup: Callable[[ui.table], None] | None = None,
         dense: bool = False,
         selection: Literal["single", "multiple"] | None = None,
         beside_search: ui.element | None = None,
         sort: TableSort | None = None,
+        rows_per_page_options: Sequence[int] | None = None,
     ) -> None:
         self._load = load
-        self._columns = columns
-        self._row_key = row_key
-        self._empty_message = empty_message
-        self._error_message = error_message
-        self._setup = setup
-        self._dense = dense
-        self._selection = selection
         self._sort = sort
         self._sortable = {column["name"] for column in columns if column.get("sortable")}
         self._page = 1
-        self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
+        self._rows_per_page_options = (
+            ROWS_PER_PAGE_OPTIONS if rows_per_page_options is None else rows_per_page_options
+        )
+        self._rows_per_page = self._rows_per_page_options[0]
         self._search = ""
-        self._table: ui.table | None = None
-        self._ticked: list[dict[str, object]] = []
-        if beside_search is None:
+        self._loads = 0
+        self._search_box: ui.input | None = None
+        if search_placeholder is not None and beside_search is None:
             self._search_box = render_table_search(search_placeholder, on_search=self.search)
-        else:
+        elif search_placeholder is not None and beside_search is not None:
             with render_field_row() as search_row:
                 self._search_box = render_table_search(search_placeholder, on_search=self.search)
             beside_search.move(search_row)
-        self._container = ui.column().classes("w-full")
+        self._error_message = error_message
+        self._filled: set[int] = set()
+        self._error = self._placeholder()
+        self._table = ui.table(
+            columns=columns,
+            rows=[],
+            row_key=row_key,
+            pagination=self._pagination(1, 0),
+        ).classes("w-full")
+        self._table.props(f':rows-per-page-options="{list(self._rows_per_page_options)}"')
+        self._table.props("loading")
+        if sort is not None:
+            self._table.props("binary-state-sort")
+        if dense:
+            self._table.props("dense")
+        if selection is not None:
+            self._table.set_selection(selection)
+        if setup is not None:
+            setup(self._table)
+        self._table.on("request", self._on_request, args=["pagination"])
+        self._render_empty = partial(render_empty_state, empty) if isinstance(empty, str) else empty
+        self._empty = self._placeholder()
+        self._no_match = self._placeholder()
+        if marker is not None:
+            self._table.mark(marker)
+            self._empty.mark(f"{marker}-empty")
+            self._error.mark(f"{marker}-load-error")
 
     async def search(self, text: str) -> None:
         """Show the first page of the rows matching ``text``."""
@@ -162,6 +215,11 @@ class PagedTable:
         return self._sort
 
     @property
+    def table(self) -> ui.table:
+        """The table, for a caller that changes its columns between loads."""
+        return self._table
+
+    @property
     def search_text(self) -> str:
         """The text the rows are searched for, the empty string matching every row."""
         return self._search
@@ -169,13 +227,11 @@ class PagedTable:
     @property
     def selected(self) -> list[dict[str, object]]:
         """The ticked rows, from every page shown since the last clear."""
-        return list(self._ticked if self._table is None else self._table.selected)
+        return list(self._table.selected)
 
     def clear_selection(self) -> None:
         """Untick every row."""
-        self._ticked = []
-        if self._table is not None:
-            self._table.selected = []
+        self._table.selected = []
 
     async def _on_request(self, event: GenericEventArguments) -> None:
         pagination = event.args.get("pagination") if isinstance(event.args, dict) else None
@@ -184,32 +240,86 @@ class PagedTable:
         if sort != self._sort:
             self._sort = sort
             page = 1
-        await self._show(page, requested_rows_per_page(pagination, self._rows_per_page))
+        await self._show(
+            page,
+            requested_rows_per_page(pagination, self._rows_per_page, self._rows_per_page_options),
+        )
 
     async def _show(self, page: int, rows_per_page: int) -> None:
+        self._loads += 1
+        load = self._loads
+        search = self._search
         try:
-            loaded = await self._load(self._search, (page - 1) * rows_per_page, rows_per_page)
+            loaded = await self._load(search, (page - 1) * rows_per_page, rows_per_page)
             if loaded is not None and not loaded.rows and loaded.total > 0:
                 page = page_count(loaded.total, rows_per_page)
-                loaded = await self._load(self._search, (page - 1) * rows_per_page, rows_per_page)
+                loaded = await self._load(search, (page - 1) * rows_per_page, rows_per_page)
             unfiltered = loaded
-            if loaded is not None and loaded.total == 0 and self._search:
+            if (
+                loaded is not None
+                and loaded.total == 0
+                and search
+                and loaded.unsearched_total is None
+            ):
                 unfiltered = await self._load("", 0, 1)
         except Exception:
-            logger.exception("Error loading a page of the %s table", self._row_key)
-            self._replace(self._render_error)
+            logger.exception("Error loading a page of the %s table", self._table.row_key)
+            if load == self._loads:
+                self._show_error()
+            return
+        if load != self._loads:
             return
         if loaded is None or unfiltered is None:
+            self._table.props(remove="loading")
+            self._table.set_visibility(bool(self._table.rows))
             return
         self._page, self._rows_per_page = page, rows_per_page
-        self._search_box.set_visibility(unfiltered.total > 0)
-        if loaded.total == 0:
-            message = NO_MATCH_MESSAGE if unfiltered.total > 0 else self._empty_message
-            self._replace(partial(render_empty_state, message))
-            return
-        table = self._table or self._create_table()
-        table.rows = loaded.rows
-        table.pagination = self._pagination(page, loaded.total)
+        if loaded.rows != self._table.rows:
+            self._table.rows = loaded.rows
+        pagination = self._pagination(page, loaded.total)
+        if pagination != self._table.pagination:
+            self._table.pagination = pagination
+        self._table.props(remove="loading")
+        any_rows = (
+            unfiltered.total if unfiltered.unsearched_total is None else unfiltered.unsearched_total
+        ) > 0
+        self._table.set_visibility(loaded.total > 0)
+        if self._search_box is not None:
+            self._search_box.set_visibility(any_rows)
+        self._reveal(self._empty, not any_rows, self._render_empty)
+        self._reveal(self._no_match, any_rows and loaded.total == 0, self._render_no_match)
+        self._reveal(self._error, False, self._render_error)
+
+    def _show_error(self) -> None:
+        shown = bool(self._table.rows)
+        self._table.props(remove="loading")
+        self._table.set_visibility(shown)
+        if self._search_box is not None:
+            self._search_box.set_visibility(shown or bool(self._search))
+        self._reveal(self._empty, False, self._render_empty)
+        self._reveal(self._no_match, False, self._render_no_match)
+        self._reveal(self._error, True, self._render_error)
+
+    def _reveal(self, placeholder: ui.column, visible: bool, render: Callable[[], None]) -> None:
+        """Show or hide ``placeholder``, filling it with ``render`` the first time it shows."""
+        if visible and id(placeholder) not in self._filled:
+            self._filled.add(id(placeholder))
+            with placeholder:
+                render()
+        placeholder.set_visibility(visible)
+
+    @staticmethod
+    def _placeholder() -> ui.column:
+        placeholder = ui.column().classes("w-full")
+        placeholder.set_visibility(False)
+        return placeholder
+
+    @staticmethod
+    def _render_no_match() -> None:
+        render_empty_state(NO_MATCH_MESSAGE)
+
+    def _render_error(self) -> None:
+        render_alert_banner(title="Error", message=self._error_message, severity="error")
 
     def _pagination(self, page: int, total: int) -> dict[str, object]:
         pagination: dict[str, object] = {
@@ -220,36 +330,3 @@ class PagedTable:
         if self._sort is not None:
             pagination |= {"sortBy": self._sort.column, "descending": self._sort.descending}
         return pagination
-
-    def _replace(self, render: Callable[[], None]) -> None:
-        self._ticked = self.selected
-        self._table = None
-        self._container.clear()
-        with self._container:
-            render()
-
-    def _render_error(self) -> None:
-        render_alert_banner(title="Error", message=self._error_message, severity="error")
-
-    def _create_table(self) -> ui.table:
-        self._container.clear()
-        with self._container:
-            table = ui.table(
-                columns=self._columns,
-                rows=[],
-                row_key=self._row_key,
-                pagination=self._pagination(1, 0),
-            ).classes("w-full")
-        table.props(f':rows-per-page-options="{list(ROWS_PER_PAGE_OPTIONS)}"')
-        if self._sort is not None:
-            table.props("binary-state-sort")
-        if self._dense:
-            table.props("dense")
-        if self._selection is not None:
-            table.set_selection(self._selection)
-            table.selected = self._ticked
-        if self._setup is not None:
-            self._setup(table)
-        table.on("request", self._on_request, args=["pagination"])
-        self._table = table
-        return table
