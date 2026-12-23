@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import Match
 
@@ -505,6 +505,37 @@ class TestSkillSourcesEndpoints:
         assert response.total >= 1
         source_names = {s.name for s in response.sources}
         assert "Test Skills" in source_names
+
+    @pytest.mark.asyncio
+    async def test_skill_sources_list_a_page_at_a_time_by_name(
+        self,
+        db_session: AsyncSession,
+        test_admin_user: User,
+        test_skill_source: SkillSource,
+    ):
+        from openscientist.api.endpoints.skills import list_skill_sources
+        from openscientist.database.rls import set_current_user
+
+        _ = test_skill_source
+        db_session.add_all(
+            SkillSource(name=name, source_type="github", url=f"https://github.com/test/{name}")
+            for name in ("000 alpha", "000 beta")
+        )
+        await db_session.commit()
+        await set_current_user(db_session, test_admin_user.id)
+        stored = await db_session.scalar(select(func.count(SkillSource.id)))
+        assert stored is not None
+
+        first = await list_skill_sources(
+            limit=2, offset=0, user=test_admin_user, session=db_session
+        )
+        last = await list_skill_sources(
+            limit=2, offset=stored - 1, user=test_admin_user, session=db_session
+        )
+
+        assert [source.name for source in first.sources] == ["000 alpha", "000 beta"]
+        assert first.total == stored >= 3
+        assert len(last.sources) == 1
 
     @pytest.mark.asyncio
     async def test_create_skill_source(

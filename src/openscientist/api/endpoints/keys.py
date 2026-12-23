@@ -15,6 +15,7 @@ from openscientist.api.auth import (
     get_current_user_from_api_key,
     hash_secret,
 )
+from openscientist.api.utils import DEFAULT_PAGE_LIMIT, PageLimit, PageOffset
 from openscientist.database.models import APIKey, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
@@ -62,6 +63,7 @@ class APIKeyListResponse(BaseModel):
     """Response for listing API keys."""
 
     keys: list[APIKeyResponse] = Field(..., description="List of API keys")
+    total: int = Field(..., description="Total number of API keys")
 
 
 @router.post("", response_model=APIKeyCreateResponse, status_code=status.HTTP_201_CREATED)
@@ -123,17 +125,29 @@ async def create_api_key(
 
 @router.get("", response_model=APIKeyListResponse)
 async def list_api_keys(
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
+    offset: PageOffset = 0,
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> APIKeyListResponse:
-    """List all API keys for the authenticated user. Secrets are only shown once, at creation."""
+    """List a page of the authenticated user's API keys, newest first. Secrets
+    are only shown once, at creation."""
     await set_current_user(session, user.id)
 
-    stmt = select(APIKey).where(APIKey.user_id == user.id).order_by(APIKey.created_at.desc())
+    owned = APIKey.user_id == user.id
+    total = await session.scalar(select(func.count(APIKey.id)).where(owned))
+    stmt = (
+        select(APIKey)
+        .where(owned)
+        .order_by(APIKey.created_at.desc(), APIKey.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
     result = await session.execute(stmt)
     keys = result.scalars().all()
 
     return APIKeyListResponse(
+        total=total or 0,
         keys=[
             APIKeyResponse(
                 id=str(key.id),
@@ -143,7 +157,7 @@ async def list_api_keys(
                 is_active=key.is_active,
             )
             for key in keys
-        ]
+        ],
     )
 
 
