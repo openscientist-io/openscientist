@@ -13,6 +13,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, Dataset, DatasetVersion, User
+from openscientist.database.models.dataset import (
+    AGENT_NOTES_MAX_LENGTH,
+    DESCRIPTION_MAX_LENGTH,
+    NAME_MAX_LENGTH,
+)
 from openscientist.database.session import get_admin_session, thread_safe_user_session
 from openscientist.datasets import (
     DatasetError,
@@ -20,14 +25,17 @@ from openscientist.datasets import (
     add_version,
     dataset_holders,
     dataset_rows,
+    dataset_skill,
     dataset_versions,
     dataset_view,
     delete_dataset,
+    format_size,
     grant_dataset,
     grantable_users,
     register_dataset,
     revoke_dataset,
     suggested_slug,
+    update_dataset,
     version_directories,
 )
 from openscientist.job_container.launcher_client import DatasetMeasureResponse
@@ -141,6 +149,180 @@ async def test_the_access_lists_page_search_and_offer_only_users_without_access(
     assert ([holder.user_id for holder in holders], total) == ([people.bob], 2)
     holders, total = await dataset_holders(people.admin, atlas, "ALI", 0, 25)
     assert ([holder.user_id for holder in holders], total) == ([people.alice], 1)
+
+    gone = await _register(people, _unique("gone"), _unique("gone-v1"))
+    bob_email = (await dataset_holders(people.admin, atlas, "bob", 0, 1))[0][0].email
+    candidates, total = await grantable_users(people.admin, gone, bob_email.upper(), 0, 25)
+    assert ([candidate.user_id for candidate in candidates], total) == ([people.bob], 1)
+
+
+@pytest.mark.asyncio
+async def test_granting_twice_and_revoking_a_user_without_access_are_refused(
+    people: _People,
+) -> None:
+    atlas = await _register(people, _unique("atlas"), _unique("atlas-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.alice, people.admin)
+    async with get_admin_session() as session:
+        with pytest.raises(DatasetError, match="already has access"):
+            await grant_dataset(session, atlas, people.alice, people.admin)
+    async with get_admin_session() as session:
+        with pytest.raises(DatasetError, match="no longer has access"):
+            await revoke_dataset(session, atlas, people.bob)
+    holders, total = await dataset_holders(people.admin, atlas, "", 0, 25)
+    assert ([holder.user_id for holder in holders], total) == ([people.alice], 1)
+
+
+@pytest.mark.asyncio
+async def test_a_search_matches_the_description_too(people: _People) -> None:
+    slug = _unique("atlas")
+    marker = uuid4().hex
+    async with get_admin_session() as session:
+        await register_dataset(
+            session,
+            slug=slug,
+            text=DatasetText(name="Atlas", description=f"Hepatocytes {marker}", agent_notes=""),
+            measure=_measure(_unique("atlas-v1")),
+            admin_id=people.admin,
+        )
+    rows, total = await dataset_rows(people.admin, marker.upper(), 0, 25)
+    assert ([row.slug for row in rows], total) == ([slug], 1)
+
+
+_TOO_LONG = {
+    "name": "x" * (NAME_MAX_LENGTH + 1),
+    "description": "x" * (DESCRIPTION_MAX_LENGTH + 1),
+    "agent_notes": "x" * (AGENT_NOTES_MAX_LENGTH + 1),
+}
+
+
+@pytest.mark.parametrize(
+    ("slug", "text", "refusal"),
+    [
+        ("Mouse Atlas", _TEXT, "path name"),
+        ("atlas", DatasetText(name="  ", description="Cells", agent_notes=""), "name"),
+        ("atlas", DatasetText(name=_TOO_LONG["name"], description="Cells", agent_notes=""), "name"),
+        ("atlas", DatasetText(name="Atlas", description=" ", agent_notes=""), "description"),
+        (
+            "atlas",
+            DatasetText(name="Atlas", description=_TOO_LONG["description"], agent_notes=""),
+            "description",
+        ),
+        (
+            "atlas",
+            DatasetText(name="Atlas", description="Cells", agent_notes=_TOO_LONG["agent_notes"]),
+            "notes for the agent",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_registering_refuses_a_bad_path_name_or_text(
+    people: _People, slug: str, text: DatasetText, refusal: str
+) -> None:
+    key = _unique("atlas-v1")
+    async with get_admin_session() as session:
+        with pytest.raises(DatasetError, match=refusal):
+            await register_dataset(
+                session, slug=slug, text=text, measure=_measure(key), admin_id=people.admin
+            )
+        held = await session.scalar(
+            select(DatasetVersion.id).where(DatasetVersion.source_key == key)
+        )
+    assert held is None
+
+
+@pytest.mark.asyncio
+async def test_editing_saves_the_trimmed_text_and_refuses_an_empty_name(people: _People) -> None:
+    slug = _unique("atlas")
+    atlas = await _register(people, slug, _unique("atlas-v1"))
+    async with get_admin_session() as session:
+        await update_dataset(
+            session,
+            atlas,
+            DatasetText(
+                name="  Liver atlas ", description=" Hepatocytes. ", agent_notes="Use h5py"
+            ),
+        )
+    async with get_admin_session() as session:
+        with pytest.raises(DatasetError, match="name"):
+            await update_dataset(
+                session, atlas, DatasetText(name="", description="Cells", agent_notes="")
+            )
+    view = await dataset_view(people.admin, slug)
+    assert view is not None
+    assert (view.name, view.description, view.agent_notes) == (
+        "Liver atlas",
+        "Hepatocytes.",
+        "Use h5py",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_directory_another_version_holds_cannot_become_a_version(people: _People) -> None:
+    key = _unique("atlas-v1")
+    await _register(people, _unique("atlas"), key)
+    other = await _register(people, _unique("other"), _unique("other-v1"))
+    async with get_admin_session() as session:
+        with pytest.raises(DatasetError, match="directory"):
+            await add_version(session, other, _measure(key), people.admin)
+    rows, _ = await dataset_rows(people.admin, "", 0, 500)
+    assert {row.id: row.version for row in rows}[other] == 1
+
+
+@pytest.mark.parametrize(
+    ("size_bytes", "shown"),
+    [
+        (0, "0 B"),
+        (999, "999 B"),
+        (1000, "1.0 KB"),
+        (4_200_000, "4.2 MB"),
+        (925_900_000, "925.9 MB"),
+        (6_500_000_000, "6.5 GB"),
+        (999_949_999_999, "999.9 GB"),
+        (1_200_000_000_000, "1.2 TB"),
+    ],
+)
+def test_sizes_show_in_the_largest_unit_that_keeps_them_at_least_one(
+    size_bytes: int, shown: str
+) -> None:
+    assert format_size(size_bytes) == shown
+
+
+@pytest.mark.asyncio
+async def test_the_skill_points_the_agent_at_the_mounted_files_and_notes(people: _People) -> None:
+    slug = _unique("atlas")
+    atlas = await _register(people, slug, _unique("atlas-v1"))
+    async with get_admin_session() as session:
+        await add_version(
+            session, atlas, _measure(_unique("atlas-v2"), size=4_200_000), people.admin
+        )
+    view = await dataset_view(people.admin, slug)
+    assert view is not None
+    skill = dataset_skill(view)
+    assert f"Mounted read-only at `/datasets/{slug}`, version 2 registered" in skill
+    assert "4.2 MB in 3 files." in skill
+    assert "Load with scanpy." in skill
+    assert f"- `/datasets/{slug}/atlas.h5ad`" in skill
+    assert f"- `/datasets/{slug}/raw/`" in skill
+    assert _TEXT.description in skill
+
+
+@pytest.mark.asyncio
+async def test_a_skill_without_notes_or_entries_has_no_empty_sections(people: _People) -> None:
+    slug = _unique("atlas")
+    async with get_admin_session() as session:
+        await register_dataset(
+            session,
+            slug=slug,
+            text=DatasetText(name="Atlas", description="Cells", agent_notes="  "),
+            measure={"key": _unique("atlas-v1"), "size_bytes": 10, "file_count": 0, "entries": []},
+            admin_id=people.admin,
+        )
+    view = await dataset_view(people.admin, slug)
+    assert view is not None
+    skill = dataset_skill(view)
+    assert "Top-level entries" not in skill
+    assert skill.rstrip().endswith("10 B in 0 files.")
 
 
 @pytest.mark.asyncio
