@@ -252,7 +252,7 @@ def _tab_pane(tabs: ui.tabs, tab: ui.tab) -> ui.element:
     )
 
 
-async def _render_job_tabs(context: _JobDetailContext, *, open_log: bool) -> None:
+async def _render_job_tabs(context: _JobDetailContext) -> None:
     # Computed once at render: the page reloads on every status that unlocks a
     # tab, so a tab never has to be re-enabled by the pollers.
     report_tooltip = _report_tab_tooltip(context.job_info.status)
@@ -277,7 +277,7 @@ async def _render_job_tabs(context: _JobDetailContext, *, open_log: bool) -> Non
             with chat_tab:
                 ui.tooltip(chat_tooltip)
 
-    tabs.set_value(timeline_tab if open_log else progress_tab)
+    tabs.set_value(timeline_tab if context.open_log else progress_tab)
 
     progress_pane = _tab_pane(tabs, progress_tab)
     with _tab_pane(tabs, timeline_tab):
@@ -298,6 +298,7 @@ async def job_detail_page(job_id: str, tab: str = "progress") -> None:
         _render_job_not_found()
         return
 
+    context.open_log = tab == "log"
     ui.page_title(f"{_job_page_title(context.job_info)} - OpenScientist")
     add_prompt_head_html()
     render_navigator()
@@ -308,4 +309,4 @@ async def job_detail_page(job_id: str, tab: str = "progress") -> None:
 
     render_notices()
     context.state["refresh_notices"] = render_notices.refresh
-    await _render_job_tabs(context, open_log=tab == "log")
+    await _render_job_tabs(context)

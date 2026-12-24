@@ -1,7 +1,7 @@
 """Shared context, knowledge-state loaders and the poll's snapshot for the job detail page."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -175,4 +175,5 @@ class _JobDetailContext:
     #: The attached files the viewer may open, none for a reader who sees the
     #: job only because it is public.
     attachments: list[Attachment]
+    open_log: bool = field(default=False, kw_only=True)
     show_costs: bool = True
