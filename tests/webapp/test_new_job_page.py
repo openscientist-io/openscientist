@@ -289,6 +289,47 @@ async def test_an_upload_under_the_rows_size_limit_is_recorded(
         clear_uploaded_files(session_id)
 
 
+async def test_a_pending_account_gets_the_approval_notice_instead_of_the_form(
+    test_engine: AsyncEngine,
+    database: Forwarder,
+    signed_in_page: OpenPage,
+    monkeypatch: pytest.MonkeyPatch,
+    script_page_between_requests: None,
+) -> None:
+    from openscientist import web_app
+    from openscientist.webapp_components.pages import new_job
+
+    monkeypatch.setattr(web_app, "get_job_manager", lambda: object())
+    monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        pending = User(
+            email=f"pending-{uuid4().hex}@page.test",
+            name="Pending",
+            created_at=datetime.now(UTC) - timedelta(days=2),
+        )
+        db.add(pending)
+        await db.flush()
+        login, token = Session.issue(
+            user_id=pending.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+        )
+        db.add(login)
+        await db.commit()
+    await set_admin_settings_row(test_engine)
+    try:
+        client = await signed_in_page(token, new_job.new_job_page)
+        labels = [e.text for e in client.elements.values() if isinstance(e, ui.label)]
+        buttons = [e.text for e in client.elements.values() if isinstance(e, ui.button)]
+        assert "Your account is awaiting approval" in labels
+        assert "You have been waiting for 2 days." in labels
+        assert "Back to Jobs" in buttons
+        assert not any(isinstance(e, ui.textarea) for e in client.elements.values())
+    finally:
+        await reset_admin_settings_row(test_engine)
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(User).where(User.id == pending.id))
+            await db.commit()
+
+
 async def test_the_page_shows_the_rows_file_size_limit(
     test_engine: AsyncEngine,
     database: Forwarder,

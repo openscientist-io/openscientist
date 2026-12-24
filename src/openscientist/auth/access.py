@@ -9,7 +9,8 @@ from openscientist.database.models import ReviewToken, User
 
 
 def user_access_allowed() -> ColumnElement[bool]:
-    """Require an active account and no revoked or expired reviewer grant."""
+    """Require an active account that no admin rejected and no revoked or
+    expired reviewer grant."""
     denied_review = (
         select(ReviewToken.id)
         .where(
@@ -21,4 +22,4 @@ def user_access_allowed() -> ColumnElement[bool]:
         )
         .exists()
     )
-    return and_(User.is_active.is_(True), ~denied_review)
+    return and_(User.is_active.is_(True), User.rejected_at.is_(None), ~denied_review)

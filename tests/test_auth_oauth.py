@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth.routes import (
+    AccountRejectedError,
     UnverifiedEmailError,
     create_or_update_user,
     create_session,
@@ -512,3 +513,96 @@ async def test_oauth_provider_uniqueness(db_session: AsyncSession):
 
     assert len(oauth_accounts) == 1
     assert oauth_accounts[0].access_token == "token2"
+
+
+async def _sign_in(
+    db: AsyncSession, provider: str, email: str, verified: bool, *, email_optional: bool = False
+) -> User:
+    return await create_or_update_user(
+        db,
+        provider=provider,
+        provider_user_id=f"{provider}-{email}",
+        email=email,
+        name="Ada",
+        access_token="token",
+        email_verified=verified,
+        email_optional=email_optional,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_verified_sign_in_at_an_auto_approve_domain_is_approved(
+    db_session: AsyncSession, test_engine: AsyncEngine
+):
+    await set_admin_settings_row(test_engine, auto_approve_email_domains=["uni.example"])
+    user = await _sign_in(db_session, "google", "Ada@Uni.Example", verified=True)
+    assert user.is_approved is True
+    assert user.approved_at is not None
+    assert user.approved_by is None
+
+
+@pytest.mark.asyncio
+async def test_an_unverified_sign_in_at_an_auto_approve_domain_stays_pending(
+    db_session: AsyncSession, test_engine: AsyncEngine
+):
+    await set_admin_settings_row(test_engine, auto_approve_email_domains=["uni.example"])
+    user = await _sign_in(
+        db_session, "orcid", "ada@uni.example", verified=False, email_optional=True
+    )
+    assert user.is_approved is False
+    assert user.approved_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_verified_sign_in_at_another_domain_stays_pending(
+    db_session: AsyncSession, test_engine: AsyncEngine
+):
+    await set_admin_settings_row(test_engine, auto_approve_email_domains=["uni.example"])
+    user = await _sign_in(db_session, "google", "ada@other.example", verified=True)
+    assert user.is_approved is False
+
+
+@pytest.mark.asyncio
+async def test_auto_approval_is_off_by_default(db_session: AsyncSession):
+    user = await _sign_in(db_session, "google", "ada@uni.example", verified=True)
+    assert user.is_approved is False
+
+
+@pytest.mark.asyncio
+async def test_a_pending_account_is_auto_approved_at_its_next_verified_sign_in(
+    db_session: AsyncSession, test_engine: AsyncEngine
+):
+    pending = await _sign_in(db_session, "google", "ada@uni.example", verified=True)
+    assert pending.is_approved is False
+    await set_admin_settings_row(test_engine, auto_approve_email_domains=["uni.example"])
+    again = await _sign_in(db_session, "google", "ada@uni.example", verified=True)
+    assert again.id == pending.id
+    assert again.is_approved is True
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_account_is_refused_even_at_an_auto_approve_domain(
+    db_session: AsyncSession, test_engine: AsyncEngine
+):
+    pending = await _sign_in(db_session, "google", "ada@uni.example", verified=True)
+    pending.rejected_at = datetime.now(UTC)
+    await db_session.commit()
+    await set_admin_settings_row(test_engine, auto_approve_email_domains=["uni.example"])
+    with pytest.raises(AccountRejectedError):
+        await _sign_in(db_session, "google", "ada@uni.example", verified=True)
+    await db_session.refresh(pending)
+    assert pending.is_approved is False
+    assert pending.rejected_at is not None
+
+
+@pytest.mark.asyncio
+async def test_an_account_whose_approval_an_admin_removed_is_not_auto_approved(
+    db_session: AsyncSession, test_engine: AsyncEngine
+):
+    pending = await _sign_in(db_session, "google", "ada@uni.example", verified=True)
+    pending.approval_removed_at = datetime.now(UTC)
+    await db_session.commit()
+    await set_admin_settings_row(test_engine, auto_approve_email_domains=["uni.example"])
+    again = await _sign_in(db_session, "google", "ada@uni.example", verified=True)
+    assert again.id == pending.id
+    assert again.is_approved is False

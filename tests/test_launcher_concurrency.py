@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from openscientist_launcher import api
+from openscientist_launcher import docker_backend
 from openscientist_launcher.api import create_app
 from tests.test_launcher_validation import JOB_ID, _config
 
@@ -92,7 +92,7 @@ async def test_health_and_list_answer_while_an_executor_run_is_in_progress(
     jobs = tmp_path / "jobs"
     (jobs / JOB_ID / "data").mkdir(parents=True)
     container = _BlockingContainer()
-    monkeypatch.setattr(api.docker, "from_env", lambda **_kwargs: _FakeDocker(container))
+    monkeypatch.setattr(docker_backend.docker, "from_env", lambda **_kwargs: _FakeDocker(container))
     app = create_app(_config(jobs))
 
     transport = httpx.ASGITransport(app=app)
@@ -107,6 +107,6 @@ async def test_health_and_list_answer_while_an_executor_run_is_in_progress(
             container.released.set()
         result = await run
 
-    assert health.json() == {"docker": True, "images": {"agent": True, "executor": True}}
+    assert health.json() == {"runtime": True, "images": {"agent": True, "executor": True}}
     assert listed.json() == []
     assert result.json() == {"stdout": "done\n", "exit_code": 0}

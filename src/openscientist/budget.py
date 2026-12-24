@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin_settings import current_admin_settings
@@ -156,6 +156,20 @@ async def job_spends(session: AsyncSession, job_ids: Sequence[UUID]) -> dict[UUI
     )
     sums = {job_id: 0.0 if total is None else float(total) for job_id, total in result.all()}
     return {job_id: sums.get(job_id, 0.0) for job_id in job_ids}
+
+
+async def owned_jobs_spend(session: AsyncSession, owner_id: UUID) -> float:
+    """The spend on every job ``owner_id`` owns, from the cost ledger the
+    session's RLS admits."""
+    # The ledger's RLS subplans push the estimated cost past jit_above_cost,
+    # and compiling the plan takes several times longer than running it.
+    await session.execute(text("SET LOCAL jit = off"))
+    total = await session.scalar(
+        select(func.sum(CostRecord.cost_usd)).where(
+            CostRecord.job_id.in_(select(Job.id).where(Job.owner_id == owner_id))
+        )
+    )
+    return 0.0 if total is None else float(total)
 
 
 async def project_spend() -> ProjectSpend:

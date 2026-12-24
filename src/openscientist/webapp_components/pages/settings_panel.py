@@ -6,15 +6,17 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from uuid import UUID
 
 from nicegui import ui
+from nicegui.events import ValueChangeEventArguments
 from pydantic_settings import BaseSettings
 from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 
+from openscientist.admin.approvals import parse_email_domains
 from openscientist.admin.usage_hints import Hint, load_hints
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings
 from openscientist.auth import get_current_user_id, is_current_user_admin
@@ -70,6 +72,7 @@ _FIELDS: tuple[tuple[str, str, str, str, str], ...] = (
 _AIRGAP = ("airgapped", "Air-gap")
 _COST_VISIBILITY = ("show_job_costs", "Show job costs to users")
 _OSAI = ("osai_enabled", "Research planning with OSAI")
+_AUTO_APPROVE = ("auto_approve_email_domains", "Auto-approve email domains")
 
 # The Font Awesome Free solid class for each field's icon, shown left of the
 # input. Every _FIELDS column and the air-gap switch must have an entry.
@@ -90,6 +93,7 @@ _FIELD_ICONS: dict[str, str] = {
     "scheduler_window_hours": "fa-solid fa-clock",
     "session_duration_days": "fa-solid fa-user-clock",
     "airgapped": "fa-solid fa-plug-circle-xmark",
+    "auto_approve_email_domains": "fa-solid fa-user-check",
 }
 
 
@@ -98,7 +102,10 @@ def _setting_icon(column: str) -> ui.icon:
     return ui.icon(_FIELD_ICONS[column], size="16px").style("color: rgba(0, 0, 0, 0.87)")
 
 
-_LABELS = {column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _OSAI)}
+_LABELS = {
+    column: label
+    for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _OSAI, _AUTO_APPROVE)
+}
 _INT_COLUMNS = {column for column, *_, kind in _FIELDS if kind == "int"}
 _CHECK = re.compile(r"ck_admin_settings_([a-z0-9_]+)")
 
@@ -157,11 +164,14 @@ def _description_for(column: str) -> str:
 
 
 def _value_text(value: object) -> str:
-    """The text form of a value, no limit for None and on or off for the switch."""
+    """The text form of a value, no limit for None, on or off for the switch,
+    and a list's entries comma-separated or none."""
     if value is None:
         return "no limit"
     if isinstance(value, bool):
         return "on" if value else "off"
+    if isinstance(value, list):
+        return ", ".join(value) or "none"
     return str(value)
 
 
@@ -253,7 +263,9 @@ async def _save_settings(values: dict[str, object]) -> tuple[bool, str]:
 
 
 async def save_admin_settings(access: AdminAccess, values: dict[str, object]) -> tuple[bool, str]:
-    """Write the row and one history row per changed value, in one transaction."""
+    """Write the row and one history row per changed value, in one transaction.
+    A callable value is applied to the stored value of its column, read under
+    the row's lock."""
     if not is_current_user_admin():
         logger.warning("Non-admin attempt to save admin settings blocked")
         return False, "You are not authorized to save settings."
@@ -265,7 +277,9 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
     changed_by = _current_user_uuid()
     async with access.session() as session:
         row = (
-            await session.execute(select(AdminSettings).where(AdminSettings.id.is_(True)))
+            await session.execute(
+                select(AdminSettings).where(AdminSettings.id.is_(True)).with_for_update()
+            )
         ).scalar_one_or_none()
         if row is None:
             return False, "The admin settings row is missing. The web seeds it at startup."
@@ -273,13 +287,15 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
         # The floor owns the switch, so a locked form never edits the row's value.
         fields = [
             field
-            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _OSAI)
+            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _OSAI, _AUTO_APPROVE)
             if not (floor and field[0] == "airgapped")
         ]
         changes: list[AdminSettingChange] = []
         for column, label, *_ in fields:
             old = getattr(row, column)
             new = values.get(column, old)
+            if callable(new):
+                new = new(old)
             if new == old:
                 continue
             setattr(row, column, new)
@@ -365,6 +381,10 @@ async def _render_settings(container: ui.column) -> None:
             return
 
         hints = await _usage_hints(access, current)
+
+        async def reload_history() -> None:
+            await history.reload()
+
         with ui.card().classes("w-full p-4"):
             ui.label("Settings").classes("text-lg font-bold mb-2")
             numbers: dict[str, ui.number] = {}
@@ -408,6 +428,9 @@ async def _render_settings(container: ui.column) -> None:
             cost_visibility = ui.switch(_COST_VISIBILITY[1], value=current.show_job_costs)
             osai_switch = ui.switch(_OSAI[1], value=current.osai_enabled)
 
+            ui.label("Sign-up").classes("text-subtitle2 font-bold text-gray-700 mt-4")
+            _render_approved_domains(current.auto_approve_email_domains, reload_history)
+
             async def save() -> None:
                 try:
                     values = _collect(numbers, no_limit, switch)
@@ -425,8 +448,8 @@ async def _render_settings(container: ui.column) -> None:
             with ui.row().classes("w-full justify-end mt-4"):
                 ui.button("Save", icon="save", on_click=save).props("color=primary")
 
-        history = ui.column().classes("w-full")
-        await _load_history(history)
+        history = _history_table()
+        await history.reload()
 
 
 def _history_query(search: str) -> Select[tuple[AdminSettingChange, User]]:
@@ -471,10 +494,94 @@ async def _history_page(search: str, offset: int, limit: int) -> TablePage | Non
     return TablePage(rows, total)
 
 
-async def _load_history(container: ui.column) -> None:
-    with container:
+def _render_approved_domains(
+    stored: Sequence[str], on_change: Callable[[], Awaitable[None]]
+) -> None:
+    """The auto-approve domains as removable chips under an input that adds
+    one, each change saved at once, then ``on_change`` awaited."""
+    domains = list(stored)
+
+    with ui.column().classes("w-full gap-1"):
+        with ui.row().classes("w-full items-center no-wrap gap-2"):
+            entry = (
+                ui.input(label="Email domain to approve", placeholder="example.edu")
+                .props("outlined dense")
+                .classes("flex-1")
+                .mark("domain-input")
+            )
+            with entry.add_slot("before"):
+                _setting_icon(_AUTO_APPROVE[0])
+            add_button = ui.button("Add", icon="add").props("outline").mark("add-domain")
+        ui.label(
+            "Accounts signing in with a provider-verified email at one of these domains are "
+            "approved without waiting for an admin, and pending ones at their next sign-in "
+            "unless an admin rejected them or removed their approval. A domain matches "
+            "exactly, so lab.example.edu needs its own entry. Adding or removing one saves "
+            "it at once."
+        ).classes("text-xs text-gray-500")
+        chips = ui.row().classes("w-full gap-1 mt-1")
+
+    async def store(edit: Callable[[list[str]], list[str]]) -> bool:
+        success, message = await _save_settings({_AUTO_APPROVE[0]: edit})
+        if not success:
+            ui.notify(message, type="negative")
+            return False
+        domains[:] = (await current_admin_settings()).auto_approve_email_domains
+        await on_change()
+        return True
+
+    def show() -> None:
+        chips.clear()
+        with chips:
+            if not domains:
+                ui.label("No domain is approved, so every new account waits for an admin.").classes(
+                    "text-sm text-gray-600"
+                )
+            for domain in domains:
+                chip = ui.chip(domain, icon="alternate_email", color="grey-3", removable=True).mark(
+                    "approved-domain"
+                )
+                chip.on_value_change(
+                    lambda event, chip=chip, domain=domain: remove(event, chip, domain)
+                )
+
+    async def add() -> None:
+        try:
+            typed = parse_email_domains(entry.value or "")
+        except ValueError as exc:
+            ui.notify(str(exc), type="negative")
+            return
+        if not typed:
+            ui.notify("Type a domain such as example.edu first.", type="negative")
+            return
+        new = [domain for domain in typed if domain not in domains]
+        if not new:
+            ui.notify(f"{', '.join(typed)} is already approved.", type="negative")
+            return
+        if await store(lambda current: sorted({*current, *new})):
+            entry.set_value("")
+            show()
+            ui.notify(f"Approved {', '.join(new)}", type="positive")
+
+    async def remove(event: ValueChangeEventArguments[bool], chip: ui.chip, domain: str) -> None:
+        if event.value:
+            return
+        if await store(lambda current: [kept for kept in current if kept != domain]):
+            show()
+            ui.notify(f"Removed {domain}", type="positive")
+        else:
+            chip.set_value(True)
+
+    add_button.on_click(add)
+    entry.on("keydown.enter", add)
+    show()
+
+
+def _history_table() -> PagedTable:
+    """The change history table, empty until its first reload."""
+    with ui.column().classes("w-full"):
         ui.label("Change history").classes("text-lg font-bold")
-        history = PagedTable(
+        return PagedTable(
             _history_page,
             columns=[
                 {"name": "when", "label": "When", "field": "when", "align": "left"},
@@ -488,7 +595,6 @@ async def _load_history(container: ui.column) -> None:
             empty_message="No settings have been changed yet.",
             error_message="Failed to load the change history. Check server logs.",
         )
-    await history.reload()
 
 
 def _who(user: User | None) -> str:

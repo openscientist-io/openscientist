@@ -65,7 +65,7 @@ def _format_job_description_section(description: str | None) -> str:
 class FeedbackWaitResult(TypedDict):
     """Outcome for co-investigate feedback waiting."""
 
-    outcome: Literal["feedback", "timeout", "continued", "cancelled"]
+    outcome: Literal["feedback", "timeout", "continued", "cancelled", "stopped"]
     feedback_text: str | None
 
 
@@ -147,6 +147,13 @@ def build_iteration_prompt(
     description_context = _format_job_description_section(description)
     feedback_section = ""
     if pending_feedback:
+        stop_guidance = namespace_tool_mentions(
+            """Feedback cannot end the run, and neither can you. If the feedback asks you to stop
+or end the investigation, open your `save_iteration_summary` by saying that you cannot stop
+the run yourself and that the job's owner can end it with "Stop and write report" under the
+bin icon on the job page, then go on with this iteration.""",
+            tool_prefix,
+        )
         feedback_section = f"""
 ## Scientist Feedback
 The scientist has provided the following guidance after reviewing your previous iteration:
@@ -154,6 +161,8 @@ The scientist has provided the following guidance after reviewing your previous 
 
 Continue your investigation, taking this guidance into account. Use your judgment to balance
 the scientist's suggestions with your own analysis of what will be most productive.
+
+{stop_guidance}
 
 ---
 """
@@ -186,6 +195,8 @@ def build_report_prompt(
     description: str | None = None,
     file_write_tool: str = "Write",
     context_window_tokens: int,
+    report_rules: str | None = None,
+    ended_early: bool = False,
 ) -> str:
     """Build the prompt for the final report generation iteration.
 
@@ -203,6 +214,11 @@ def build_report_prompt(
         file_write_tool: The backend's file-writing tool name (e.g.
             ``apply_patch`` for codex, ``Write`` for Claude). Named verbatim in
             the prompt so the model calls that tool instead of guessing.
+        report_rules: Text of the ``report-rules`` workflow skill when the job has
+            it. It goes last so it outranks the structure above, and the two
+            lines that would contradict it change with it.
+        ended_early: The iterations stopped before all of them ran, so the
+            report covers the findings so far and names that as a limitation.
     """
     if job_dir is not None:
         report_path = str(job_dir.resolve() / "final_report.md")
@@ -225,14 +241,36 @@ def build_report_prompt(
     icon_lines = "\n".join(
         f"     - `fa-{name}`: {meaning}" for name, meaning in REPORT_ICONS.items()
     )
+    if ended_early:
+        opening = (
+            "The investigation ended before all its planned iterations ran. Write the final "
+            "report from the findings so far for this research question:"
+        )
+        limitations = ": include that the investigation ended before all its planned iterations ran"
+    else:
+        opening = "All iterations are complete. Write the final report for this research question:"
+        limitations = ""
 
-    return f"""All iterations are complete. Write the final report for this research question:
+    outline = ks.get_report_outline(
+        budget_chars=_report_outline_budget_chars(context_window_tokens)
+    )
+    mechanism_section = """- **Mechanistic Model/Interpretation**: synthesize findings into a coherent
+     narrative; use a Graphviz diagram or a table where helpful"""
+    rules_section = ""
+    if report_rules:
+        # "confirmed" would tell the writer every recorded finding passed its controls.
+        outline = outline.replace(" findings confirmed", " findings recorded", 1)
+        mechanism_section = """- **Mechanistic Model/Interpretation**: only if the verdict below is
+     SIGNAL DETECTED, and built only from supported claims"""
+        rules_section = f"\n\n---\n\n{report_rules.strip()}\n"
+
+    return f"""{opening}
 
 {research_question}
 
 {_format_job_description_section(description)}
 
-{ks.get_report_outline(budget_chars=_report_outline_budget_chars(context_window_tokens))}
+{outline}
 
 {figure_section}
 
@@ -263,11 +301,10 @@ and iteration summaries.
    - **Summary** (2-3 paragraphs): the main results for busy readers
    - **Key Findings**: each finding with its statistical evidence, expanded into
      full prose paragraphs (not just bullet points from the knowledge state)
-   - **Mechanistic Model/Interpretation**: synthesize findings into a coherent
-     narrative; use a Graphviz diagram or a table where helpful
+   {mechanism_section}
    - **Evidence Base**: the literature behind the findings, with PMID links and how
      each paper supports or challenges your findings
-   - **Limitations and Knowledge Gaps**
+   - **Limitations and Knowledge Gaps**{limitations}
    - **Proposed Follow-up Experiments/Actions**: concrete next steps
 
 3. **Formatting:**
@@ -311,7 +348,7 @@ and iteration summaries.
 **Remember:** The content of `{report_path}` IS the deliverable the user receives.
 It must be a complete, self-contained document, not a summary or index. Writing this
 report is the only task for this step. The consensus answer comes as a separate step.
-"""
+{rules_section}"""
 
 
 def build_consensus_prompt(research_question: str, *, tool_prefix: str) -> str:
@@ -343,6 +380,7 @@ def build_report_retry_prompt(
     description: str | None = None,
     file_write_tool: str = "Write",
     context_window_tokens: int,
+    ended_early: bool = False,
 ) -> str:
     """Re-ask for the report when the previous turn ended without the file.
 
@@ -381,6 +419,7 @@ The full task is restated below so nothing is missing. Follow it exactly.
         description=description,
         file_write_tool=file_write_tool,
         context_window_tokens=context_window_tokens,
+        ended_early=ended_early,
     )
     return correction + base
 
@@ -406,6 +445,13 @@ async def increment_ks_iteration(job_id: str) -> None:
     await ks.save_to_database(job_id)
 
 
+async def set_ks_iteration(job_id: str, iteration: int) -> None:
+    """Set the persisted knowledge-state iteration counter."""
+    ks = await KnowledgeState.load_from_database(job_id)
+    ks.data["iteration"] = iteration
+    await ks.save_to_database(job_id)
+
+
 async def _get_job_status(job_id: str) -> str | None:
     """Fetch current job status from the database, retrying a lost connection
     for :data:`CONTAINER_DB_RETRY_SECONDS`."""
@@ -419,6 +465,23 @@ async def _get_job_status(job_id: str) -> str | None:
 
     return await retry_async(
         read, within=CONTAINER_DB_RETRY_SECONDS, what=f"reading the status of job {job_id}"
+    )
+
+
+async def get_stop_request(job_id: str) -> str | None:
+    """Why the job was asked to stop iterating and write its report, or None
+    while nobody asked, retrying a lost connection for
+    :data:`CONTAINER_DB_RETRY_SECONDS`."""
+
+    async def read() -> str | None:
+        async with async_session_local() as session:
+            result = await session.execute(
+                select(JobModel.stop_request).where(JobModel.id == UUID(job_id))
+            )
+            return result.scalar_one_or_none()
+
+    return await retry_async(
+        read, within=CONTAINER_DB_RETRY_SECONDS, what=f"reading the stop request of job {job_id}"
     )
 
 
@@ -512,6 +575,7 @@ async def wait_for_feedback_or_timeout(
             - outcome="timeout" when timeout elapsed
             - outcome="cancelled" when job is cancelled
             - outcome="continued" when user resumes without feedback
+            - outcome="stopped" when the job was asked to stop and write its report
     """
     job_id = job_dir.name
 
@@ -534,6 +598,9 @@ async def wait_for_feedback_or_timeout(
         if status == "cancelled":
             logger.info("Job cancelled while waiting for feedback")
             return {"outcome": "cancelled", "feedback_text": None}
+        if await get_stop_request(job_id) is not None:
+            logger.info("Job asked to stop while waiting for feedback")
+            return {"outcome": "stopped", "feedback_text": None}
         if status == "running":
             logger.info("Continue signal received (no feedback)")
             return {"outcome": "continued", "feedback_text": None}

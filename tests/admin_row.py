@@ -37,6 +37,7 @@ _DEFAULTS: dict[str, object] = {
     "session_duration_days": 30,
     "show_job_costs": True,
     "osai_enabled": False,
+    "auto_approve_email_domains": [],
 }
 
 _INSERT = """
@@ -45,13 +46,15 @@ _INSERT = """
         warn_project_spend_24h_usd, agent_cpu, executor_cpu, agent_memory_mib,
         executor_memory_mib, agent_timeout_seconds, executor_timeout_seconds,
         max_file_size_mb, max_concurrent_jobs, max_iterations, scheduler_window_hours,
-        airgapped, session_duration_days, show_job_costs, osai_enabled, updated_at, updated_by
+        airgapped, session_duration_days, show_job_costs, auto_approve_email_domains,
+        osai_enabled, updated_at, updated_by
     ) VALUES (
         :max_job_cost_usd, :max_project_spend_month_usd, :max_project_spend_24h_usd,
         :warn_project_spend_24h_usd, :agent_cpu, :executor_cpu, :agent_memory_mib,
         :executor_memory_mib, :agent_timeout_seconds, :executor_timeout_seconds,
         :max_file_size_mb, :max_concurrent_jobs, :max_iterations, :scheduler_window_hours,
-        :airgapped, :session_duration_days, :show_job_costs, :osai_enabled, :updated_at, :updated_by
+        :airgapped, :session_duration_days, :show_job_costs, :auto_approve_email_domains,
+        :osai_enabled, :updated_at, :updated_by
     )
 """
 

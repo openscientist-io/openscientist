@@ -43,6 +43,9 @@ class FailedPhase(StrEnum):
 
 
 AGENT_TIMEOUT_PREFIX = "Job timed out after"
+STOPPED_BY_USER = "Stopped by the user"
+
+FINISH_EARLY_STATUSES = frozenset({JobStatus.RUNNING, JobStatus.AWAITING_FEEDBACK})
 
 
 def completed_iterations(status: str, iteration: int) -> int:
@@ -86,6 +89,7 @@ class JobInfo:
     cancellation_reason: str | None = None
     queue_reason: str | None = None
     stop_note: str | None = None
+    stop_request: str | None = None
     failed_phase: FailedPhase | None = None
     use_hypotheses: bool = False
     investigation_mode: str = "autonomous"
@@ -113,6 +117,15 @@ class JobInfo:
             return False
         return self.status is JobStatus.COMPLETED or (
             self.status is JobStatus.FAILED and self.failed_phase == FailedPhase.REPORT
+        )
+
+    @property
+    def can_finish_early(self) -> bool:
+        """Whether the job may be asked to stop iterating and write its report."""
+        return (
+            self.kind is JobKind.DISCOVERY
+            and self.status in FINISH_EARLY_STATUSES
+            and self.stop_request is None
         )
 
     @classmethod
@@ -156,6 +169,7 @@ class JobInfo:
             version_info=getattr(job, "version_info", None),
             queue_reason=getattr(job, "queue_reason", None),
             stop_note=getattr(job, "stop_note", None),
+            stop_request=getattr(job, "stop_request", None),
             failed_phase=(
                 FailedPhase(job.failed_phase) if getattr(job, "failed_phase", None) else None
             ),

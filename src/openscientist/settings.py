@@ -772,8 +772,18 @@ class FileSettings(BaseSettings):
         return v
 
 
-class PublicReportSettings(BaseSettings):
-    """Resource limits for public PDF rendering."""
+#: Variables the PDF limits are no longer read from, each with the one to set.
+_RETIRED_PDF_VARIABLES = {
+    "OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB": "OPENSCIENTIST_REPORT_PDF_MEMORY_MB",
+    "OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS": "OPENSCIENTIST_REPORT_PDF_CPU_SECONDS",
+    "OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS": "OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS",
+    "OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT": "OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT",
+}
+
+
+class ReportPdfSettings(BaseSettings):
+    """Resource limits for rendering report PDFs. Public readers and the
+    viewers with direct access render in separate slot pools."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -781,12 +791,46 @@ class PublicReportSettings(BaseSettings):
         extra="ignore",
     )
 
-    memory_mb: int = Field(default=1024, gt=0, alias="OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB")
-    cpu_seconds: int = Field(default=15, gt=0, alias="OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS")
+    memory_mb: int = Field(default=1024, gt=0, alias="OPENSCIENTIST_REPORT_PDF_MEMORY_MB")
+    cpu_seconds: int = Field(default=15, gt=0, alias="OPENSCIENTIST_REPORT_PDF_CPU_SECONDS")
     timeout_seconds: float = Field(
-        default=30, gt=0, allow_inf_nan=False, alias="OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS"
+        default=30, gt=0, allow_inf_nan=False, alias="OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS"
     )
-    max_concurrent: int = Field(default=2, gt=0, alias="OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT")
+    public_max_concurrent: int = Field(
+        default=2, gt=0, alias="OPENSCIENTIST_REPORT_PDF_PUBLIC_MAX_CONCURRENT"
+    )
+    owner_max_concurrent: int = Field(
+        default=2, gt=0, alias="OPENSCIENTIST_REPORT_PDF_OWNER_MAX_CONCURRENT"
+    )
+    retired_memory_mb: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_MEMORY_MB", exclude=True
+    )
+    retired_cpu_seconds: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_CPU_SECONDS", exclude=True
+    )
+    retired_timeout_seconds: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_TIMEOUT_SECONDS", exclude=True
+    )
+    retired_max_concurrent: str | None = Field(
+        default=None, alias="OPENSCIENTIST_PUBLIC_PDF_MAX_CONCURRENT", exclude=True
+    )
+
+    @model_validator(mode="after")
+    def refuse_retired_variables(self) -> "ReportPdfSettings":
+        """Refuse a retired variable, which would otherwise be ignored silently
+        and leave its limit at the default."""
+        values = {
+            field.alias: getattr(self, name) for name, field in type(self).model_fields.items()
+        }
+        retired = [name for name in _RETIRED_PDF_VARIABLES if values.get(name) is not None]
+        if retired:
+            raise ValueError(
+                " ".join(
+                    f"{name} is no longer read, set {_RETIRED_PDF_VARIABLES[name]} instead."
+                    for name in retired
+                )
+            )
+        return self
 
 
 class ContainerSettings(BaseSettings):
@@ -1138,7 +1182,7 @@ class Settings(BaseSettings):
     auth: AuthSettings = Field(default_factory=AuthSettings)
     budget: BudgetSettings = Field(default_factory=BudgetSettings)
     file: FileSettings = Field(default_factory=FileSettings)
-    public_report: PublicReportSettings = Field(default_factory=PublicReportSettings)
+    report_pdf: ReportPdfSettings = Field(default_factory=ReportPdfSettings)
     container: ContainerSettings = Field(default_factory=ContainerSettings)
     phenix: PhenixSettings = Field(default_factory=PhenixSettings)
     berkeley_lab: BerkeleyLabSettings = Field(default_factory=BerkeleyLabSettings)

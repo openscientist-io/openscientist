@@ -25,7 +25,7 @@ from uuid import uuid4
 
 import pytest
 
-from tests.launcher import EXECUTOR_IMAGE, Launcher, executor_image_problem
+from tests.launcher import EXECUTOR_IMAGE, Launcher
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "docker" / "agent-firewall-entrypoint.sh"
@@ -661,16 +661,16 @@ class _Lab:
         launcher_source = dedent(
             """
             import json, os
-            from openscientist_launcher import api
+            from openscientist_launcher import api, docker_backend
             from openscientist_launcher.config import LauncherConfig
 
-            template = api.agent_run_kwargs
+            template = docker_backend.agent_run_kwargs
             def probe_template(*args, **kwargs):
                 result = template(*args, **kwargs)
                 result.update(json.loads(os.environ["PROBE_KWARGS"]))
                 result["environment"].update(json.loads(os.environ["PROBE_ENV"]))
                 return result
-            api.agent_run_kwargs = probe_template
+            docker_backend.agent_run_kwargs = probe_template
             server = api.Server(LauncherConfig.from_env())
             print(json.dumps(server.create_agent(json.loads(os.environ["PROBE_REQUEST"]))))
             """
@@ -687,6 +687,7 @@ class _Lab:
                 "EXECUTOR_IMAGE": TEST_IMAGE,
                 "AGENT_IMAGE_DIGESTS": digest,
                 "EXECUTOR_IMAGE_DIGESTS": digest,
+                "LAUNCHER_BACKEND": "docker",
                 "LAUNCHER_INSTANCE_ID": self.suffix,
                 "LAUNCHER_NETWORK": self.network.name,
                 "AGENT_MAX_MEMORY_MIB": "512",
@@ -1226,6 +1227,7 @@ _LAUNCHER_RESTRICT_PROBE = dedent(
 
 
 @pytest.mark.integration
+@pytest.mark.requires_executor_image
 class TestLauncherRestrictedExecutor:
     """The launcher creates the executor container and the same restrict
     firewall the web's direct path installed holds through it: the web's
@@ -1239,8 +1241,6 @@ class TestLauncherRestrictedExecutor:
         firewall_image: str,
         tmp_path_factory: pytest.TempPathFactory,
     ) -> Iterator[dict[str, Any]]:
-        if problem := executor_image_problem():
-            pytest.skip(problem)
         with _lab(docker_client) as lab:
             # The web's services on the shared network: proxy and broker are
             # allowlisted for the executor, Postgres is not.

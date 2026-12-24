@@ -7,14 +7,14 @@
 
   @bottom-center {
     content: counter(page);
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
     font-size: 9pt;
     color: #999;
   }
 
   @top-right {
     content: "OpenScientist Report";
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
     font-size: 8pt;
     font-style: italic;
     color: #999;
@@ -29,7 +29,7 @@
 
 /* Body */
 body {
-  font-family: Georgia, "Times New Roman", Times, serif;
+  font-family: Georgia, "Times New Roman", Times, "Noto Serif CJK SC", serif;
   font-size: 11pt;
   line-height: 1.6;
   color: #333;
@@ -44,7 +44,7 @@ body {
 
 /* Headings */
 h1 {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
   font-size: 24pt;
   font-weight: 700;
   color: #2c3e50;
@@ -56,7 +56,7 @@ h1 {
 }
 
 h2 {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
   font-size: 16pt;
   font-weight: 600;
   color: #34495e;
@@ -68,7 +68,7 @@ h2 {
 }
 
 h3 {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
   font-size: 13pt;
   font-weight: 600;
   color: #5d6d7e;
@@ -78,7 +78,7 @@ h3 {
 }
 
 h4 {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
   font-size: 11pt;
   font-weight: 600;
   color: #5d6d7e;
@@ -155,7 +155,7 @@ figure img {
 }
 
 figcaption {
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
   font-size: 9.5pt;
   color: #555;
   margin-top: 0.5em;
@@ -181,7 +181,7 @@ table {
 thead th {
   background-color: #34495e;
   color: white;
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
   font-weight: 600;
   padding: 8px 12px;
   text-align: left;
@@ -203,7 +203,7 @@ tbody tr:hover {
 
 /* Code */
 code {
-  font-family: "DejaVu Sans Mono", "Courier New", monospace;
+  font-family: "DejaVu Sans Mono", "Courier New", "Noto Sans Mono CJK SC", monospace;
   font-size: 9.5pt;
   background-color: #f5f5f5;
   padding: 1px 4px;
@@ -273,7 +273,7 @@ hr {
   padding-top: 1em;
   border-top: 1px solid #ddd;
   text-align: center;
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans CJK SC", sans-serif;
   font-size: 9pt;
   font-style: italic;
   color: #95a5a6;

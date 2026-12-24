@@ -782,6 +782,36 @@ async def test_oauth_callback_unverified_email_with_existing_user_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_oauth_callback_for_a_rejected_account_is_refused(
+    db_session: AsyncSession,
+) -> None:
+    """A rejected account signing in again is sent to the login page with no session."""
+    app = _make_app()
+    rejected = User(
+        email="route-rejected@example.com", name="Rejected", rejected_at=datetime.now(UTC)
+    )
+    db_session.add(rejected)
+    await db_session.commit()
+    await db_session.refresh(rejected)
+
+    client = _StubOAuthClient(token={"access_token": "route-tok-rejected"})
+    oauth = SimpleNamespace(google=client)
+    with patch.object(
+        GoogleProvider,
+        "get_user_info",
+        _google_info("google-route-rejected", "route-rejected@example.com"),
+    ):
+        response = await _request(app, db_session, "GET", "/auth/google/callback", oauth=oauth)
+
+    assert response.is_redirect
+    location = urlparse(response.headers["location"])
+    assert location.path == "/login"
+    assert parse_qs(location.query)["error"] == ["account_rejected"]
+    assert response.cookies.get("session_token") is None
+    assert await _sessions_for(db_session, rejected.id) == []
+
+
+@pytest.mark.asyncio
 async def test_oauth_callback_unverified_email_without_existing_user_creates_nothing(
     db_session: AsyncSession,
 ) -> None:

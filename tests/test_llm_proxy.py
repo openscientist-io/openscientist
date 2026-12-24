@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import socket
+import threading
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -50,7 +52,7 @@ from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.test_budget import job_with_costs
 from tests.test_provider_bedrock import verify_sigv4
 from tests.test_provider_foundry import FakeAzureCredential
-from tests.test_provider_vertex import FakeVertexCredentials
+from tests.test_provider_vertex import FakeVertexCredentials, write_service_account
 
 
 @pytest.fixture
@@ -1103,6 +1105,56 @@ class TestVertexProxyForwarding:
                 content=b"{}",
             )
         assert resp.status_code == 401
+        assert recorded == []
+
+    def test_a_revoked_service_account_key_is_refused_without_forwarding(
+        self, placeholder_for, tmp_path: Path
+    ):
+        from google.oauth2 import service_account
+
+        class DeletedKeyTokenEndpoint(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers["content-length"]))
+                body = b'{"error":"invalid_grant","error_description":"Invalid JWT Signature."}'
+                self.send_response(400)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), DeletedKeyTokenEndpoint)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            key_file = tmp_path / "sa.json"
+            write_service_account(key_file)
+            info = json.loads(key_file.read_text())
+            info["token_uri"] = f"http://127.0.0.1:{server.server_port}/token"
+            credentials = service_account.Credentials.from_service_account_info(
+                info, scopes=["https://www.googleapis.com/auth/cloud-platform"]
+            )
+            recorded: list[dict] = []
+            upstream = LlmUpstream(
+                "https://us-east5-aiplatform.googleapis.com/v1", GoogleAdcSigning(credentials)
+            )
+            app = create_llm_proxy_app(
+                upstream=lambda: upstream,
+                client=_recording_upstream(recorded),
+                provider_id=lambda: "vertex",
+            )
+            with TestClient(app) as client:
+                resp = client.post(
+                    self._VERTEX_PATH,
+                    headers={"authorization": f"Bearer {placeholder_for('job-1')}"},
+                    content=b"{}",
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert resp.status_code == 401
+        assert resp.text == "upstream credential unavailable"
         assert recorded == []
 
 

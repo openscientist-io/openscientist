@@ -10,7 +10,7 @@ from openscientist.admin_settings import costs_visible, hide_cost_amounts
 from openscientist.agent.factory import agent_class_for_provider_id
 from openscientist.auth import is_current_user_admin
 from openscientist.budget import format_spend
-from openscientist.job.types import JobInfo, JobStatus
+from openscientist.job.types import FINISH_EARLY_STATUSES, JobInfo, JobStatus
 from openscientist.run_environment import run_environment_text
 from openscientist.webapp_components.components.common import (
     STATUS_COLORS,
@@ -30,6 +30,7 @@ from openscientist.webapp_components.pages.job_detail.common import (
 from openscientist.webapp_components.pages.job_detail.feedback import _refresh_feedback_panel
 from openscientist.webapp_components.pages.job_detail.iterations import ITERATION_STYLES, _Timeline
 from openscientist.webapp_components.pages.job_detail.prompt import render_research_question
+from openscientist.webapp_components.pages.job_detail.queue import render_queue_panel
 from openscientist.webapp_components.utils import (
     is_client_connected,
     session_checked_timer,
@@ -92,6 +93,8 @@ def _stats_badges(
         stop_note = hide_cost_amounts(stop_note)
     if latest_job.status == JobStatus.COMPLETED and stop_note:
         badges.append(("Stopped early", stop_note, "orange"))
+    if latest_job.status in FINISH_EARLY_STATUSES and latest_job.stop_request:
+        badges.append(("Stopping", "the report is written next", "orange"))
     if getattr(latest_job, "is_public", False):
         badges.append(("Public", "anyone signed in", "teal"))
     if latest_job.status not in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]:
@@ -168,6 +171,9 @@ def _render_job_stats_content(context: _JobDetailContext) -> None:
             render_thinking_status(status_line)
 
 
+_ENDED = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
+
+
 def _open_dialog(dialog: ui.dialog) -> None:
     dialog.open()
 
@@ -190,6 +196,9 @@ def _render_research_question_card(context: _JobDetailContext) -> None:
                 on_share=on_share,
                 on_delete=on_delete,
                 on_notifications=lambda: _open_dialog(context.notifications_dialog),
+                delete_tooltip="Delete job"
+                if context.job_info.status in _ENDED
+                else "End or delete job",
             )
         render_research_question(context.job_info.research_question, context.attachments)
         consensus = context.ks_data.get("consensus_answer") if context.ks_data else None
@@ -339,6 +348,7 @@ async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]
         await _refresh_cost_visibility(context, render_job_stats)
 
     render_job_stats()
+    start_queue_polling = await render_queue_panel(context)
     _render_research_question_card(context)
     ui.label("Investigation Timeline").classes("text-h6 font-bold mb-2")
     timeline = _Timeline(context)
@@ -366,5 +376,6 @@ async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]
         else:
             callback = refresh_cost_visibility
         stats_timer_holder["timer"] = session_checked_timer(2.0, callback, context.user_id)
+        start_queue_polling()
 
     return start_polling

@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
 from openscientist.database.models import Job, JobShare, Session, User
-from openscientist.job.types import JobKind, JobStatus
+from openscientist.job.types import JobInfo, JobStatus
 from openscientist.job_manager import JobManager
 from openscientist.webapp_components.pages.job_detail import job_detail_page
 from openscientist.webapp_components.pages.jobs_list import jobs_page
@@ -44,6 +44,7 @@ class OpenSnapshot:
     badges: list[str]
     buttons: list[str]
     switches: list[bool] = field(default_factory=list)
+    items: list[str] = field(default_factory=list)
 
 
 def _open_snapshots(monkeypatch: pytest.MonkeyPatch) -> list[OpenSnapshot]:
@@ -58,6 +59,7 @@ def _open_snapshots(monkeypatch: pytest.MonkeyPatch) -> list[OpenSnapshot]:
                 badges=[e.text for e in self.descendants() if isinstance(e, ui.badge) and e.text],
                 buttons=[e.text for e in self.descendants() if isinstance(e, ui.button) and e.text],
                 switches=[bool(e.value) for e in self.descendants() if isinstance(e, ui.switch)],
+                items=[e.text for e in self.descendants() if isinstance(e, ui.item_label)],
             )
         )
         real_open(self)
@@ -66,7 +68,7 @@ def _open_snapshots(monkeypatch: pytest.MonkeyPatch) -> list[OpenSnapshot]:
     return snaps
 
 
-async def _fire_table_event(table: ui.table, event_type: str, args: str, client: Client) -> None:
+async def _fire_table_event(table: ui.table, event_type: str, args: object, client: Client) -> None:
     """Emit a table slot event the way Quasar's ``$emit`` would and await it."""
     listener = next(
         (entry for entry in table._event_listeners.values() if entry.type == event_type), None
@@ -170,9 +172,14 @@ async def dialog_world(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str]
 @pytest.fixture
 def job_manager(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """The page and the delete dialog read the latest job state from it."""
-    state = SimpleNamespace(status=JobStatus.RUNNING, kind=JobKind.DISCOVERY)
+    state = JobInfo(
+        job_id=str(uuid4()),
+        research_question="Q?",
+        status=JobStatus.RUNNING,
+        created_at="2026-01-01T00:00:00",
+    )
 
-    async def get_job(job_id: str) -> SimpleNamespace:
+    async def get_job(job_id: str) -> JobInfo:
         return state
 
     manager = SimpleNamespace(
@@ -217,8 +224,8 @@ async def test_the_jobs_list_delete_dialog_opens_with_its_content(
     served_page: ServedPage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Delete on the jobs list opens the dialog with its confirmation text and
-    buttons already rendered in it."""
+    """The bin on the jobs list opens the popup with the active job's choices
+    already rendered in it."""
     client, _ = await served_page(dialog_world["token"], jobs_page, lambda client: None)
     snaps = _open_snapshots(monkeypatch)
 
@@ -226,14 +233,9 @@ async def test_the_jobs_list_delete_dialog_opens_with_its_content(
 
     assert len(snaps) == 1, f"expected one opened dialog, saw {len(snaps)}"
     snap = snaps[0]
-    assert "Delete Job" in snap.labels
-    assert "This job is currently active and will be cancelled before deletion." in snap.labels
-    assert (
-        "This action cannot be undone. All job data and findings will be permanently deleted."
-        in snap.labels
-    )
-    assert "Delete" in snap.buttons
-    assert "Cancel" in snap.buttons
+    assert "End or delete job" in snap.labels
+    assert "Cancel without report" in snap.items
+    assert "Delete" in snap.items
 
 
 @pytest.mark.asyncio
@@ -272,8 +274,8 @@ async def test_the_job_detail_delete_dialog_opens_with_its_content(
     served_page: ServedPage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Delete on the job page opens the dialog with its confirmation text and
-    buttons already rendered in it."""
+    """The bin on an ended job's page opens the popup with its one delete
+    choice already rendered in it."""
     job_manager.state.status = JobStatus.COMPLETED
     client, _ = await served_page(
         dialog_world["token"],
@@ -288,11 +290,5 @@ async def test_the_job_detail_delete_dialog_opens_with_its_content(
 
     assert len(snaps) == 1, f"expected one opened dialog, saw {len(snaps)}"
     snap = snaps[0]
-    assert "Delete Job" in snap.labels
-    assert (
-        "This action cannot be undone. All job data and findings will be permanently deleted."
-        in snap.labels
-    )
-    assert "This job is currently active and will be cancelled before deletion." not in snap.labels
-    assert "Delete" in snap.buttons
-    assert "Cancel" in snap.buttons
+    assert "Delete job" in snap.labels
+    assert snap.items == ["Delete", "Permanently delete the job with all its findings."]

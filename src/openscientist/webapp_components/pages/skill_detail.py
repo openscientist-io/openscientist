@@ -7,7 +7,7 @@ from nicegui import ui
 from sqlalchemy import select
 
 from openscientist.auth import get_current_user_id, require_auth
-from openscientist.database.models import Skill, SkillSource
+from openscientist.database.models import Skill
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session_ctx
 from openscientist.webapp_components.components.common import (
@@ -17,6 +17,7 @@ from openscientist.webapp_components.components.common import (
     render_not_found_state,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
+from openscientist.webapp_components.pages.skills_list import skill_source_labels
 
 logger = logging.getLogger(__name__)
 
@@ -38,21 +39,16 @@ async def skill_detail_page(category: str, slug: str) -> None:
                 await set_current_user(session, UUID(user_id))
 
                 # Query skill by category and slug
-                stmt = (
-                    select(Skill, SkillSource)
-                    .outerjoin(SkillSource, Skill.source_id == SkillSource.id)
-                    .where(
-                        Skill.category == category,
-                        Skill.slug == slug,
-                        Skill.is_enabled.is_(True),
-                    )
+                stmt = select(Skill).where(
+                    Skill.category == category,
+                    Skill.slug == slug,
+                    Skill.is_enabled.is_(True),
                 )
-                result = await session.execute(stmt)
-                row = result.first()
+                skill = await session.scalar(stmt)
 
                 content_container.clear()
 
-                if not row:
+                if skill is None:
                     # 404 - skill not found
                     with content_container:
                         render_not_found_state(
@@ -63,7 +59,8 @@ async def skill_detail_page(category: str, slug: str) -> None:
                         )
                     return
 
-                skill, source = row
+                sources = await skill_source_labels([skill.source_id])
+                source = None if skill.source_id is None else sources.get(skill.source_id)
 
                 # Set page title
                 ui.page_title(f"{skill.name} - OpenScientist")

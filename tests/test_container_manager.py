@@ -22,6 +22,7 @@ from openscientist import container_manager
 from openscientist.job_container.launcher_client import (
     LauncherBadRequestError,
     LauncherImageMissingError,
+    LauncherRuntimeError,
     LauncherUnavailableError,
 )
 from openscientist.settings import clear_settings_cache
@@ -31,7 +32,6 @@ from tests.launcher import (
     EXECUTOR_IMAGE,
     LAUNCHER_INSTANCE_ID,
     Launcher,
-    executor_image_problem,
     image_digest,
 )
 
@@ -201,6 +201,22 @@ class TestContainerManagerUnit:
         assert result["success"] is False
         assert "outside the job directory" in result["error"]
 
+    def test_execute_code_runtime_error(
+        self, manager: tuple[Any, MagicMock], jobs_root: Path
+    ) -> None:
+        """A container runtime failure surfaces the runtime's message."""
+        mgr, client = manager
+        client.run_exec.side_effect = LauncherRuntimeError(
+            "runtime_error", "the runtime refused the run"
+        )
+
+        out_dir = jobs_root / JOB_ID / "out"
+        out_dir.mkdir()
+        result = mgr.execute_code(code="print('test')", job_id=JOB_ID, output_dir=out_dir)
+
+        assert result["success"] is False
+        assert "the runtime refused the run" in result["error"]
+
     def test_cleanup_job_containers(self, manager: tuple[Any, MagicMock]) -> None:
         """Each launcher-created container of the job is removed once."""
         mgr, client = manager
@@ -245,12 +261,12 @@ class TestContainerManagerUnit:
 
     def test_check_image_available_true(self, manager: tuple[Any, MagicMock]) -> None:
         mgr, client = manager
-        client.health.return_value = {"docker": True, "images": {"agent": True, "executor": True}}
+        client.health.return_value = {"runtime": True, "images": {"agent": True, "executor": True}}
         assert mgr.check_image_available() is True
 
     def test_check_image_available_false(self, manager: tuple[Any, MagicMock]) -> None:
         mgr, client = manager
-        client.health.return_value = {"docker": True, "images": {"agent": True, "executor": False}}
+        client.health.return_value = {"runtime": True, "images": {"agent": True, "executor": False}}
         assert mgr.check_image_available() is False
 
     def test_check_image_available_launcher_down(self, manager: tuple[Any, MagicMock]) -> None:
@@ -260,7 +276,10 @@ class TestContainerManagerUnit:
 
     def test_is_available_true(self, manager: tuple[Any, MagicMock]) -> None:
         mgr, client = manager
-        client.health.return_value = {"docker": True, "images": {"agent": False, "executor": False}}
+        client.health.return_value = {
+            "runtime": True,
+            "images": {"agent": False, "executor": False},
+        }
         assert mgr.is_available() is True
 
     def test_is_available_false(self, manager: tuple[Any, MagicMock]) -> None:
@@ -448,16 +467,12 @@ class TestGetContainerManager:
 
 
 @pytest.mark.integration
+@pytest.mark.requires_executor_image
 class TestContainerManagerLauncherIntegration:
     """Integration tests against the real launcher process and Docker daemon.
 
     Run with: pytest tests/test_container_manager.py -v -m integration
     """
-
-    @pytest.fixture(autouse=True)
-    def check_docker(self):
-        if problem := executor_image_problem():
-            pytest.skip(problem)
 
     @pytest.fixture
     def jobs_root(self, tmp_path: Path) -> Path:

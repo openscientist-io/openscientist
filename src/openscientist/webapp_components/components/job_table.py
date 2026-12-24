@@ -26,7 +26,8 @@ def render_job_id_slot(field_name: str = "job_id") -> str:
 
 
 def render_status_cell_slot() -> str:
-    """Quasar slot template for a status column with failed-job error tooltip."""
+    """Quasar slot template for a status column with failed-job error tooltip
+    and a queued job's rough wait, whose tooltip explains the wait."""
     return r"""
         <q-td :props="props">
             <div class="row items-center justify-center gap-1 flex-wrap">
@@ -122,6 +123,18 @@ def render_status_cell_slot() -> str:
                 >
                     <span class="row items-center" style="white-space:nowrap;">◎&nbsp;public</span>
                 </q-badge>
+
+                <span
+                    v-if="props.row.queue_note"
+                    class="os-queue-note row items-center gap-1 text-xs text-grey-8 cursor-pointer"
+                    style="white-space:nowrap;"
+                >
+                    <q-icon :name="props.row.queue_wait ? 'schedule' : 'info_outline'" size="14px" />
+                    {{ props.row.queue_wait }}
+                    <q-tooltip max-width="360px" anchor="top middle" self="bottom middle">
+                        <div v-for="line in props.row.queue_note" :key="line">{{ line }}</div>
+                    </q-tooltip>
+                </span>
             </div>
         </q-td>
     """
@@ -144,9 +157,9 @@ def render_question_slot() -> str:
     The cell wraps the full question and clamps it to three lines, because
     Quasar's table cells keep ``white-space: nowrap`` and a long question
     would otherwise push the table past the screen. The tooltip carries the
-    full text, and clicking the question opens the job the way the Job ID
-    badge does, which the table hides on narrow screens. A research plan job
-    is marked as one.
+    question as far as the row holds it, and clicking the question opens the
+    job the way the Job ID badge does, which the table hides on narrow screens.
+    A research plan job is marked as one.
     """
     return r"""
         <q-td :props="props">
@@ -204,7 +217,7 @@ def render_actions_slot_with_delete() -> str:
                     icon="delete"
                     @click="$parent.$emit('delete-job', props.row.job_id)"
                 >
-                    <q-tooltip>Delete job</q-tooltip>
+                    <q-tooltip>{{ ['completed', 'failed', 'cancelled'].includes(props.row.status) ? 'Delete job' : 'End or delete job' }}</q-tooltip>
                 </q-btn>
             </div>
         </q-td>
@@ -215,6 +228,7 @@ def render_job_action_buttons(
     on_share: Callable[[], None | Awaitable[None]] | None = None,
     on_delete: Callable[[], None | Awaitable[None]] | None = None,
     on_notifications: Callable[[], None | Awaitable[None]] | None = None,
+    delete_tooltip: str = "Delete job",
 ) -> None:
     """Render job action buttons (share, delete, notifications) in table-action style.
 
@@ -237,4 +251,4 @@ def render_job_action_buttons(
             with ui.button(icon="delete", on_click=on_delete).props(
                 "round flat dense size=sm color=negative"
             ):
-                ui.tooltip("Delete job")
+                ui.tooltip(delete_tooltip)

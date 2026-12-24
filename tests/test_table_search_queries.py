@@ -12,21 +12,24 @@ from sqlalchemy import Select, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openscientist.admin.approvals import admin_users_query
 from openscientist.admin.orphan_jobs import _orphaned_jobs
 from openscientist.database.models import (
     AdminSettingChange,
     APIKey,
     CostRecord,
     Job,
+    JobShare,
     ReviewToken,
     User,
     UserFeedback,
 )
 from openscientist.database.search import contains
-from openscientist.webapp_components.pages.admin import _admin_users_query, _review_tokens_query
+from openscientist.webapp_components.pages.admin import _review_tokens_query
 from openscientist.webapp_components.pages.api_keys import _api_keys_query
 from openscientist.webapp_components.pages.billing import _cost_records_query, _expenditure_by_user
 from openscientist.webapp_components.pages.feedback_panel import _feedback_query
+from openscientist.webapp_components.pages.jobs_list import _owned_jobs, _shared_jobs
 from openscientist.webapp_components.pages.settings_panel import _history_query
 
 
@@ -90,7 +93,7 @@ async def test_the_users_search_matches_name_or_email_and_hides_the_admin(
     by_email = await _user(db_session, name="Grace", email=f"grace-{marker}@search.test")
     await _user(db_session, name="Unrelated")
 
-    found = await _ids(db_session, _admin_users_query(str(admin.id), marker))
+    found = await _ids(db_session, admin_users_query(marker, "all", exclude=admin.id))
 
     assert found == {by_name.id, by_email.id}
 
@@ -173,10 +176,12 @@ async def test_the_feedback_search_matches_message_or_sender_once_each(
 ) -> None:
     marker = _marker()
     sender = await _user(db_session, name=f"Sender {marker}")
-    from_sender = UserFeedback(user_id=sender.id, message="The page is slow")
-    in_message = UserFeedback(user_id=None, message=f"About {marker}")
-    in_both = UserFeedback(user_id=sender.id, message=f"Again {marker}")
-    db_session.add_all([from_sender, in_message, in_both, UserFeedback(message="Unrelated")])
+    from_sender = UserFeedback(user_id=sender.id, message="The page is slow to load")
+    in_message = UserFeedback(user_id=None, message=f"A message that is about {marker}")
+    in_both = UserFeedback(user_id=sender.id, message=f"Again a message about {marker}")
+    db_session.add_all(
+        [from_sender, in_message, in_both, UserFeedback(message="Unrelated message text")]
+    )
     await db_session.flush()
 
     rows = (await db_session.execute(_feedback_query(marker))).all()
@@ -205,10 +210,40 @@ async def test_the_api_key_search_matches_key_or_owner_for_admins_and_own_keys_o
     assert await _ids(db_session, _api_keys_query(marker, other.id)) == {named_key.id}
 
 
+@pytest.mark.asyncio
+async def test_the_jobs_list_searches_match_id_question_status_or_owner(
+    db_session: AsyncSession,
+) -> None:
+    marker = _marker()
+    owner = await _user(db_session, name=f"Owner {marker}")
+    recipient = await _user(db_session, name="Recipient")
+    by_question = Job(owner_id=owner.id, research_question="x" * 600 + marker.upper())
+    by_owner = Job(owner_id=owner.id, research_question="Unrelated", status="failed")
+    unshared = Job(owner_id=owner.id, research_question=marker)
+    db_session.add_all([by_question, by_owner, unshared])
+    await db_session.flush()
+    db_session.add_all(
+        JobShare(job_id=job.id, shared_with_user_id=recipient.id, permission_level="view")
+        for job in (by_question, by_owner)
+    )
+    await db_session.flush()
+
+    async def matching(statement: Select[tuple[UUID]]) -> set[UUID]:
+        return set((await db_session.scalars(statement)).all())
+
+    assert await matching(_owned_jobs(owner.id, marker)) == {by_question.id, unshared.id}
+    assert await matching(_owned_jobs(owner.id, str(by_owner.id)[-12:])) == {by_owner.id}
+    assert await matching(_owned_jobs(owner.id, "FAIL")) == {by_owner.id}
+    assert await matching(_shared_jobs(recipient.id, marker)) == {by_question.id, by_owner.id}
+    assert await matching(_shared_jobs(recipient.id, "")) == {by_question.id, by_owner.id}
+
+
 SEARCHES_AND_INDEXES = [
     (lambda: _orphaned_jobs("needle"), {"ix_jobs_owner_id"}),
+    (lambda: _owned_jobs(uuid4(), "needle"), {"ix_jobs_owner_id"}),
+    (lambda: _shared_jobs(uuid4(), "needle"), {"ix_job_shares_shared_with_user_id"}),
     (
-        lambda: _admin_users_query(None, "needle"),
+        lambda: admin_users_query("needle", "all"),
         {"ix_users_name_trgm", "ix_users_email_trgm"},
     ),
     (lambda: _cost_records_query("needle"), {"ix_cost_records_search_trgm"}),

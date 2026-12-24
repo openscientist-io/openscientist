@@ -9,15 +9,15 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from sqlalchemy import text, update
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database import get_session_ctx
 from openscientist.database.models import User
 from openscientist.database.rls import set_current_user
 from openscientist.webapp_components.components.notifications import (
-    _fetch_notification_settings,
     _set_notifications_enabled,
+    fetch_notification_settings,
 )
 
 
@@ -58,7 +58,7 @@ async def test_turning_notifications_off_and_on_is_saved(
 
     await _set_notifications_enabled(str(users.alice), False)
     assert not await _ntfy_enabled(test_engine, users.alice)
-    assert await _fetch_notification_settings(str(users.alice)) == (False, None)
+    assert await fetch_notification_settings(str(users.alice)) == (False, None)
 
     await _set_notifications_enabled(str(users.alice), True)
     assert await _ntfy_enabled(test_engine, users.alice)
@@ -77,9 +77,9 @@ async def test_a_user_session_cannot_change_another_users_settings(
 
 @pytest.mark.asyncio
 async def test_a_user_session_cannot_approve_itself(users: _Users) -> None:
-    """The update policy opens the user's own row, so only the column grant
-    keeps the other columns fixed."""
-    with pytest.raises(ProgrammingError, match="permission denied"):
+    """The update policy opens the user's own row, so the approval trigger
+    refuses the change."""
+    with pytest.raises(DBAPIError, match="only admins can change account approval"):
         async with get_session_ctx() as session:
             await set_current_user(session, users.alice)
             await session.execute(

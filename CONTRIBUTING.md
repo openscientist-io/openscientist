@@ -6,11 +6,11 @@
 - Docker
 - [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - The `omp` harness binary, for the tests that run the planner on omp. Install the release `Dockerfile.agent` pins (`OMP_VERSION`, checked against `OMP_SHA256`) onto `PATH`, or point `OPENSCIENTIST_TEST_OMP_BIN` at it. Without it those tests are skipped, and CI fails them instead.
-- The system libraries WeasyPrint renders reports with, the DejaVu font the fallback PDF uses, and Graphviz for report diagrams. uv installs WeasyPrint itself but cannot install these. Without Pango the tests that render a PDF or lay out the page are skipped, and without Graphviz the diagram tests are. CI sets `OPENSCIENTIST_REQUIRE_SYSTEM_TESTS=1`, which fails those tests instead.
+- The system libraries WeasyPrint renders reports with, the DejaVu font report code blocks use, the Noto CJK fonts reports and figures draw Chinese, Japanese and Korean with, and Graphviz for report diagrams. uv installs WeasyPrint itself but cannot install these. Without Pango the tests that render a PDF or lay out the page are skipped, and without Graphviz the diagram tests are. CI sets `OPENSCIENTIST_REQUIRE_SYSTEM_TESTS=1`, which fails those tests instead.
 
 ```bash
 # Debian and Ubuntu, packages taken from Dockerfile.base
-sudo apt-get install libpango-1.0-0 libpangoft2-1.0-0 libpangocairo-1.0-0 libharfbuzz0b libcairo2 libgdk-pixbuf-2.0-0 shared-mime-info fonts-dejavu-core graphviz
+sudo apt-get install libpango-1.0-0 libpangoft2-1.0-0 libpangocairo-1.0-0 libharfbuzz0b libcairo2 libgdk-pixbuf-2.0-0 shared-mime-info fonts-dejavu-core fonts-noto-cjk graphviz
 
 # macOS
 brew install pango graphviz

@@ -12,9 +12,9 @@ from openscientist.agent.factory import agent_class_for_provider_id, get_agent
 from openscientist.artifact_packager import TRANSCRIPT_SUFFIX
 from openscientist.job.agent_error import describe_exception
 from openscientist.orchestrator.discovery import (
-    _BudgetStopError,
-    _check_budget_before_iteration,
+    _before_iteration,
     _finalize_executor,
+    _FinishEarlyError,
     _reached_limit,
     _resolve_primary_data_file,
     _save_transcript,
@@ -148,7 +148,7 @@ async def run_planning_async(job_dir: Path, runtime: dict[str, Any]) -> dict[str
             tool_prefix=tool_prefix,
             skill_budget_chars=skill_budget,
         )
-        await _check_budget_before_iteration(job_id)
+        await _before_iteration(job_id, iteration=1, max_iterations=1)
         submitted, reason, transcript = await _plan_turns(executor, job_id, prompt)
         await _sync_version_metadata(job_id)
         provenance_dir = job_dir / "provenance"
@@ -159,7 +159,7 @@ async def run_planning_async(job_dir: Path, runtime: dict[str, Any]) -> dict[str
         if not await update_job_status(job_dir, "completed", allowed_from=("running",)):
             return _result(job_id, "cancelled")
         return _result(job_id, "completed")
-    except _BudgetStopError as stopped:
+    except _FinishEarlyError as stopped:
         return await _fail(job_dir, stopped.note)
     except Exception as e:
         logger.error("Research planning failed [%s]: %s", get_version_string(), e, exc_info=True)

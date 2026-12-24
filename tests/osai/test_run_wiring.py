@@ -139,7 +139,7 @@ async def run_job(job_dir: Path, run_skills: Skills) -> RunJob:
 async def _prepared(job_dir: Path) -> tuple[dict[str, Any], Any]:
     clear_settings_cache()
     runtime = await _load_runtime_context(job_dir)
-    executor = await _build_and_prepare_executor(job_dir, runtime)
+    executor = await _build_and_prepare_executor(job_dir, runtime, "running")
     await executor.shutdown()
     return runtime, executor
 

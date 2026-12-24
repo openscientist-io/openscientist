@@ -26,7 +26,7 @@ from openscientist.job_manager import JobManager
 from openscientist.webapp_components.pages.jobs_list import jobs_page
 from tests.db_outage import Forwarder
 
-ACTIVE_WARNING = "This job is currently active and will be cancelled before deletion."
+CANCEL_CHOICE = "Cancel without report"
 
 
 @dataclass(frozen=True)
@@ -90,20 +90,19 @@ async def test_a_forged_delete_event_opens_nothing_for_a_job_the_caller_does_not
         client = await browser.open("/")
         for job_id in (delete_world.running_job_id, str(uuid4())):
             await _send_delete_event(client, browser, job_id)
-            await browser.should_not_see("Delete Job")
-            await browser.should_not_see(ACTIVE_WARNING)
+            await browser.should_not_see("End or delete job")
+            await browser.should_not_see(CANCEL_CHOICE)
 
 
 @pytest.mark.asyncio
-async def test_the_owner_still_sees_the_active_job_warning(
+async def test_the_owner_sees_the_active_job_s_choices(
     delete_world: DeleteWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The owner's delete dialog opens and warns that the running job will be
-    cancelled first."""
+    """The owner's bin popup opens with the choices that end the running job."""
     monkeypatch.setattr(web_app._state, "job_manager", JobManager(jobs_dir=tmp_path))
     async with user_simulation(root=jobs_page) as browser:
         browser.http_client.cookies.set("session_token", delete_world.owner_token)
         client = await browser.open("/")
         await _send_delete_event(client, browser, delete_world.running_job_id)
-        await browser.should_see("Delete Job")
-        await browser.should_see(ACTIVE_WARNING)
+        await browser.should_see("End or delete job")
+        await browser.should_see(CANCEL_CHOICE)

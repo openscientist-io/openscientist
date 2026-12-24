@@ -47,11 +47,13 @@ from openscientist.job.repository import (
     get_notification_target,
     list_jobs,
     next_queued_job,
+    request_finish_early,
     set_job_status,
     set_queue_reason,
 )
 from openscientist.job.types import (
     AGENT_TIMEOUT_PREFIX,
+    FINISH_EARLY_STATUSES,
     FailedPhase,
     JobInfo,
     JobKind,
@@ -114,6 +116,18 @@ async def _load_progress(
     except Exception as e:
         logger.warning("Failed to load progress for job %s: %s", job_id, e)
         return default_iterations, default_findings
+
+
+async def _jobs_in(statuses: Collection[JobStatus]) -> list[tuple[str, JobStatus]]:
+    """The id and status of every job in one of ``statuses``, oldest first, read
+    as the admin login."""
+    async with thread_safe_admin_session() as session:
+        result = await session.execute(
+            select(JobModel.id, JobModel.status)
+            .where(JobModel.status.in_([status.value for status in statuses]))
+            .order_by(JobModel.created_at)
+        )
+        return [(str(job_id), JobStatus(status)) for job_id, status in result.tuples()]
 
 
 def _load_progress_from_knowledge_state(
@@ -181,29 +195,29 @@ class JobManager:
     def recover_after_restart(self) -> None:
         """End the jobs whose container the previous web process lost, and start
         the jobs still waiting for a slot. Waits out a lost database connection."""
-        jobs = retry_sync(self._list_operational_jobs, what="listing jobs to recover")
-        for job_info in jobs:
+        jobs = retry_sync(
+            lambda: run_sync(_jobs_in({JobStatus.PENDING, *self.STARTED_STATUSES})),
+            what="listing jobs to recover",
+        )
+        for job_id, status in jobs:
             try:
-                self._recover_job(job_info)
+                self._recover_job(job_id, status)
             except Exception:
-                logger.exception("Could not recover job %s", job_info.job_id)
+                logger.exception("Could not recover job %s", job_id)
         while self._start_next_queued_job():
             pass
 
-    def _recover_job(self, job_info: JobInfo) -> None:
-        job_id = job_info.job_id
+    def _recover_job(self, job_id: str, status: JobStatus) -> None:
         lost_container = self.STARTED_STATUSES
-        if job_info.status == JobStatus.PENDING:
+        if status == JobStatus.PENDING:
             self._update_job_status(
                 job_id, JobStatus.QUEUED, allowed_from={JobStatus.PENDING}, notify=False, retry=True
             )
             return
-        if job_info.status not in lost_container:
-            return
         logger.warning(
             "Cancelling job %s, whose container the restart lost (was %s)",
             job_id,
-            job_info.status.value,
+            status.value,
         )
         self._update_job_status(
             job_id,
@@ -491,15 +505,17 @@ class JobManager:
         if report_only:
             before = self._load_job_info(job_id)
             keeps_report = before is not None and before.status is JobStatus.COMPLETED
-        running_from = (
-            {JobStatus.COMPLETED, JobStatus.FAILED} if report_only else self.WAITING_STATUSES
+        # A regeneration never iterates, so it starts as writing the report and
+        # no stop is accepted for it.
+        started, start_from = (
+            (JobStatus.GENERATING_REPORT, {JobStatus.COMPLETED, JobStatus.FAILED})
+            if report_only
+            else (JobStatus.RUNNING, self.WAITING_STATUSES)
         )
         launched = False
 
         try:
-            if not self._update_job_status(
-                job_id, JobStatus.RUNNING, allowed_from=running_from, retry=True
-            ):
+            if not self._update_job_status(job_id, started, allowed_from=start_from, retry=True):
                 logger.info("Job %s stopped waiting to start, so it is not launched", job_id)
                 return
             launched = True
@@ -519,7 +535,7 @@ class JobManager:
             timeout_seconds = current_admin_settings_sync().agent_timeout_seconds
             timeout_hours = timeout_seconds / 3600
             elapsed = 0
-            last_status = JobStatus.RUNNING
+            last_status = started
             while elapsed < timeout_seconds:
                 time.sleep(poll_interval)
                 elapsed += poll_interval
@@ -765,6 +781,23 @@ class JobManager:
         logger.info("Job %s cancelled", job_id)
         await asyncio.to_thread(self._start_next_queued_job)
 
+    async def finish_early(self, job_id: str, reason: str) -> None:
+        """Ask a job to stop iterating and write its report from the findings so far.
+
+        Its container cuts the current turn, runs the report phase and
+        completes the job with a stop note that opens with ``reason``.
+
+        Raises:
+            ValueError: The job is missing, or cannot finish early, saying why.
+        """
+        if await request_finish_early(job_id, reason):
+            logger.info("Job %s asked to finish early: %s", job_id, reason)
+            return
+        job = await get_job(job_id)
+        if job is None:
+            raise ValueError(f"Job {job_id} not found")
+        raise ValueError(_finish_early_refusal(job))
+
     @staticmethod
     def _stop_container(job_id: str) -> None:
         try:
@@ -863,6 +896,13 @@ class JobManager:
     def _get_active_job_count(self) -> int:
         """Count tracked jobs, including those paused for feedback, which keep their container."""
         return len(self._running_jobs)
+
+    def busy_job_ids(self) -> frozenset[str]:
+        """The jobs holding a slot, which each pick counts and skips.
+
+        Read without the lock, which a pick holds across database calls, so an
+        event loop calling this never waits on one."""
+        return frozenset(self._running_jobs)
 
     async def get_job_summary(self) -> dict[str, Any]:
         """Get a summary of all jobs, without user filtering."""
@@ -1086,6 +1126,20 @@ async def run_budget_queue_recheck(
                 await asyncio.to_thread(manager._start_next_queued_job)
         except Exception as e:
             logger.warning("Budget queue re-check failed: %s", e)
+
+
+def _finish_early_refusal(job: JobModel) -> str:
+    """Why ``job`` cannot be asked to stop iterating and write its report."""
+    if job.kind == JobKind.PLAN:
+        return "A research plan does not produce a report."
+    status = JobStatus(job.status)
+    if status is JobStatus.GENERATING_REPORT:
+        return "This job is already writing its report."
+    if status in FINISH_EARLY_STATUSES:
+        return "This job is already stopping to write its report."
+    if status in JobManager.WAITING_STATUSES:
+        return "This job has not started, so it has no findings to report yet."
+    return "This job has already ended."
 
 
 def main() -> None:

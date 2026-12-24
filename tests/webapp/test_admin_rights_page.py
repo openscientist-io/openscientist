@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -60,6 +62,14 @@ def _row(browser: SimulatedBrowser, user_id: UUID) -> dict[str, Any]:
     return row
 
 
+async def _admin_flag_once(browser: SimulatedBrowser, user_id: UUID, expected: bool) -> None:
+    """Wait for the row of ``user_id`` to show ``expected``, as the table reloads after the notice."""
+    deadline = time.monotonic() + 5
+    while _row(browser, user_id)["is_admin"] is not expected:
+        assert time.monotonic() < deadline, f"the row still shows {_row(browser, user_id)}"
+        await asyncio.sleep(0.02)
+
+
 async def _granter(test_engine: AsyncEngine, user_id: UUID) -> list[UUID | None]:
     async with AsyncSession(test_engine) as db:
         rows = await db.execute(
@@ -91,8 +101,7 @@ async def test_an_admin_makes_another_user_an_admin_after_confirming(
         assert await _granter(test_engine, staff.carol) == []
         browser.find(kind=ui.button, content="Make admin").click()
         await browser.should_see("User is now an admin", retries=50)
-        await browser.should_see(kind=ui.table, retries=50)
-        assert _row(browser, staff.carol)["is_admin"] is True
+        await _admin_flag_once(browser, staff.carol, True)
     assert await _granter(test_engine, staff.carol) == [staff.admin]
 
 
@@ -108,8 +117,7 @@ async def test_an_admin_removes_another_admins_rights_after_confirming(
         await browser.should_see('Remove the admin rights of "Bob"?')
         browser.find(kind=ui.button, content="Remove admin").click()
         await browser.should_see("User is no longer an admin", retries=50)
-        await browser.should_see(kind=ui.table, retries=50)
-        assert _row(browser, staff.bob)["is_admin"] is False
+        await _admin_flag_once(browser, staff.bob, False)
     assert await _granter(test_engine, staff.bob) == []
 
 

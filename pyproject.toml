@@ -60,8 +60,7 @@ dependencies = [
     "azure-identity>=1.15.0",  # Azure Foundry authentication
     "azure-mgmt-costmanagement>=4.0.0",  # Azure Foundry cost tracking
 
-    # PDF generation (lightweight, pure Python — fallback)
-    "fpdf2>=2.8.8",
+    # Report markdown rendering
     "markdown>=3.5.0",
 
     # PDF generation (WeasyPrint — primary, requires system libs)
@@ -187,6 +186,8 @@ markers = [
     "requires_docker_compose: runs the real docker compose (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_docker: starts a container of its own (skipped without Docker, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_omp: runs the real omp harness binary (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
+    "requires_base_image: builds an image from openscientist-base:latest (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
+    "requires_executor_image: runs the launcher with this checkout's executor image (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
 ]
 
 [dependency-groups]
@@ -202,7 +203,6 @@ dev = [
     "pandas-stubs>=3.0.0",
     "types-seaborn>=0.13.0",
     "types-openpyxl>=3.1.0",
-    "types-fpdf2>=2.7.0",
     "types-docker>=7.0.0",
     "types-PyYAML>=6.0",
     "pre-commit>=3.5.0",

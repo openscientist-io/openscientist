@@ -12,11 +12,11 @@ import pytest
 import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth.middleware import _store_authenticated_user, validate_session
-from openscientist.database.models import Session, Skill, User
+from openscientist.database.models import Session, Skill, SkillSource, User
 from openscientist.webapp_components.pages.skill_detail import skill_detail_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
@@ -93,3 +93,36 @@ async def test_the_first_html_already_says_the_skill_failed_to_load(
 
     _, sent = await served_page(skill_reader["token"], build_without_database, _labels)
     assert "Failed to load skill" in sent
+
+
+@pytest.mark.asyncio
+async def test_a_reader_sees_the_source_a_skill_was_synced_from(
+    database: Forwarder,
+    skill_reader: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        source = SkillSource(source_type="github", name="Lab skills")
+        db.add(source)
+        await db.flush()
+        skill = await db.scalar(
+            select(Skill).where(
+                Skill.category == skill_reader["category"], Skill.slug == skill_reader["slug"]
+            )
+        )
+        assert skill is not None
+        skill.source_id = source.id
+        await db.commit()
+    try:
+
+        async def build() -> None:
+            await skill_detail_page(skill_reader["category"], skill_reader["slug"])
+
+        _, sent = await served_page(skill_reader["token"], build, _labels)
+        assert {"Lab skills", "github"} <= set(sent)
+        assert "Built-in" not in sent
+    finally:
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(SkillSource).where(SkillSource.id == source.id))
+            await db.commit()

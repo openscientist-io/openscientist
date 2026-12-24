@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openscientist.database.models import Administrator
+from openscientist.database.models import Administrator, User
 from openscientist.database.models.administrator import NOT_AN_ADMIN_SQLSTATE
 from openscientist.database.session import thread_safe_user_session
 
@@ -30,15 +30,25 @@ async def _is_admin(session: AsyncSession) -> bool:
     return bool(await session.scalar(select(func.current_user_is_admin())))
 
 
+async def lock_admin_rights(session: AsyncSession) -> None:
+    """Wait for the transaction lock the admin rights and approval triggers
+    take, so a check of the actor that follows sees every change before it."""
+    await session.execute(select(func.pg_advisory_xact_lock(func.hashtext("administrators"))))
+
+
 async def grant_admin(actor_id: UUID, user_id: UUID) -> tuple[bool, str]:
-    """Make ``user_id`` an admin, recorded as granted by ``actor_id``.
+    """Make ``user_id`` an admin, recorded as granted by ``actor_id``, unless
+    an admin rejected the account.
 
     Returns:
         Tuple of (success, message)
     """
     async with thread_safe_user_session(actor_id) as session:
+        await lock_admin_rights(session)
         if not await _is_admin(session):
             return False, _NOT_AN_ADMIN
+        if await session.scalar(select(User.rejected_at).where(User.id == user_id)) is not None:
+            return False, "Approve the account before granting it admin rights"
         try:
             granted = await session.scalar(
                 insert(Administrator)

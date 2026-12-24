@@ -1,8 +1,8 @@
 """Job detail page shell: context, notices and tab wiring."""
 
 import logging
-from dataclasses import replace
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
@@ -10,11 +10,13 @@ from sqlalchemy import select
 
 from openscientist.admin_settings import costs_visible, hide_cost_amounts
 from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
+from openscientist.database.models.job import Job as JobModel
 from openscientist.job.repository import get_job, get_share_permission
 from openscientist.job.types import JobInfo, JobKind, JobStatus
 from openscientist.osai.plan import RunBrief, read_brief
 from openscientist.webapp_components.components.banners import render_error_card
 from openscientist.webapp_components.components.dialogs import (
+    PreparedDialog,
     render_delete_dialog,
     render_share_dialog,
 )
@@ -46,6 +48,9 @@ from openscientist.webapp_components.pages.job_detail.timeline import (
     _StatsModel,
 )
 
+if TYPE_CHECKING:
+    from openscientist.job_manager import JobManager
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,7 +59,7 @@ def _render_job_not_found() -> None:
     ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs"))
 
 
-async def _load_db_job_for_user(job_id: str, user_id: str) -> Any:
+async def _load_db_job_for_user(job_id: str, user_id: str) -> JobModel | None:
     try:
         return await get_job(job_id, user_id=UUID(user_id))
     except ValueError:
@@ -70,7 +75,7 @@ async def _load_db_job_for_user(job_id: str, user_id: str) -> Any:
 
 
 async def _resolve_job_permissions(
-    job_id: str, user_id: str, db_job: Any
+    job_id: str, user_id: str, db_job: JobModel
 ) -> tuple[bool, bool, bool]:
     """Whether the caller is the owner, may edit through a share, and reads the
     job as its owner or through a share rather than only because it is public.
@@ -105,7 +110,7 @@ async def _owner_name(job_id: str, is_owner: bool) -> str | None:
 
 
 async def _plan_context(
-    db_job: Any, user_id: str, direct_access: bool
+    db_job: JobModel, user_id: str, direct_access: bool
 ) -> tuple[RunBrief | None, str | None]:
     """The run's role in its plan and the plan job to link to. A reader who
     sees the run only because it is public gets neither, and the link shows
@@ -120,7 +125,7 @@ async def _plan_context(
     return brief, str(parent) if visible is not None else None
 
 
-def _job_page_title(job_info: Any) -> str:
+def _job_page_title(job_info: JobInfo) -> str:
     page_title: str = job_info.short_title or job_info.research_question[:50]
     if len(job_info.research_question) > 50 and not job_info.short_title:
         page_title += "..."
@@ -140,17 +145,31 @@ def _initial_job_state(
     }
 
 
+@dataclass(frozen=True)
+class _PageDialogs:
+    """The job page's dialogs, the owner's actions None for anyone else."""
+
+    share: PreparedDialog | None
+    delete: PreparedDialog | None
+    notifications: ui.dialog
+
+
 def _create_page_dialogs(
-    job_id: str, job_manager: Any, user_id: str, is_owner: bool
-) -> tuple[Any, Any, Any]:
-    share_dialog = render_share_dialog(job_id) if is_owner else None
-    delete_dialog = (
-        render_delete_dialog(job_id, job_manager, on_deleted=lambda: ui.navigate.to("/jobs"))
-        if is_owner
-        else None
+    job_id: str, job_manager: "JobManager", user_id: str, is_owner: bool
+) -> _PageDialogs:
+    notifications = render_notifications_dialog(job_id, user_id)
+    if not is_owner:
+        return _PageDialogs(share=None, delete=None, notifications=notifications)
+    return _PageDialogs(
+        share=render_share_dialog(job_id),
+        delete=render_delete_dialog(
+            job_id,
+            job_manager,
+            on_deleted=lambda: ui.navigate.to("/jobs"),
+            on_ended=lambda: ui.navigate.to(f"/job/{job_id}"),
+        ),
+        notifications=notifications,
     )
-    notifications_dialog = render_notifications_dialog(job_id, user_id)
-    return share_dialog, delete_dialog, notifications_dialog
 
 
 async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
@@ -180,12 +199,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
     show_costs = await costs_visible(is_current_user_admin())
     attachments = await _load_attachments(job_id, user_id) if direct_access else []
     run_brief, plan_job_id = await _plan_context(db_job, user_id, direct_access)
-    share_dialog, delete_dialog, notifications_dialog = _create_page_dialogs(
-        job_id,
-        job_manager,
-        user_id,
-        is_owner,
-    )
+    dialogs = _create_page_dialogs(job_id, job_manager, user_id, is_owner)
 
     return _JobDetailContext(
         job_id=job_id,
@@ -207,9 +221,9 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
             _stats_model(job_info, ks_data, spend if direct_access else None, show_costs),
             snapshot,
         ),
-        share_dialog=share_dialog,
-        delete_dialog=delete_dialog,
-        notifications_dialog=notifications_dialog,
+        share_dialog=dialogs.share,
+        delete_dialog=dialogs.delete,
+        notifications_dialog=dialogs.notifications,
         attachments=attachments,
         run_brief=run_brief,
         plan_job_id=plan_job_id,
@@ -229,12 +243,12 @@ def _render_ks_loading_notice(ks_load_error: str) -> None:
 
 
 def _render_job_status_notices(context: _JobDetailContext) -> None:
-    if context.job_info.status == JobStatus.FAILED and context.job_info.error:
-        job_info = context.job_info
-        if not context.show_costs:
-            job_info = replace(job_info, error=hide_cost_amounts(job_info.error))
-        error_info = get_user_friendly_error(job_info.error)
-        render_error_card(error_info, job_info, context.job_dir)
+    job_info = context.job_info
+    if job_info.status == JobStatus.FAILED and job_info.error:
+        error = job_info.error if context.show_costs else hide_cost_amounts(job_info.error)
+        if error:
+            error_info = get_user_friendly_error(error)
+            render_error_card(error_info, replace(job_info, error=error), context.job_dir)
     _render_report_regeneration_notices(context)
     if context.job_info.status == JobStatus.CANCELLED:
         _render_cancelled_notice(context.job_info)

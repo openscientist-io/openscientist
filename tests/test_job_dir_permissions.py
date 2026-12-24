@@ -199,6 +199,7 @@ class TestDockerfileIdentityDrift:
 
 
 @pytest.mark.integration
+@pytest.mark.requires_base_image
 class TestJobTreeAccessInContainers:
     """A job tree set up by the real create_job, seen from the real container
     users. The agent writes, the executor reads and writes its own slice, and
@@ -223,14 +224,6 @@ class TestJobTreeAccessInContainers:
     @pytest.fixture(scope="class")
     def agent_image(self, docker_client):
         import docker
-
-        try:
-            docker_client.images.get("openscientist-base:latest")
-        except docker.errors.ImageNotFound:
-            pytest.skip(
-                "Base image 'openscientist-base:latest' not built. "
-                "Build it before running integration tests."
-            )
 
         tag = f"openscientist-job-perms-test:{uuid4().hex[:12]}"
         try:
@@ -261,14 +254,6 @@ class TestJobTreeAccessInContainers:
         checkouts of this repository rebuild that tag with their own
         Dockerfile."""
         import docker
-
-        try:
-            docker_client.images.get("openscientist-base:latest")
-        except docker.errors.ImageNotFound:
-            pytest.skip(
-                "Base image 'openscientist-base:latest' not built. "
-                "Build it before running integration tests."
-            )
 
         tag = f"openscientist-executor-perms-test:{uuid4().hex[:12]}"
         try:

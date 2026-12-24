@@ -20,6 +20,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import User, UserFeedback
+from openscientist.database.models.user_feedback import FEEDBACK_MAX_LENGTH, FEEDBACK_MIN_LENGTH
 from openscientist.database.session import thread_safe_user_session
 from openscientist.webapp_components.components.feedback import (
     FeedbackLimitReachedError,
@@ -72,7 +73,9 @@ async def _add_sent(test_engine: AsyncEngine, user_id: UUID, count: int, age_hou
     created_at = datetime.now(UTC) - timedelta(hours=age_hours)
     async with AsyncSession(test_engine) as session:
         session.add_all(
-            UserFeedback(user_id=user_id, message=f"Earlier {n}", created_at=created_at)
+            UserFeedback(
+                user_id=user_id, message=f"Earlier message number {n}", created_at=created_at
+            )
             for n in range(count)
         )
         await session.commit()
@@ -83,9 +86,9 @@ async def test_a_sender_is_refused_after_ten_messages_in_a_day(
     users: _Users, test_engine: AsyncEngine
 ) -> None:
     for n in range(10):
-        await submit_feedback(users.alice, f"Message {n}")
+        await submit_feedback(users.alice, f"Message number {n} for today")
     with pytest.raises(FeedbackLimitReachedError):
-        await submit_feedback(users.alice, "One too many")
+        await submit_feedback(users.alice, "One message too many for today")
 
     assert len(await _feedback_of(test_engine, users.alice)) == 10
     await submit_feedback(users.bob, "Bob has his own allowance")
@@ -97,7 +100,7 @@ async def test_messages_older_than_a_day_leave_the_allowance(
 ) -> None:
     await _add_sent(test_engine, users.alice, 10, age_hours=25)
 
-    await submit_feedback(users.alice, "A new day")
+    await submit_feedback(users.alice, "A new day, a new message")
 
     assert len(await _feedback_of(test_engine, users.alice)) == 11
 
@@ -109,7 +112,7 @@ async def test_concurrent_sends_stop_at_the_daily_limit(
     await _add_sent(test_engine, users.alice, 8, age_hours=1)
 
     outcomes = await asyncio.gather(
-        *(submit_feedback(users.alice, f"Burst {n}") for n in range(5)),
+        *(submit_feedback(users.alice, f"Burst message number {n}") for n in range(5)),
         return_exceptions=True,
     )
 
@@ -137,7 +140,7 @@ async def test_a_user_cannot_send_feedback_in_someone_elses_name(
     with pytest.raises(DBAPIError):
         async with thread_safe_user_session(users.alice) as session:
             await session.execute(
-                insert(UserFeedback).values(user_id=users.bob, message="Not from Bob")
+                insert(UserFeedback).values(user_id=users.bob, message="Not from Bob, from Alice")
             )
             await session.commit()
     assert await _feedback_of(test_engine, users.bob) == []
@@ -151,7 +154,9 @@ async def test_a_user_cannot_send_feedback_already_marked_read(
         async with thread_safe_user_session(users.alice) as session:
             await session.execute(
                 insert(UserFeedback).values(
-                    user_id=users.alice, message="Hidden", read_at=datetime.now(UTC)
+                    user_id=users.alice,
+                    message="Hidden and already read",
+                    read_at=datetime.now(UTC),
                 )
             )
             await session.commit()
@@ -160,7 +165,7 @@ async def test_a_user_cannot_send_feedback_already_marked_read(
 
 @pytest.mark.asyncio
 async def test_a_user_session_can_neither_read_nor_mark_any_feedback(users: _Users) -> None:
-    await submit_feedback(users.alice, "Mine")
+    await submit_feedback(users.alice, "Mine and nobody else's")
     with pytest.raises(DBAPIError):
         async with thread_safe_user_session(users.alice) as session:
             await session.execute(select(UserFeedback.message))
@@ -171,8 +176,10 @@ async def test_a_user_session_can_neither_read_nor_mark_any_feedback(users: _Use
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("message", ["", "x" * 5001])
-async def test_the_database_refuses_an_empty_or_overlong_message(
+@pytest.mark.parametrize(
+    "message", ["", "x" * (FEEDBACK_MIN_LENGTH - 1), "x" * (FEEDBACK_MAX_LENGTH + 1)]
+)
+async def test_the_database_refuses_an_empty_short_or_overlong_message(
     users: _Users, message: str
 ) -> None:
     with pytest.raises(DBAPIError):
@@ -199,16 +206,16 @@ async def test_the_admin_list_puts_unread_feedback_first_and_newest_first(
     db_session: AsyncSession, test_user: User
 ) -> None:
     await db_session.execute(delete(UserFeedback))
-    await _add(db_session, test_user.id, "old unread", 3, read=False)
-    await _add(db_session, test_user.id, "newest but read", 1, read=True)
+    await _add(db_session, test_user.id, "old unread message here", 3, read=False)
+    await _add(db_session, test_user.id, "newest message but read", 1, read=True)
     await _add(db_session, None, "new unread from a deleted user", 2, read=False)
 
     entries = await list_feedback(db_session, offset=0, limit=20)
 
     assert [(entry.feedback.message, entry.sender) for entry in entries] == [
         ("new unread from a deleted user", None),
-        ("old unread", test_user),
-        ("newest but read", test_user),
+        ("old unread message here", test_user),
+        ("newest message but read", test_user),
     ]
 
 
