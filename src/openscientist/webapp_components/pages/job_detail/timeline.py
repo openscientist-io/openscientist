@@ -1,7 +1,10 @@
 """Research Log tab: stats badges, timeline content and polling."""
 
 from collections.abc import Callable
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from nicegui import ui
 from nicegui.functions.refreshable import refreshable
@@ -10,6 +13,7 @@ from openscientist.admin_settings import costs_visible, hide_cost_amounts
 from openscientist.agent.factory import agent_class_for_provider_id
 from openscientist.auth import is_current_user_admin
 from openscientist.budget import format_spend
+from openscientist.job.repository import get_job, get_share_permission
 from openscientist.job.types import FINISH_EARLY_STATUSES, JobInfo, JobStatus
 from openscientist.run_environment import run_environment_text
 from openscientist.webapp_components.components.common import (
@@ -27,17 +31,19 @@ from openscientist.webapp_components.pages.job_detail.common import (
     _PageSnapshot,
     _render_access_lost,
 )
-from openscientist.webapp_components.pages.job_detail.feedback import _refresh_feedback_panel
+from openscientist.webapp_components.pages.job_detail.feedback import _render_feedback_panel
 from openscientist.webapp_components.pages.job_detail.iterations import ITERATION_STYLES, _Timeline
+from openscientist.webapp_components.pages.job_detail.progress import job_progress
 from openscientist.webapp_components.pages.job_detail.prompt import render_research_question
 from openscientist.webapp_components.pages.job_detail.queue import render_queue_panel
 from openscientist.webapp_components.utils import (
     is_client_connected,
     session_checked_timer,
 )
+from openscientist.webapp_components.utils.permissions import revalidate_admin_session
 
 #: The stats card's rendered values, its badges and the live status line.
-_StatsModel = tuple[tuple[tuple[str, str | int, str], ...], str | None]
+_StatsModel = tuple[tuple[tuple[str, str | int, str], ...], str | None, str | None]
 
 
 def _provider_display_name(provider_id: str) -> str:
@@ -135,9 +141,52 @@ def _status_line_for(latest_job: JobInfo, latest_ks: dict[str, Any] | None) -> s
     """
     if latest_job.status == JobStatus.GENERATING_REPORT:
         return "Generating report..."
-    if latest_job.status == JobStatus.RUNNING and latest_ks:
+    if latest_job.status == JobStatus.RUNNING and not latest_job.stop_request and latest_ks:
         return latest_ks.get("agent_status")
     return None
+
+
+def _update_time(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%d %b %Y, %H:%M:%S UTC")
+
+
+def _render_progress(context: _JobDetailContext) -> None:
+    job = context.job_info
+    snapshot: _PageSnapshot = context.state["snapshot"]
+    progress = job_progress(
+        job,
+        context.ks_data,
+        current_iteration=snapshot.job.current_iteration,
+        can_edit=context.can_edit,
+        show_costs=context.show_costs and context.direct_access,
+    )
+    with ui.card().classes("w-full gap-3").props('aria-label="Job progress"'):
+        with ui.row().classes("w-full items-center gap-2"):
+            ui.badge(
+                job.status.value.replace("_", " "), color=STATUS_COLORS.get(job.status, "gray")
+            ).props("outline").classes("px-2 py-1 capitalize")
+            if context.direct_access and context.show_costs:
+                ui.label(f"Spent {format_spend(context.spend)}").classes("text-xs text-gray-600")
+            ui.space()
+            ui.label(f"Last updated {_update_time(snapshot.last_update)}").classes(
+                "text-xs text-gray-600"
+            )
+        with (
+            ui.element("div")
+            .classes(
+                "w-full grid grid-cols-1 sm:grid-cols-[8rem_1fr] gap-x-3 gap-y-2 items-baseline"
+            )
+            .props('aria-live="polite"')
+        ):
+            for label, value, icon in (
+                ("So far", progress.so_far, "history"),
+                ("Doing now", progress.doing_now, "adjust"),
+                ("Coming next", progress.coming_next, "arrow_forward"),
+            ):
+                with ui.row().classes("items-center gap-2 text-cyan-800 text-sm font-medium"):
+                    ui.icon(icon).classes("text-base")
+                    ui.label(label)
+                ui.label(value).classes("min-w-0 break-words text-gray-900")
 
 
 def _render_job_stats_content(context: _JobDetailContext) -> None:
@@ -169,6 +218,10 @@ def _render_job_stats_content(context: _JobDetailContext) -> None:
     if status_line:
         with ui.element("div").classes("mt-2"):
             render_thinking_status(status_line)
+            if latest_job.status is JobStatus.RUNNING and latest_ks:
+                stamp = latest_ks.get("agent_status_updated_at")
+                when = _update_time(datetime.fromisoformat(stamp)) if stamp else "time unknown"
+                ui.label(f"Last agent message · {when}").classes("text-xs text-gray-600")
 
 
 _ENDED = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
@@ -222,28 +275,11 @@ def _stats_model(
     refreshes when a badge or the status line would actually change."""
     lit_count = len(latest_ks.get("literature", [])) if latest_ks else 0
     hyp_count = len(latest_ks.get("hypotheses", [])) if latest_ks else 0
-    return tuple(
-        _stats_badges(latest_job, lit_count, hyp_count, spend, show_costs)
-    ), _status_line_for(latest_job, latest_ks)
-
-
-def _reload_required_statuses() -> list[JobStatus]:
-    return [
-        JobStatus.COMPLETED,
-        JobStatus.FAILED,
-        JobStatus.CANCELLED,
-        JobStatus.AWAITING_FEEDBACK,
-    ]
-
-
-def _polling_statuses() -> list[JobStatus]:
-    return [
-        JobStatus.PENDING,
-        JobStatus.RUNNING,
-        JobStatus.QUEUED,
-        JobStatus.AWAITING_FEEDBACK,
-        JobStatus.GENERATING_REPORT,
-    ]
+    return (
+        tuple(_stats_badges(latest_job, lit_count, hyp_count, spend, show_costs)),
+        _status_line_for(latest_job, latest_ks),
+        latest_ks.get("agent_status_updated_at") if latest_ks else None,
+    )
 
 
 def _stop_status_poll(stats_timer_holder: dict[str, ui.timer | None]) -> None:
@@ -287,6 +323,30 @@ async def _check_and_refresh(
     timeline: _Timeline,
     stats_timer_holder: dict[str, ui.timer | None],
 ) -> None:
+    permissions_changed = is_current_user_admin() and not await revalidate_admin_session()
+    if not context.is_owner:
+        share = await get_share_permission(context.job_id, UUID(context.user_id))
+        permissions_changed |= (share == "edit", share is not None) != (
+            context.can_edit,
+            context.direct_access,
+        )
+    if permissions_changed:
+        _stop_status_poll(stats_timer_holder)
+        ui.context.client.content.clear()
+        ui.navigate.to(f"/job/{context.job_id}")
+        return
+
+    if context.job_info.status in _ENDED and not context.ks_load_error:
+        job = await get_job(context.job_id, user_id=UUID(context.user_id))
+        if job is None:
+            _handle_access_lost_during_poll(context, stats_timer_holder)
+        elif job.status != context.job_info.status:
+            _stop_status_poll(stats_timer_holder)
+            ui.navigate.to(f"/job/{context.job_id}")
+        else:
+            await _refresh_cost_visibility(context, render_job_stats)
+        return
+
     probe = await _page_snapshot(context.job_id, context.user_id, context.job_dir)
     if probe is None:
         _handle_access_lost_during_poll(context, stats_timer_holder)
@@ -294,22 +354,40 @@ async def _check_and_refresh(
     db_job, snapshot = probe
     await _refresh_cost_visibility(context, render_job_stats)
 
-    old_snapshot: _PageSnapshot | None = context.state["snapshot"]
-    if snapshot == old_snapshot:
+    old_snapshot: _PageSnapshot = context.state["snapshot"]
+    if snapshot == old_snapshot and not context.ks_load_error:
         return
 
-    if snapshot.job.status in _reload_required_statuses():
-        context.state["status"] = snapshot.job.status
+    status = snapshot.job.status
+    previous = context.job_info.status
+    # Rebuild the feedback form on entry and remove it when another client resumes.
+    if (
+        (status in _ENDED and status != previous)
+        or (status != previous and JobStatus.AWAITING_FEEDBACK in (previous, status))
+        or (
+            status == JobStatus.AWAITING_FEEDBACK
+            and (
+                snapshot.job.current_iteration != old_snapshot.job.current_iteration
+                or snapshot.job.stop_request != old_snapshot.job.stop_request
+            )
+        )
+    ):
         _stop_status_poll(stats_timer_holder)
         ui.navigate.to(f"/job/{context.job_id}")
         return
 
-    if snapshot.job.status != context.state["status"]:
-        context.state["status"] = snapshot.job.status
-
-    latest_ks, action_counts, _ = await _load_knowledge_state(context.job_id, context.user_id)
-    if latest_ks is None:
+    latest_ks, action_counts, error = await _load_knowledge_state(context.job_id, context.user_id)
+    if context.ks_load_error and not error:
+        _stop_status_poll(stats_timer_holder)
+        ui.navigate.to(f"/job/{context.job_id}")
         return
+    if error and not context.ks_load_error:
+        context.ks_load_error = error
+        context.state["refresh_notices"]()
+    if latest_ks is None:
+        latest_ks = context.ks_data
+    else:
+        context.action_counts = action_counts
 
     iters, findings = _derive_progress_from_ks(
         latest_ks, snapshot.job.status, snapshot.job.current_iteration
@@ -318,8 +396,8 @@ async def _check_and_refresh(
 
     # Update context before calling .refresh() so refreshables read fresh data
     context.ks_data = latest_ks
-    context.action_counts = action_counts
     context.job_info = latest_job
+    context.state["status"] = status
     context.spend = snapshot.job.spend
 
     stats_model = _stats_model(
@@ -332,11 +410,14 @@ async def _check_and_refresh(
         context.state["stats_model"] = stats_model
         render_job_stats.refresh()
 
-    await timeline.update(old_snapshot, snapshot)
+    if not error:
+        await timeline.update(old_snapshot, snapshot)
     context.state["snapshot"] = snapshot
 
 
-async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]:
+async def _render_timeline_tab(
+    context: _JobDetailContext, progress_pane: ui.element | None = None
+) -> Callable[[], None]:
     ui.add_head_html(ITERATION_STYLES)
     ui.add_head_html(ACTION_STYLES)
 
@@ -344,38 +425,42 @@ async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]
     def render_job_stats() -> None:
         _render_job_stats_content(context)
 
-    async def refresh_cost_visibility() -> None:
-        await _refresh_cost_visibility(context, render_job_stats)
+    @ui.refreshable
+    def render_progress() -> None:
+        _render_progress(context)
+
+    with progress_pane if progress_pane is not None else nullcontext():
+        _render_research_question_card(context)
+        if progress_pane is not None:
+            render_progress()
+        start_queue_polling = await render_queue_panel(context)
+        _render_feedback_panel(
+            latest_job=context.job_info,
+            job_id=context.job_id,
+            user_id=context.user_id,
+            can_edit=context.can_edit,
+            job_dir=context.job_dir,
+        )
 
     render_job_stats()
-    start_queue_polling = await render_queue_panel(context)
-    _render_research_question_card(context)
     ui.label("Investigation Timeline").classes("text-h6 font-bold mb-2")
     timeline = _Timeline(context)
     timeline.build_initial()
 
-    feedback_container = ui.column().classes("w-full")
-    await _refresh_feedback_panel(
-        feedback_container=feedback_container,
-        job_manager=context.job_manager,
-        job_id=context.job_id,
-        user_id=context.user_id,
-        can_edit=context.can_edit,
-        job_dir=context.job_dir,
-        ks_data=context.ks_data,
-    )
-
     stats_timer_holder: dict[str, ui.timer | None] = {"timer": None}
 
     async def check_and_refresh() -> None:
+        before = context.state["snapshot"], context.state["stats_model"], context.show_costs
         await _check_and_refresh(context, render_job_stats, timeline, stats_timer_holder)
+        if progress_pane is not None and before != (
+            context.state["snapshot"],
+            context.state["stats_model"],
+            context.show_costs,
+        ):
+            render_progress.refresh()
 
     def start_polling() -> None:
-        if context.job_info.status in _polling_statuses():
-            callback = check_and_refresh
-        else:
-            callback = refresh_cost_visibility
-        stats_timer_holder["timer"] = session_checked_timer(2.0, callback, context.user_id)
+        stats_timer_holder["timer"] = session_checked_timer(2.0, check_and_refresh, context.user_id)
         start_queue_polling()
 
     return start_polling

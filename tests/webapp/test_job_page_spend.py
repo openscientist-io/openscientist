@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -29,7 +29,7 @@ from openscientist.database.models import (
     Session,
     User,
 )
-from openscientist.job.types import JobStatus
+from openscientist.job_manager import JobManager
 from openscientist.webapp_components.pages.job_detail import job_detail_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage, WireMessage, drain_outbox
@@ -198,15 +198,8 @@ async def public_spend_job(test_engine: AsyncEngine) -> AsyncIterator[dict[str, 
 
 
 @pytest.fixture(autouse=True)
-def _job_manager(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """The page reads the job directory and the latest job from the job manager."""
-
-    async def get_job(job_id: str) -> SimpleNamespace:
-        return SimpleNamespace(status=JobStatus.RUNNING)
-
-    monkeypatch.setattr(
-        web_app._state, "job_manager", SimpleNamespace(jobs_dir=tmp_path, get_job=get_job)
-    )
+def _job_manager(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(web_app._state, "job_manager", JobManager(jobs_dir=tmp_path))
 
 
 _SPEND_BADGE = re.compile(r"^Spend: (.+)$")
@@ -363,6 +356,42 @@ async def test_a_public_reader_sees_no_spend_badge(
     ]
     assert questions, "the public reader never saw the job page"
     assert _spend_badge(client) is None
+    assert not any(
+        isinstance(e, ui.label) and e.text.startswith("Spent ") for e in client.elements.values()
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["running", "completed"])
+async def test_losing_a_share_clears_the_open_summary(
+    database: Forwarder,
+    shared_spend_job: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+    wire_recorder: list[WireMessage],
+    status: str,
+) -> None:
+    job_id = shared_spend_job["job_id"]
+    async with AsyncSession(test_engine) as db:
+        job = await db.get(Job, UUID(job_id))
+        assert job is not None
+        job.status = status
+        await db.commit()
+    client = await _build(served_page, shared_spend_job["recipient_token"], job_id)
+    timer = _timer(client)
+    assert any(
+        isinstance(e, ui.label) and e.text == "Spent $0.50" for e in client.elements.values()
+    )
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(JobShare).where(JobShare.job_id == UUID(job_id)))
+        await db.commit()
+    await _tick(client, timer, wire_recorder)
+    assert not timer.active
+    assert _spend_badge(client) is None
+    assert not any(
+        isinstance(e, ui.label) and e.text in {"Doing now", "Spent $0.50"}
+        for e in client.elements.values()
+    )
 
 
 @pytest.mark.asyncio
@@ -393,6 +422,13 @@ async def test_runtime_cost_visibility_refreshes_unchanged_jobs(
                 await session.commit()
             await _tick(client, _timer(client), wire_recorder)
             assert _spend_badge(client) == ("$1.23" if show_costs else None)
+            assert (
+                any(
+                    isinstance(e, ui.label) and e.text == "Spent $1.23"
+                    for e in client.elements.values()
+                )
+                is show_costs
+            )
     finally:
         async with AsyncSession(test_engine) as session:
             await session.execute(update(AdminSettings).values(show_job_costs=True))
@@ -406,6 +442,7 @@ async def test_initial_spend_visibility_respects_admin_override(
     spend_job: dict[str, str],
     served_page: ServedPage,
     test_engine: AsyncEngine,
+    wire_recorder: list[WireMessage],
     is_admin: bool,
 ) -> None:
     from sqlalchemy import select, update
@@ -424,6 +461,14 @@ async def test_initial_spend_visibility_respects_admin_override(
             await session.commit()
         client = await _build(served_page, spend_job["owner_token"], spend_job["job_id"])
         assert _spend_badge(client) == ("$1.23" if is_admin else None)
+        if is_admin:
+            async with AsyncSession(test_engine) as session:
+                await session.execute(
+                    delete(Administrator).where(Administrator.user_id == owner_id)
+                )
+                await session.commit()
+            await _tick(client, _timer(client), wire_recorder)
+            assert _spend_badge(client) is None
     finally:
         async with AsyncSession(test_engine) as session:
             await session.execute(update(AdminSettings).values(show_job_costs=True))

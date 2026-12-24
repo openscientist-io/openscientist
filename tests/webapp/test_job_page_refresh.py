@@ -34,6 +34,7 @@ from openscientist.database.models import (
     Hypothesis,
     IterationSummary,
     Job,
+    JobShare,
     Literature,
     Session,
     User,
@@ -123,6 +124,30 @@ async def running_job(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str]]
     async with AsyncSession(test_engine) as db:
         await db.execute(delete(Job).where(Job.id == job.id))
         await db.execute(delete(User).where(User.id == owner.id))
+        await db.commit()
+
+
+@pytest_asyncio.fixture
+async def view_share(
+    test_engine: AsyncEngine, running_job: dict[str, str]
+) -> AsyncIterator[tuple[UUID, str]]:
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        viewer = User(email=f"viewer-{uuid4().hex}@refresh.test", name="Viewer", is_approved=True)
+        db.add(viewer)
+        await db.flush()
+        share = JobShare(
+            job_id=UUID(running_job["job_id"]),
+            shared_with_user_id=viewer.id,
+            permission_level="view",
+        )
+        login, token = Session.issue(
+            user_id=viewer.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+        )
+        db.add_all([share, login])
+        await db.commit()
+    yield share.id, token
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(User).where(User.id == viewer.id))
         await db.commit()
 
 
@@ -894,6 +919,50 @@ async def test_lost_access_stops_the_poll_and_replaces_the_page(
             if isinstance(e, ui.label) and e.text == "Access to this job has been revoked."
         ]
     assert notice, "the access-lost notice is missing"
+
+
+@pytest.mark.asyncio
+async def test_viewer_whose_share_is_removed_stops_receiving_status_updates(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    running_job: dict[str, str],
+    view_share: tuple[UUID, str],
+    served_page: ServedPage,
+    wire_recorder: list[WireMessage],
+) -> None:
+    share_id, token = view_share
+    job = {**running_job, "token": token}
+    client = await _build(served_page, job)
+    client.tab_id = "wire-test-socket"
+    await drain_outbox(client)
+    timer = _timer(client)
+
+    assert _status_line(client) == "Thinking"
+    await _update_job(test_engine, job["job_id"], agent_status="Coding")
+    assert await _tick(client, timer, wire_recorder)
+    assert _status_line(client) == "Coding"
+    assert timer.active is True
+
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(JobShare).where(JobShare.id == share_id))
+        row = await db.get(Job, UUID(job["job_id"]))
+        assert row is not None
+        row.agent_status = "Reviewing results"
+        await db.commit()
+
+    await _tick(client, timer, wire_recorder)
+
+    assert timer.active is False
+    assert not client.content.default_slot.children
+    assert any(m.event == "open" and m.room == client.id for m in wire_recorder)
+
+    reloaded = await _build(served_page, job)
+    assert _status_line(reloaded) is None
+    assert not _iteration_cards(reloaded)
+    assert any(
+        isinstance(element, ui.label) and element.text == "Job not found"
+        for element in reloaded.elements.values()
+    )
 
 
 @pytest.mark.asyncio

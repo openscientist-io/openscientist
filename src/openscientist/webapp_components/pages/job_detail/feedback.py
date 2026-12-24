@@ -3,7 +3,6 @@
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
@@ -11,21 +10,12 @@ from nicegui import ui
 from openscientist.database.session import thread_safe_user_session
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.knowledge_state import KnowledgeState
-from openscientist.orchestrator.iteration import update_job_status
+from openscientist.orchestrator.iteration import FEEDBACK_TIMEOUT_SECONDS, update_job_status
 from openscientist.webapp_components.utils import (
     guard_client,
     in_page_client,
 )
 from openscientist.webapp_components.utils.permissions import current_job_access
-
-if TYPE_CHECKING:
-    from openscientist.job_manager import JobManager
-
-
-def _next_iteration_for_feedback(ks_data: dict[str, Any] | None) -> int:
-    if ks_data is None:
-        return 1
-    return int(ks_data.get("iteration", 1))
 
 
 async def _submit_feedback_and_continue(
@@ -88,7 +78,6 @@ def _render_feedback_countdown(awaiting_since: str | None) -> None:
         )
         return
 
-    timeout_minutes = 15
     countdown_label = ui.label("").classes("text-xs text-gray-500 mt-2")
     timer_ref: list[ui.timer | None] = [None]
 
@@ -96,7 +85,7 @@ def _render_feedback_countdown(awaiting_since: str | None) -> None:
     def update_countdown() -> None:
         now = datetime.now(UTC)
         elapsed = (now - started).total_seconds()
-        remaining = (timeout_minutes * 60) - elapsed
+        remaining = FEEDBACK_TIMEOUT_SECONDS - elapsed
         if remaining <= 0:
             countdown_label.text = "Auto-continuing now..."
             if timer_ref[0]:
@@ -111,26 +100,21 @@ def _render_feedback_countdown(awaiting_since: str | None) -> None:
 
 
 def _render_feedback_panel(
-    feedback_container: ui.column,
     latest_job: JobInfo,
     can_edit: bool,
     job_dir: Path,
     job_id: str,
     user_id: str,
-    ks_data: dict[str, Any] | None = None,
 ) -> None:
-    if latest_job.status != JobStatus.AWAITING_FEEDBACK:
+    if latest_job.status != JobStatus.AWAITING_FEEDBACK or latest_job.stop_request:
         return
 
-    next_iter = _next_iteration_for_feedback(ks_data)
-    completed_iter = next_iter - 1 if next_iter > 1 else 1
+    completed_iter = max(1, latest_job.iterations_completed)
     awaiting_since = latest_job.started_at
 
-    with (
-        feedback_container,
-        ui.card().classes("w-full mt-2 bg-yellow-50 border-2 border-yellow-400 p-6"),
-    ):
-        ui.label(f"Iteration {completed_iter} Complete - Awaiting Your Input").classes(
+    with ui.card().classes("w-full mt-2 bg-yellow-50 border-2 border-yellow-400 p-6"):
+        prompt = "Awaiting Your Input" if can_edit else "Awaiting Feedback"
+        ui.label(f"Iteration {completed_iter} Complete - {prompt}").classes(
             "text-h6 font-bold text-yellow-800"
         )
         if can_edit:
@@ -175,33 +159,8 @@ def _render_feedback_panel(
                     on_click=submit_feedback,
                     icon="arrow_forward",
                 ).props("color=secondary outline")
-            return
-
-        ui.label("You have view-only access to this job.").classes(
-            "text-sm text-gray-500 italic mb-4"
-        )
-        _render_feedback_countdown(awaiting_since)
-
-
-async def _refresh_feedback_panel(
-    feedback_container: ui.column,
-    job_manager: "JobManager",
-    job_id: str,
-    user_id: str,
-    can_edit: bool,
-    job_dir: Path,
-    ks_data: dict[str, Any] | None = None,
-) -> None:
-    feedback_container.clear()
-    latest_job = await job_manager.get_job(job_id)
-    if latest_job is None:
-        return
-    _render_feedback_panel(
-        feedback_container=feedback_container,
-        latest_job=latest_job,
-        can_edit=can_edit,
-        job_dir=job_dir,
-        job_id=job_id,
-        user_id=user_id,
-        ks_data=ks_data,
-    )
+        else:
+            ui.label("You have view-only access to this job.").classes(
+                "text-sm text-gray-500 italic mb-4"
+            )
+            _render_feedback_countdown(awaiting_since)

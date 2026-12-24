@@ -2,6 +2,7 @@
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -59,14 +60,15 @@ def _chat_tab_tooltip(status: JobStatus) -> str | None:
 def _derive_progress_from_ks(
     ks_data: dict[str, Any] | None,
     status: str,
-    default_iterations: int,
+    current_iteration: int,
 ) -> tuple[int, int]:
-    """Derive iteration/findings counts from already-loaded KS data."""
-    if ks_data is None:
-        return default_iterations, 0
-    findings_count = len(ks_data.get("findings", []))
-    ks_iteration = int(ks_data.get("iteration", 1))
-    return completed_iterations(status, ks_iteration), findings_count
+    """Keep the iteration and status from the same probe across a pause."""
+    completed = (
+        0
+        if status in (JobStatus.PENDING, JobStatus.QUEUED)
+        else completed_iterations(status, current_iteration)
+    )
+    return completed, len((ks_data or {}).get("findings", []))
 
 
 async def _load_knowledge_state(
@@ -91,6 +93,21 @@ class _PageSnapshot:
 
     job: JobPageSnapshot
     plot_names: tuple[str, ...]
+    updated_at: datetime
+    queue_reason: str | None
+    agent_status_updated_at: datetime | None
+
+    @property
+    def last_update(self) -> datetime:
+        timestamps = (
+            self.updated_at,
+            self.agent_status_updated_at,
+            self.job.summaries[1],
+            self.job.findings[1],
+            self.job.literature[1],
+            self.job.hypotheses[1],
+        )
+        return max(stamp for stamp in timestamps if stamp is not None)
 
 
 async def _page_snapshot(
@@ -106,7 +123,13 @@ async def _page_snapshot(
     plot_names = tuple(
         name for name in list_job_files(job_dir, "provenance") if name.endswith((".png", ".json"))
     )
-    return job_row, _PageSnapshot(job=db_snapshot, plot_names=plot_names)
+    return job_row, _PageSnapshot(
+        job=db_snapshot,
+        plot_names=plot_names,
+        updated_at=job_row.updated_at,
+        queue_reason=job_row.queue_reason,
+        agent_status_updated_at=job_row.agent_status_updated_at,
+    )
 
 
 async def _load_attachments(job_id: str, user_id: str) -> list[Attachment]:
