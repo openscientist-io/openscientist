@@ -30,6 +30,7 @@ from .oauth_account import OAuthAccount
 from .plot import Plot
 from .pubmed_article import PubMedArticle
 from .pubmed_corpus import PubMedCorpusMeta
+from .research_plan import ResearchPlan
 
 # Review tokens
 from .review_token import ReviewToken
@@ -63,6 +64,7 @@ __all__ = [
     "Plot",
     "PubMedArticle",
     "PubMedCorpusMeta",
+    "ResearchPlan",
     "ReviewToken",
     "Session",
     "Skill",

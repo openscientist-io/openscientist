@@ -12,7 +12,8 @@ from openscientist.admin_settings import costs_visible, hide_cost_amounts
 from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
 from openscientist.database.models.job import Job as JobModel
 from openscientist.job.repository import get_job, get_share_permission
-from openscientist.job.types import JobInfo, JobStatus
+from openscientist.job.types import JobInfo, JobKind, JobStatus
+from openscientist.osai.plan import RunBrief, read_brief
 from openscientist.webapp_components.components.banners import render_error_card
 from openscientist.webapp_components.components.dialogs import (
     PreparedDialog,
@@ -35,6 +36,7 @@ from openscientist.webapp_components.pages.job_detail.common import (
     _PageSnapshot,
     _report_tab_tooltip,
 )
+from openscientist.webapp_components.pages.job_detail.plan import render_plan_tab, render_run_role
 from openscientist.webapp_components.pages.job_detail.prompt import add_prompt_head_html
 from openscientist.webapp_components.pages.job_detail.report import (
     _render_report_regeneration_notices,
@@ -105,6 +107,22 @@ async def _owner_name(job_id: str, is_owner: bool) -> str | None:
             .where(JobModel.id == UUID(job_id))
         )
         return result.scalar_one_or_none()
+
+
+async def _plan_context(
+    db_job: JobModel, user_id: str, direct_access: bool
+) -> tuple[RunBrief | None, str | None]:
+    """The run's role in its plan and the plan job to link to. A reader who
+    sees the run only because it is public gets neither, and the link shows
+    only when the viewer can open the plan."""
+    if not direct_access:
+        return None, None
+    brief = read_brief(RunBrief, db_job.brief) if db_job.kind == JobKind.DISCOVERY else None
+    parent = db_job.parent_job_id
+    if parent is None:
+        return brief, None
+    visible = await _load_db_job_for_user(str(parent), user_id)
+    return brief, str(parent) if visible is not None else None
 
 
 def _job_page_title(job_info: JobInfo) -> str:
@@ -180,6 +198,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
     spend = snapshot.job.spend if snapshot is not None else 0.0
     show_costs = await costs_visible(is_current_user_admin())
     attachments = await _load_attachments(job_id, user_id) if direct_access else []
+    run_brief, plan_job_id = await _plan_context(db_job, user_id, direct_access)
     dialogs = _create_page_dialogs(job_id, job_manager, user_id, is_owner)
 
     return _JobDetailContext(
@@ -206,6 +225,8 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
         delete_dialog=dialogs.delete,
         notifications_dialog=dialogs.notifications,
         attachments=attachments,
+        run_brief=run_brief,
+        plan_job_id=plan_job_id,
     )
 
 
@@ -251,7 +272,25 @@ def _tab_pane(tabs: ui.tabs, tab: ui.tab) -> ui.element:
     )
 
 
+async def _render_plan_job_tabs(context: _JobDetailContext) -> None:
+    """A plan job has no chat, and its result is the plan."""
+    finished = context.job_info.status is JobStatus.COMPLETED
+    with ui.tabs().classes("w-full") as tabs:
+        plan_tab = ui.tab("Research plan")
+        timeline_tab = ui.tab("Research Log")
+    tabs.set_value(plan_tab if finished else timeline_tab)
+    with _tab_pane(tabs, plan_tab):
+        start_plan_polling = await render_plan_tab(context)
+    with _tab_pane(tabs, timeline_tab):
+        start_timeline_polling = await _render_timeline_tab(context)
+    start_timeline_polling()
+    start_plan_polling()
+
+
 async def _render_job_tabs(context: _JobDetailContext) -> None:
+    if context.job_info.kind is JobKind.PLAN:
+        await _render_plan_job_tabs(context)
+        return
     # Computed once at render: the page reloads on every status that unlocks a
     # tab, so a tab never has to be re-enabled by the pollers.
     report_tooltip = _report_tab_tooltip(context.job_info.status)
@@ -299,4 +338,5 @@ async def job_detail_page(job_id: str) -> None:
 
     render_notices()
     context.state["refresh_notices"] = render_notices.refresh
+    render_run_role(context)
     await _render_job_tabs(context)

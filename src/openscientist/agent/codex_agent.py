@@ -18,6 +18,8 @@ from openai_codex import ApprovalMode, AsyncCodex, AsyncThread, CodexConfig, San
 from openai_codex.generated.v2_all import (
     AgentMessageThreadItem,
     ItemCompletedNotification,
+    ListMcpServerStatusResponse,
+    McpServerConnectionStatus,
     MessagePhase,
     ThreadItem,
     Turn,
@@ -53,6 +55,13 @@ _NON_TOOL_ITEM_TYPES = frozenset({"userMessage", "agentMessage", "reasoning"})
 # completed before the cut are already persisted. Override with
 # OPENSCIENTIST_CODEX_TURN_TIMEOUT (seconds).
 _TURN_TIMEOUT_SECONDS = int(os.environ.get("OPENSCIENTIST_CODEX_TURN_TIMEOUT", "900"))
+
+
+# How long to wait for the tools server to connect before the first turn. A server
+# that is not up by then is left to the turn, as before.
+_MCP_READY_TIMEOUT_SECONDS = 60
+_MCP_READY_POLL_SECONDS = 0.2
+_MCP_CONNECTING = (McpServerConnectionStatus.not_started, McpServerConnectionStatus.starting)
 
 
 def _toml_str(value: str) -> str:
@@ -197,8 +206,35 @@ class CodexAgent(AbstractAgent[CodexCompatible]):
                 approval_mode=ApprovalMode.deny_all,
                 cwd=str(self._job_dir()),
             )
+            await self._await_tools_server(self._codex, self._thread)
             logger.info("Codex thread started")
         return self._thread
+
+    async def _await_tools_server(self, codex: AsyncCodex, thread: AsyncThread) -> None:
+        """Wait for the thread's tools server to connect. codex starts its MCP
+        servers in the background after ``thread_start`` and offers a model only
+        the tools connected when a request is built, so a turn begun at once is
+        offered none of ours, and a planner that has one turn to call
+        ``submit_research_plan`` spends it on prose."""
+        try:
+            async with asyncio.timeout(_MCP_READY_TIMEOUT_SECONDS):
+                while True:
+                    # No public call for this, so the SDK's own client is used.
+                    listing = await codex._client.request(
+                        "mcpServerStatus/list",
+                        {"serverName": _MCP_SERVER_NAME, "threadId": thread.id},
+                        response_model=ListMcpServerStatusResponse,
+                    )
+                    status = next((s.runtime_status for s in listing.data), None)
+                    if status not in _MCP_CONNECTING:
+                        break
+                    await asyncio.sleep(_MCP_READY_POLL_SECONDS)
+        except TimeoutError:
+            logger.warning(
+                "The tools server was not connected after %ds", _MCP_READY_TIMEOUT_SECONDS
+            )
+        except Exception:
+            logger.warning("Could not ask codex whether the tools server connected", exc_info=True)
 
     async def _run_turn(
         self, thread: AsyncThread, prompt: str

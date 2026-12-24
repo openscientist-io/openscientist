@@ -159,6 +159,7 @@ def render_question_slot() -> str:
     would otherwise push the table past the screen. The tooltip carries the
     question as far as the row holds it, and clicking the question opens the
     job the way the Job ID badge does, which the table hides on narrow screens.
+    A research plan job is marked as one.
     """
     return r"""
         <q-td :props="props">
@@ -166,6 +167,12 @@ def render_question_slot() -> str:
                 class="os-jobs-question"
                 @click="$parent.$emit('view-job', props.row.job_id)"
             >
+                <q-badge
+                    v-if="props.row.kind === 'plan'"
+                    color="indigo"
+                    label="OSAI plan"
+                    class="q-mr-xs"
+                />
                 {{ props.row.question }}
                 <q-tooltip
                     anchor="top left"

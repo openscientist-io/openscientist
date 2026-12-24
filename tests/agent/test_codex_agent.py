@@ -20,6 +20,7 @@ import pytest
 from openai_codex import ApprovalMode, Sandbox
 from openai_codex.generated.v2_all import (
     ItemCompletedNotification,
+    McpServerConnectionStatus,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
 )
@@ -149,7 +150,13 @@ def _patch_codex(*turns: list[Notification]) -> tuple[MagicMock, MagicMock]:
     thread.turn = AsyncMock(side_effect=start)
     inst.thread_start = AsyncMock(return_value=thread)
     inst.close = AsyncMock()
+    inst._client.request = AsyncMock(return_value=_listing(McpServerConnectionStatus.connected))
     return mock_codex_cls, thread
+
+
+def _listing(status: McpServerConnectionStatus | None) -> SimpleNamespace:
+    """The answer to a status request for the tools server."""
+    return SimpleNamespace(data=[SimpleNamespace(runtime_status=status)])
 
 
 # ── scaffold (unchanged contract) ──────────────────────────────────────
@@ -190,6 +197,68 @@ async def test_run_iteration_success(tmp_path: Path) -> None:
     assert result.tool_calls == 1
     assert [e.type for e in result.transcript] == ["assistant_text", "shell_execution"]
     thread.turn.assert_awaited_once_with("hello")
+
+
+async def test_the_first_turn_waits_for_the_tools_server_to_connect(tmp_path: Path) -> None:
+    """codex offers a model only the tools connected when its request is built."""
+    agent = _agent(tmp_path)
+    mock_codex_cls, thread = _patch_codex(_turn())
+    request = mock_codex_cls.return_value._client.request
+    request.side_effect = [
+        _listing(McpServerConnectionStatus.not_started),
+        _listing(McpServerConnectionStatus.starting),
+        _listing(McpServerConnectionStatus.connected),
+    ]
+
+    with (
+        patch("openscientist.agent.codex_agent.AsyncCodex", mock_codex_cls),
+        patch("openscientist.agent.codex_agent._MCP_READY_POLL_SECONDS", 0),
+    ):
+        result = await agent.run_iteration("hello")
+
+    assert result.success is True
+    assert request.await_count == 3
+    method, params = request.await_args.args
+    assert method == "mcpServerStatus/list"
+    assert params == {"serverName": "openscientist-tools", "threadId": thread.id}
+    # A later turn on the same thread asks nothing more.
+    with patch("openscientist.agent.codex_agent.AsyncCodex", mock_codex_cls):
+        await agent.run_iteration("again")
+    assert request.await_count == 3
+
+
+async def test_a_tools_server_that_never_connects_does_not_hold_the_turn(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = _agent(tmp_path)
+    mock_codex_cls, _thread = _patch_codex(_turn())
+    mock_codex_cls.return_value._client.request.return_value = _listing(
+        McpServerConnectionStatus.starting
+    )
+
+    with (
+        patch("openscientist.agent.codex_agent.AsyncCodex", mock_codex_cls),
+        patch("openscientist.agent.codex_agent._MCP_READY_POLL_SECONDS", 0.01),
+        patch("openscientist.agent.codex_agent._MCP_READY_TIMEOUT_SECONDS", 0.05),
+    ):
+        result = await agent.run_iteration("hello")
+
+    assert result.success is True
+    assert "tools server was not connected" in caplog.text
+
+
+async def test_a_status_request_that_fails_does_not_fail_the_turn(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = _agent(tmp_path)
+    mock_codex_cls, _thread = _patch_codex(_turn())
+    mock_codex_cls.return_value._client.request.side_effect = RuntimeError("no such method")
+
+    with patch("openscientist.agent.codex_agent.AsyncCodex", mock_codex_cls):
+        result = await agent.run_iteration("hello")
+
+    assert result.success is True
+    assert "Could not ask codex whether the tools server connected" in caplog.text
 
 
 async def test_the_answer_is_the_final_answer_message(tmp_path: Path) -> None:

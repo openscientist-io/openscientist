@@ -29,6 +29,7 @@ def test_hidden_owned_rows_omit_cost_data() -> None:
     job = _ListedJob(
         id=uuid4(),
         question="Question",
+        kind="discovery",
         status="completed",
         error_message="Job cost limit of $10.00 reached: the job has spent $12.00.",
         current_iteration=0,

@@ -52,6 +52,9 @@ _PROTECTED_ASSIGNMENTS: tuple[tuple[str, str], ...] = (
     ("llm_config", '\'{"model": "other"}\'::jsonb'),
     ("result_summary", "'planted'"),
     ("created_at", "now() - interval '1 day'"),
+    ("kind", "'plan'"),
+    ("parent_job_id", "NULL"),
+    ("brief", '\'{"agent": "planted"}\'::jsonb'),
 )
 
 # The helper a login may not call, with the number of arguments it takes.

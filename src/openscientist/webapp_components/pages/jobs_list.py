@@ -162,6 +162,7 @@ class _ListedJob:
 
     id: UUID
     question: str
+    kind: str
     status: str
     error_message: str | None
     current_iteration: int
@@ -173,6 +174,7 @@ class _ListedJob:
 _LISTED_COLUMNS = (
     Job.id,
     func.substr(Job.research_question, 1, _QUESTION_CHARS).label("question"),
+    Job.kind,
     Job.status,
     Job.error_message,
     Job.current_iteration,
@@ -359,6 +361,7 @@ def _job_cells(
     return {
         "job_id": str(job.id),
         "question": job.question,
+        "kind": job.kind,
         "status": job.status,
         "error": (job.error_message if show_costs else hide_cost_amounts(job.error_message)) or "",
         "iterations": f"{completed_iterations(job.status, job.current_iteration)}/{job.max_iterations}",

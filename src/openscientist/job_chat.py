@@ -19,6 +19,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
 from openscientist.database.models import Job, JobChatMessage
+from openscientist.job.types import JobKind
 from openscientist.job_container.identity import apply_job_ownership
 from openscientist.job_files import job_file_exists, read_job_file_text, write_job_file
 from openscientist.knowledge_state import KnowledgeState
@@ -291,7 +292,7 @@ async def send_chat_message(
     Raises:
         BudgetExceededError: A budget limit refuses the turn, before the
             container starts
-        ValueError: If the job does not exist
+        ValueError: If the job does not exist, or is a research plan job
         Exception: If executor call fails
     """
     from openscientist.budget import check_budget
@@ -302,6 +303,9 @@ async def send_chat_message(
     job = await session.get(Job, job_id)
     if job is None:
         raise ValueError(f"Job {job_id} not found")
+    if job.kind == JobKind.PLAN:
+        # A chat container of the plan job could rewrite the plan OSAI proposed.
+        raise ValueError("A research plan job has no chat")
     verdict = await check_budget(
         job_id=job_id,
         provider_id=job.llm_provider,

@@ -32,12 +32,23 @@ class ToolServerState(BaseSettings):
     # split on `os.pathsep`.
     data_files: Annotated[tuple[Path, ...], NoDecode] = ()
     use_hypotheses: bool = False
+    #: The job is a plan job, whose agent submits a research plan.
+    plan_mode: bool = False
+    #: Optional tools a run launched from a plan goes without, comma-separated.
+    disabled_tools: Annotated[tuple[str, ...], NoDecode] = ()
 
     @field_validator("data_files", mode="before")
     @classmethod
     def _split_pathsep(cls, value: object) -> object:
         if isinstance(value, str):
             return tuple(Path(p) for p in value.split(os.pathsep) if p)
+        return value
+
+    @field_validator("disabled_tools", mode="before")
+    @classmethod
+    def _split_commas(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(name.strip() for name in value.split(",") if name.strip())
         return value
 
 

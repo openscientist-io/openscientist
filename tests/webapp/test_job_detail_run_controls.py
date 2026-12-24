@@ -39,7 +39,9 @@ async def make_job(test_engine: AsyncEngine) -> AsyncIterator[MakeJob]:
     """An owner with a live session and a job of theirs in ``status``."""
     created: list[tuple[UUID, UUID]] = []
 
-    async def make(status: str, stop_request: str | None = None) -> dict[str, str]:
+    async def make(
+        status: str, stop_request: str | None = None, *, kind: str = "discovery"
+    ) -> dict[str, str]:
         async with AsyncSession(test_engine, expire_on_commit=False) as db:
             owner = User(email=f"owner-{uuid4().hex}@stop.test", name="Owner", is_approved=True)
             db.add(owner)
@@ -47,6 +49,7 @@ async def make_job(test_engine: AsyncEngine) -> AsyncIterator[MakeJob]:
             job = Job(
                 owner_id=owner.id,
                 research_question="Stop question",
+                kind=kind,
                 status=status,
                 current_iteration=2,
                 max_iterations=5,
@@ -157,6 +160,38 @@ async def test_stop_in_the_bin_popup_asks_a_running_job_to_finish_early(
     assert row.stop_request == STOPPED_BY_USER
     assert row.status == "running"
     assert _open_dialogs(client) == []
+
+
+@pytest.mark.asyncio
+async def test_a_running_plan_offers_cancel_and_delete_without_a_report(
+    database: Forwarder,
+    make_job: MakeJob,
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = await make_job("running", kind="plan")
+    client = await _served(served_page, job)
+    rows = await _open_popup(client, monkeypatch)
+
+    assert list(rows) == [CANCEL, DELETE]
+    assert any(
+        isinstance(e, ui.label) and "jobs launched from this research plan are kept" in e.text
+        for e in client.elements.values()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_running_plan_cannot_be_asked_to_write_a_report(
+    database: Forwarder, test_engine: AsyncEngine, make_job: MakeJob
+) -> None:
+    job = await make_job("running", kind="plan")
+    manager = web_app.get_job_manager()
+    info = await manager.get_job(job["job_id"])
+    assert info is not None
+    with pytest.raises(ValueError, match="research plan"):
+        await manager.finish_early(job["job_id"], STOPPED_BY_USER)
+    assert not info.can_finish_early
+    assert (await _row(test_engine, job)).stop_request is None
 
 
 @pytest.mark.asyncio

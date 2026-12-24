@@ -1267,3 +1267,24 @@ async def test_send_chat_message_refused_at_the_job_cap(
         await session.execute(delete(Job).where(Job.id == job_id))
         await session.execute(delete(User).where(User.email == owner.email))
         await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_research_plan_job_has_no_chat(
+    db_session: AsyncSession, test_job: Job, temp_jobs_dir: Path
+) -> None:
+    plan_job = Job(owner_id=test_job.owner_id, research_question="A goal", kind="plan")
+    db_session.add(plan_job)
+    await db_session.commit()
+    job_dir = temp_jobs_dir / str(plan_job.id)
+    job_dir.mkdir()
+
+    with _chat_launcher() as (client, _started, release):
+        release.set()
+        with pytest.raises(ValueError, match="research plan job has no chat"):
+            await send_chat_message(db_session, plan_job.id, "Rewrite the plan", job_dir)
+        assert client.create_agent.call_count == 0
+    stored = await db_session.execute(
+        select(func.count()).select_from(JobChatMessage).where(JobChatMessage.job_id == plan_job.id)
+    )
+    assert stored.scalar_one() == 0
