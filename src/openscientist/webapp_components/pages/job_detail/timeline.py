@@ -35,7 +35,7 @@ from openscientist.webapp_components.pages.job_detail.feedback import _render_fe
 from openscientist.webapp_components.pages.job_detail.iterations import ITERATION_STYLES, _Timeline
 from openscientist.webapp_components.pages.job_detail.progress import job_progress
 from openscientist.webapp_components.pages.job_detail.prompt import render_research_question
-from openscientist.webapp_components.pages.job_detail.queue import render_queue_panel
+from openscientist.webapp_components.pages.job_detail.queue import queue_card, render_queue_card
 from openscientist.webapp_components.utils import (
     is_client_connected,
     session_checked_timer,
@@ -44,6 +44,8 @@ from openscientist.webapp_components.utils.permissions import revalidate_admin_s
 
 #: The stats card's rendered values, its badges and the live status line.
 _StatsModel = tuple[tuple[tuple[str, str | int, str], ...], str | None, str | None]
+_QUEUE_POLL_SECONDS = 5.0
+_STATUS_POLL_SECONDS = 2.0
 
 
 def _provider_display_name(provider_id: str) -> str:
@@ -150,7 +152,7 @@ def _update_time(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%d %b %Y, %H:%M:%S UTC")
 
 
-def _render_progress(context: _JobDetailContext) -> None:
+def _render_progress(context: _JobDetailContext, queue_message: str | None) -> None:
     job = context.job_info
     snapshot: _PageSnapshot = context.state["snapshot"]
     progress = job_progress(
@@ -158,14 +160,15 @@ def _render_progress(context: _JobDetailContext) -> None:
         context.ks_data,
         current_iteration=snapshot.job.current_iteration,
         can_edit=context.can_edit,
-        show_costs=context.show_costs and context.direct_access,
+        show_costs=context.show_costs,
+        queue_message=queue_message,
     )
     with ui.card().classes("w-full gap-3").props('aria-label="Job progress"'):
         with ui.row().classes("w-full items-center gap-2"):
             ui.badge(
                 job.status.value.replace("_", " "), color=STATUS_COLORS.get(job.status, "gray")
             ).props("outline").classes("px-2 py-1 capitalize")
-            if context.direct_access and context.show_costs:
+            if context.show_costs:
                 ui.label(f"Spent {format_spend(context.spend)}").classes("text-xs text-gray-600")
             ui.space()
             ui.label(f"Last updated {_update_time(snapshot.last_update)}").classes(
@@ -202,7 +205,7 @@ def _render_job_stats_content(context: _JobDetailContext) -> None:
             latest_job,
             lit_count,
             hyp_count,
-            context.spend if context.direct_access else None,
+            context.spend,
             context.show_costs,
         )
     )
@@ -303,13 +306,13 @@ def _handle_access_lost_during_poll(
 async def _refresh_cost_visibility(
     context: _JobDetailContext, render_job_stats: refreshable[[], None]
 ) -> None:
-    show_costs = await costs_visible(is_current_user_admin())
+    show_costs = context.direct_access and await costs_visible(is_current_user_admin())
     if show_costs != context.show_costs:
         context.show_costs = show_costs
         context.state["stats_model"] = _stats_model(
             context.job_info,
             context.ks_data,
-            context.spend if context.direct_access else None,
+            context.spend,
             show_costs,
         )
         render_job_stats.refresh()
@@ -322,7 +325,8 @@ async def _check_and_refresh(
     render_job_stats: refreshable[[], None],
     timeline: _Timeline,
     stats_timer_holder: dict[str, ui.timer | None],
-) -> None:
+) -> bool:
+    """Refresh the job snapshot and report whether the page can keep polling."""
     permissions_changed = is_current_user_admin() and not await revalidate_admin_session()
     if not context.is_owner:
         share = await get_share_permission(context.job_id, UUID(context.user_id))
@@ -334,29 +338,31 @@ async def _check_and_refresh(
         _stop_status_poll(stats_timer_holder)
         ui.context.client.content.clear()
         ui.navigate.to(f"/job/{context.job_id}")
-        return
+        return False
 
     if context.job_info.status in _ENDED and not context.ks_load_error:
         job = await get_job(context.job_id, user_id=UUID(context.user_id))
         if job is None:
             _handle_access_lost_during_poll(context, stats_timer_holder)
+            return False
         elif job.status != context.job_info.status:
             _stop_status_poll(stats_timer_holder)
             ui.navigate.to(f"/job/{context.job_id}")
+            return False
         else:
             await _refresh_cost_visibility(context, render_job_stats)
-        return
+        return True
 
     probe = await _page_snapshot(context.job_id, context.user_id, context.job_dir)
     if probe is None:
         _handle_access_lost_during_poll(context, stats_timer_holder)
-        return
+        return False
     db_job, snapshot = probe
     await _refresh_cost_visibility(context, render_job_stats)
 
     old_snapshot: _PageSnapshot = context.state["snapshot"]
     if snapshot == old_snapshot and not context.ks_load_error:
-        return
+        return True
 
     status = snapshot.job.status
     previous = context.job_info.status
@@ -374,13 +380,13 @@ async def _check_and_refresh(
     ):
         _stop_status_poll(stats_timer_holder)
         ui.navigate.to(f"/job/{context.job_id}")
-        return
+        return False
 
     latest_ks, action_counts, error = await _load_knowledge_state(context.job_id, context.user_id)
     if context.ks_load_error and not error:
         _stop_status_poll(stats_timer_holder)
         ui.navigate.to(f"/job/{context.job_id}")
-        return
+        return False
     if error and not context.ks_load_error:
         context.ks_load_error = error
         context.state["refresh_notices"]()
@@ -403,7 +409,7 @@ async def _check_and_refresh(
     stats_model = _stats_model(
         latest_job,
         latest_ks,
-        context.spend if context.direct_access else None,
+        context.spend,
         context.show_costs,
     )
     if stats_model != context.state["stats_model"]:
@@ -413,6 +419,7 @@ async def _check_and_refresh(
     if not error:
         await timeline.update(old_snapshot, snapshot)
     context.state["snapshot"] = snapshot
+    return True
 
 
 async def _render_timeline_tab(
@@ -420,6 +427,7 @@ async def _render_timeline_tab(
 ) -> Callable[[], None]:
     ui.add_head_html(ITERATION_STYLES)
     ui.add_head_html(ACTION_STYLES)
+    card = await queue_card(context)
 
     @ui.refreshable
     def render_job_stats() -> None:
@@ -427,13 +435,18 @@ async def _render_timeline_tab(
 
     @ui.refreshable
     def render_progress() -> None:
-        _render_progress(context)
+        _render_progress(context, card.hold if card is not None else None)
+
+    @ui.refreshable
+    def render_queue() -> None:
+        if card is not None:
+            render_queue_card(card, context)
 
     with progress_pane if progress_pane is not None else nullcontext():
         _render_research_question_card(context)
         if progress_pane is not None:
             render_progress()
-        start_queue_polling = await render_queue_panel(context)
+        render_queue()
         _render_feedback_panel(
             latest_job=context.job_info,
             job_id=context.job_id,
@@ -449,18 +462,39 @@ async def _render_timeline_tab(
 
     stats_timer_holder: dict[str, ui.timer | None] = {"timer": None}
 
+    def poll_interval() -> float:
+        return (
+            _QUEUE_POLL_SECONDS
+            if context.job_info.status is JobStatus.QUEUED
+            else _STATUS_POLL_SECONDS
+        )
+
     async def check_and_refresh() -> None:
+        nonlocal card
         before = context.state["snapshot"], context.state["stats_model"], context.show_costs
-        await _check_and_refresh(context, render_job_stats, timeline, stats_timer_holder)
-        if progress_pane is not None and before != (
-            context.state["snapshot"],
-            context.state["stats_model"],
-            context.show_costs,
+        if not await _check_and_refresh(context, render_job_stats, timeline, stats_timer_holder):
+            return
+
+        updated_card = await queue_card(context)
+        if not is_client_connected():
+            return
+        timer = stats_timer_holder["timer"]
+        if timer is not None:
+            timer.interval = poll_interval()
+        previous_card = card
+        card = updated_card
+        if card != previous_card:
+            await render_queue.refresh()
+        if progress_pane is not None and (
+            before != (context.state["snapshot"], context.state["stats_model"], context.show_costs)
+            or (card.hold if card is not None else None)
+            != (previous_card.hold if previous_card is not None else None)
         ):
-            render_progress.refresh()
+            await render_progress.refresh()
 
     def start_polling() -> None:
-        stats_timer_holder["timer"] = session_checked_timer(2.0, check_and_refresh, context.user_id)
-        start_queue_polling()
+        stats_timer_holder["timer"] = session_checked_timer(
+            poll_interval(), check_and_refresh, context.user_id
+        )
 
     return start_polling

@@ -108,14 +108,12 @@ def _labels(client: Client) -> list[str]:
 
 
 def _queue_timer(client: Client) -> ui.timer:
-    """The job page's queue card timer, whose ticks the test fires by hand."""
+    """The job page's poll while the job is queued."""
     with client:
         (timer,) = (
             element
             for element in client.elements.values()
-            if isinstance(element, ui.timer)
-            and element.callback is not None
-            and element.callback.__qualname__.startswith("render_queue_panel.")
+            if isinstance(element, ui.timer) and element.interval == 5.0
         )
     return timer
 
@@ -303,7 +301,7 @@ async def test_the_card_follows_the_queue_and_leaves_once_the_job_starts(
         patched.setattr(job_queue, "read_queue", _failing_read)
         with client:
             await tick()
-    assert "Waiting for a free slot." in _card_lines(client)
+    assert _card_lines(client) == []
     with client:
         await tick()
     assert "Waiting for a free slot." in _card_lines(client)
@@ -317,7 +315,8 @@ async def test_the_card_follows_the_queue_and_leaves_once_the_job_starts(
     with client:
         await tick()
     assert _card_lines(client) == []
-    assert timer.active is False
+    assert timer.interval == 2.0
+    assert timer.active is True
 
 
 @pytest.mark.asyncio

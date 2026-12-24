@@ -39,6 +39,7 @@ def job_progress(
     can_edit: bool,
     show_costs: bool,
     current_iteration: int = 0,
+    queue_message: str | None = None,
 ) -> Progress:
     so_far = _milestones(job, knowledge or {})
     status = job.status
@@ -50,7 +51,7 @@ def job_progress(
         reason = job.queue_reason if show_costs else hide_cost_amounts(job.queue_reason)
         return Progress(
             so_far,
-            reason or "Waiting for a job slot.",
+            queue_message or reason or "Waiting in the queue.",
             "Start when the queue allows. The start time is unknown.",
         )
     if status is JobStatus.AWAITING_FEEDBACK:

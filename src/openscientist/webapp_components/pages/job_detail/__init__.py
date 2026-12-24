@@ -179,7 +179,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
     )
     job_info = JobInfo.from_db_model(db_job, iterations_completed, findings_count)
     spend = snapshot.job.spend
-    show_costs = await costs_visible(is_current_user_admin())
+    show_costs = direct_access and await costs_visible(is_current_user_admin())
     attachments = await _load_attachments(job_id, user_id) if direct_access else []
     dialogs = _create_page_dialogs(job_id, job_manager, user_id, is_owner)
 
@@ -200,7 +200,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
         show_costs=show_costs,
         state=_initial_job_state(
             job_info,
-            _stats_model(job_info, ks_data, spend if direct_access else None, show_costs),
+            _stats_model(job_info, ks_data, spend, show_costs),
             snapshot,
         ),
         share_dialog=dialogs.share,

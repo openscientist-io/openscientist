@@ -20,7 +20,7 @@ def _job(status: JobStatus) -> JobInfo:
     ("status", "now", "next_step"),
     [
         (JobStatus.PENDING, "Waiting to start", "not known"),
-        (JobStatus.QUEUED, "Waiting for a job slot", "queue"),
+        (JobStatus.QUEUED, "Waiting in the queue", "queue"),
         (JobStatus.RUNNING, "Running iteration 2", "if another iteration"),
         (JobStatus.AWAITING_FEEDBACK, "Paused", "15 minutes"),
         (JobStatus.GENERATING_REPORT, "Writing", "Report"),
