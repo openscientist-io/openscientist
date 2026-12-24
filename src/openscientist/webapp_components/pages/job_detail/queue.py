@@ -1,7 +1,6 @@
 """The job page's queue card, why a queued job waits, refreshed while it does."""
 
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from nicegui import ui
@@ -15,11 +14,8 @@ from openscientist.webapp_components.components.notifications import (
 )
 from openscientist.webapp_components.components.queue import FAIR_SHARE_NOTE, queue_hold
 from openscientist.webapp_components.pages.job_detail.common import _JobDetailContext
-from openscientist.webapp_components.utils import is_client_connected, session_checked_timer
 
 logger = logging.getLogger(__name__)
-
-QUEUE_REFRESH_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -74,14 +70,21 @@ async def queue_card(context: _JobDetailContext) -> QueueCard | None:
     """The card for a job waiting in the queue, or None once it is not."""
     if context.job_info.status is not JobStatus.QUEUED:
         return None
-    state = await read_queue(context.job_manager.busy_job_ids())
+    try:
+        state = await read_queue(context.job_manager.busy_job_ids())
+    except Exception:
+        logger.warning("Failed to read the queue for job %s", context.job_id, exc_info=True)
+        return None
     standing = state.standing(context.job_id)
     if standing is None:
         return None
     notifications_on: bool | None = None
     if context.is_owner and not get_settings().airgap.enabled:
-        settings = await fetch_notification_settings(context.user_id)
-        notifications_on = settings is not None and settings[0]
+        try:
+            settings = await fetch_notification_settings(context.user_id)
+            notifications_on = settings is not None and settings[0]
+        except Exception:
+            logger.warning("Failed to read queue notification settings", exc_info=True)
     return QueueCard(
         hold=queue_hold(standing, context.show_costs),
         busy=standing.busy,
@@ -139,7 +142,7 @@ def _render_admin_standing(admin: AdminStanding) -> None:
     _note("table_rows", "The Queue tab of the Admin page lists every queued job.")
 
 
-def _render_queue_card(card: QueueCard, context: _JobDetailContext) -> None:
+def render_queue_card(card: QueueCard, context: _JobDetailContext) -> None:
     with (
         ui.card()
         .classes("w-full mb-4 border-l-4 border-blue-500 bg-blue-50 gap-3")
@@ -169,45 +172,3 @@ def _render_queue_card(card: QueueCard, context: _JobDetailContext) -> None:
         _note("balance", FAIR_SHARE_NOTE)
         if card.admin is not None:
             _render_admin_standing(card.admin)
-
-
-async def render_queue_panel(context: _JobDetailContext) -> Callable[[], None]:
-    """Render the queue card and return the function that starts keeping it
-    current, which the page calls once nothing else awaits, since a timer sends
-    the page. The timer stops once the job leaves the queue."""
-    try:
-        first = await queue_card(context)
-    except Exception:
-        logger.exception("Failed to read the queue for job %s", context.job_id)
-        first = None
-    if first is None:
-        return lambda: None
-    shown: dict[str, QueueCard | None] = {"card": first}
-    timers: list[ui.timer] = []
-
-    @ui.refreshable
-    def render() -> None:
-        card = shown["card"]
-        if card is not None:
-            _render_queue_card(card, context)
-
-    render()
-
-    async def tick() -> None:
-        try:
-            card = await queue_card(context)
-        except Exception:
-            logger.warning("Failed to refresh the queue for job %s", context.job_id, exc_info=True)
-            return
-        if card is None:
-            for timer in timers:
-                timer.deactivate()
-        if card == shown["card"] or not is_client_connected():
-            return
-        shown["card"] = card
-        await render.refresh()
-
-    def start() -> None:
-        timers.append(session_checked_timer(QUEUE_REFRESH_SECONDS, tick, context.user_id))
-
-    return start

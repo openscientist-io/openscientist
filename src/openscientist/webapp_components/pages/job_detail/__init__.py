@@ -170,15 +170,16 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
     job_dir = job_manager.jobs_dir / job_id
     ks_data, action_counts, ks_load_error = await _load_knowledge_state(job_id, user_id)
 
-    # Derive progress from already-loaded KS data instead of loading it again via get_job()
+    probe = await _page_snapshot(job_id, user_id, job_dir)
+    if probe is None:
+        return None
+    db_job, snapshot = probe
     iterations_completed, findings_count = _derive_progress_from_ks(
         ks_data, db_job.status, db_job.current_iteration
     )
     job_info = JobInfo.from_db_model(db_job, iterations_completed, findings_count)
-    probe = await _page_snapshot(job_id, user_id, job_dir)
-    snapshot = probe[1] if probe is not None else None
-    spend = snapshot.job.spend if snapshot is not None else 0.0
-    show_costs = await costs_visible(is_current_user_admin())
+    spend = snapshot.job.spend
+    show_costs = direct_access and await costs_visible(is_current_user_admin())
     attachments = await _load_attachments(job_id, user_id) if direct_access else []
     dialogs = _create_page_dialogs(job_id, job_manager, user_id, is_owner)
 
@@ -199,7 +200,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
         show_costs=show_costs,
         state=_initial_job_state(
             job_info,
-            _stats_model(job_info, ks_data, spend if direct_access else None, show_costs),
+            _stats_model(job_info, ks_data, spend, show_costs),
             snapshot,
         ),
         share_dialog=dialogs.share,
@@ -256,7 +257,14 @@ async def _render_job_tabs(context: _JobDetailContext) -> None:
     # tab, so a tab never has to be re-enabled by the pollers.
     report_tooltip = _report_tab_tooltip(context.job_info.status)
     chat_tooltip = _chat_tab_tooltip(context.job_info.status)
-    with ui.tabs().classes("w-full") as tabs:
+    ui.add_css("""
+        @media (max-width: 600px) {
+            .os-job-tabs .q-tab { min-width: 0; padding-inline: 5px; }
+            .os-job-tabs .q-tab__label { font-size: 12px; }
+        }
+    """)
+    with ui.tabs().classes("w-full os-job-tabs") as tabs:
+        progress_tab = ui.tab("Progress")
         timeline_tab = ui.tab("Research Log")
         report_tab = ui.tab("Report")
         if report_tooltip is not None:
@@ -269,10 +277,11 @@ async def _render_job_tabs(context: _JobDetailContext) -> None:
             with chat_tab:
                 ui.tooltip(chat_tooltip)
 
-    tabs.set_value(timeline_tab)
+    tabs.set_value(timeline_tab if context.open_log else progress_tab)
 
+    progress_pane = _tab_pane(tabs, progress_tab)
     with _tab_pane(tabs, timeline_tab):
-        start_timeline_polling = await _render_timeline_tab(context)
+        start_timeline_polling = await _render_timeline_tab(context, progress_pane)
     with _tab_pane(tabs, report_tab):
         _render_report_tab(context, tabs, report_tab)
     with _tab_pane(tabs, chat_tab):
@@ -282,13 +291,14 @@ async def _render_job_tabs(context: _JobDetailContext) -> None:
 
 @ui.page("/job/{job_id}")
 @require_auth
-async def job_detail_page(job_id: str) -> None:
+async def job_detail_page(job_id: str, tab: str = "progress") -> None:
     """Job detail page with progressive disclosure UI."""
     context = await _build_job_detail_context(job_id)
     if context is None:
         _render_job_not_found()
         return
 
+    context.open_log = tab == "log"
     ui.page_title(f"{_job_page_title(context.job_info)} - OpenScientist")
     add_prompt_head_html()
     render_navigator()

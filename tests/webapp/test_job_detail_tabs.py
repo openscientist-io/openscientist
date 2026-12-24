@@ -88,6 +88,16 @@ def test_the_log_tab_shows_no_line_without_a_live_status() -> None:
     assert timeline._status_line_for(job, {"agent_status": None}) is None
 
 
+def test_stopping_overrides_the_last_agent_message() -> None:
+    job = _job(JobStatus.RUNNING)
+    job.stop_request = "Stopped by the user"
+    assert timeline._status_line_for(job, {"agent_status": "Still searching"}) is None
+
+
+def test_a_pause_with_no_knowledge_state_does_not_count_the_next_iteration() -> None:
+    assert common._derive_progress_from_ks(None, "awaiting_feedback", 3) == (2, 0)
+
+
 @pytest.mark.parametrize(
     "status", [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.QUEUED]
 )

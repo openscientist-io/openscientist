@@ -20,6 +20,7 @@ import pytest
 import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
+from nicegui.testing import user_simulation
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -82,6 +83,64 @@ async def _served(served_page: ServedPage, job: dict[str, str]) -> Client:
         lambda _client: None,
     )
     return client
+
+
+async def test_progress_opens_on_the_decision_and_returns_to_it_after_reload(
+    database: Forwarder, feedback_job: dict[str, str]
+) -> None:
+    async def page() -> None:
+        await job_detail_page(feedback_job["job_id"])
+
+    async with user_simulation(root=page) as browser:
+        browser.http_client.cookies.set("session_token", feedback_job["token"])
+        await browser.open("/")
+        await browser.should_see("Feedback question")
+        await browser.should_see("1 iteration complete")
+        await browser.should_see("Paused for feedback.")
+        await browser.should_see("15 minutes")
+        await browser.should_see("Last updated")
+        await browser.should_see("Submit & Continue")
+        await browser.should_not_see("Investigation Timeline")
+        browser.find("Research Log").click()
+        await browser.should_see("Investigation Timeline")
+        await browser.open("/")
+        await browser.should_see("Continue Without Feedback")
+        await browser.should_not_see("2 iterations complete")
+
+
+async def test_a_direct_log_link_opens_the_timeline_with_progress_one_click_away(
+    database: Forwarder, feedback_job: dict[str, str]
+) -> None:
+    async def page() -> None:
+        await job_detail_page(feedback_job["job_id"], tab="log")
+
+    async with user_simulation(root=page) as browser:
+        browser.http_client.cookies.set("session_token", feedback_job["token"])
+        await browser.open("/")
+        await browser.should_see("Investigation Timeline")
+        await browser.should_not_see("Submit & Continue")
+        browser.find("Progress").click()
+        await browser.should_see("Submit & Continue")
+
+
+async def test_reconnecting_at_a_later_pause_reloads_the_feedback_form(
+    database: Forwarder,
+    feedback_job: dict[str, str],
+    test_engine: AsyncEngine,
+    served_page: ServedPage,
+) -> None:
+    client = await _served(served_page, feedback_job)
+    timer = next(e for e in client.elements.values() if isinstance(e, ui.timer) and e.interval == 2)
+    async with AsyncSession(test_engine) as db:
+        job = await db.get(Job, UUID(feedback_job["job_id"]))
+        assert job is not None
+        job.current_iteration += 1
+        await db.commit()
+    assert timer.callback is not None
+    with client:
+        await timer.callback()
+    assert not timer.active
+    assert any(event == "open" for _, event, _ in client.outbox.messages)
 
 
 def _button(client: Client, text: str) -> ui.button:
