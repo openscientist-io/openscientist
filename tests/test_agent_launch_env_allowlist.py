@@ -127,6 +127,8 @@ def _launch_env(
             airgapped=False,
             llm_placeholder=f"{JOB_ID}.placeholder",
             exec_token=f"{JOB_ID}.exec",
+            user_id=None,
+            datasets=(),
         )
         return JobContainerRunner._build_container_environment(
             settings,

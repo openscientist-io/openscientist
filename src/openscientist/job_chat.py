@@ -275,6 +275,7 @@ async def send_chat_message(
     job_id: UUID,
     message: str,
     job_dir: Path,
+    sender_id: UUID,
 ) -> str:
     """
     Send a chat message and get LLM response via ClaudeCodeAgent.
@@ -284,6 +285,7 @@ async def send_chat_message(
         job_id: Job ID
         message: User's message
         job_dir: Path to job directory
+        sender_id: The user sending it, whose granted datasets the turn mounts
 
     Returns:
         LLM's response text
@@ -312,7 +314,9 @@ async def send_chat_message(
         raise BudgetExceededError(verdict.message or "A budget limit is reached")
 
     # Use executor (context is read on-demand by the agent from job_dir files)
-    assistant_message = await _send_message_via_container(session, job_id, message, job_dir)
+    assistant_message = await _send_message_via_container(
+        session, job_id, message, job_dir, sender_id
+    )
 
     user_msg = JobChatMessage(
         job_id=job_id,
@@ -422,6 +426,7 @@ async def _send_message_via_container(
     job_id: UUID,
     message: str,
     job_dir: Path,
+    sender_id: UUID,
 ) -> str:
     """Admit one chat turn and retain its slot until the container worker exits."""
     if job_id in _active_chat_turns:
@@ -443,7 +448,7 @@ async def _send_message_via_container(
         request = await _build_chat_request(session, job_id, message)
         write_job_file(job_dir, request_path.name, json.dumps(request))
         apply_job_ownership(request_path)
-        task = asyncio.create_task(_run_chat_container(job_id, job_dir, chat_turn))
+        task = asyncio.create_task(_run_chat_container(job_id, job_dir, chat_turn, sender_id))
         _active_chat_turns[job_id] = task
         task.add_done_callback(finished)
         return await asyncio.shield(task)
@@ -454,7 +459,7 @@ async def _send_message_via_container(
             response_path.unlink(missing_ok=True)
 
 
-async def _run_chat_container(job_id: UUID, job_dir: Path, chat_turn: str) -> str:
+async def _run_chat_container(job_id: UUID, job_dir: Path, chat_turn: str, sender_id: UUID) -> str:
     """Run the blocking container and clean up its files after it exits."""
     from openscientist.job_container.runner import JobContainerRunner
 
@@ -462,7 +467,13 @@ async def _run_chat_container(job_id: UUID, job_dir: Path, chat_turn: str) -> st
     logger.info("Running chat turn for job %s in a hardened container", job_id)
     try:
         # run_chat_turn blocks on the container, so run it off the event loop.
-        await asyncio.to_thread(JobContainerRunner().run_chat_turn, str(job_id), job_dir, chat_turn)
+        await asyncio.to_thread(
+            JobContainerRunner().run_chat_turn,
+            str(job_id),
+            job_dir,
+            chat_turn,
+            user_id=sender_id,
+        )
         response_text = read_job_file_text(
             job_dir, response_path.name, max_size=MAX_ARTIFACT_FILE_SIZE_BYTES
         )

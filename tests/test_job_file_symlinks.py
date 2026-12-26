@@ -1019,7 +1019,9 @@ class TestChatTurnFiles:
         request_seen: list[str] = []
 
         class _Runner:
-            def run_chat_turn(self, job_id: str, job_dir: Path, chat_turn: str) -> None:
+            def run_chat_turn(
+                self, job_id: str, job_dir: Path, chat_turn: str, *, user_id: UUID | None
+            ) -> None:
                 request, response = job_chat._chat_turn_files(Path(job_dir), chat_turn)
                 request_seen.append(request.read_text(encoding="utf-8"))
                 response.write_text(json.dumps({"output": "hello"}), encoding="utf-8")
@@ -1032,7 +1034,9 @@ class TestChatTurnFiles:
             patch("openscientist.job_container.runner.JobContainerRunner", return_value=_Runner()),
             patch.object(job_chat, "_build_chat_request", _fake_request),
         ):
-            reply = await job_chat._send_message_via_container(session, UUID(int=1), "hi", job_dir)
+            reply = await job_chat._send_message_via_container(
+                session, UUID(int=1), "hi", job_dir, UUID(int=9)
+            )
 
         assert reply == "hello"
         assert secret.read_bytes() == _SECRET
@@ -1051,7 +1055,9 @@ class TestChatTurnFiles:
         response_name.symlink_to(secret)
 
         class _Runner:
-            def run_chat_turn(self, job_id: str, job_dir: Path, chat_turn: str) -> None:
+            def run_chat_turn(
+                self, job_id: str, job_dir: Path, chat_turn: str, *, user_id: UUID | None
+            ) -> None:
                 pass
 
         async def _fake_request(session, job_id, message):
@@ -1063,7 +1069,9 @@ class TestChatTurnFiles:
             patch.object(job_chat, "_build_chat_request", _fake_request),
         ):
             with pytest.raises(RuntimeError, match="no response"):
-                await job_chat._send_message_via_container(session, UUID(int=1), "hi", job_dir)
+                await job_chat._send_message_via_container(
+                    session, UUID(int=1), "hi", job_dir, UUID(int=9)
+                )
 
         assert secret.read_text() == json.dumps({"output": "SECRET"})
         assert not response_name.exists()
@@ -1081,7 +1089,9 @@ class TestChatTurnFiles:
         sparse_file(response_name, MAX_ARTIFACT_FILE_SIZE_BYTES * 4)
 
         class _Runner:
-            def run_chat_turn(self, job_id: str, job_dir: Path, chat_turn: str) -> None:
+            def run_chat_turn(
+                self, job_id: str, job_dir: Path, chat_turn: str, *, user_id: UUID | None
+            ) -> None:
                 pass
 
         async def _fake_request(session, job_id, message):
@@ -1094,7 +1104,9 @@ class TestChatTurnFiles:
             bounded_peak(),
         ):
             with pytest.raises(job_chat.ChatResponseTooLargeError, match="too large"):
-                await job_chat._send_message_via_container(session, UUID(int=1), "hi", job_dir)
+                await job_chat._send_message_via_container(
+                    session, UUID(int=1), "hi", job_dir, UUID(int=9)
+                )
 
 
 class TestAgentError:

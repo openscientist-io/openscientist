@@ -46,6 +46,10 @@ class BudgetExceededError(OpenScientistError, ValueError):
     create-job refusal."""
 
 
+class ChatStoppedError(OpenScientistError, RuntimeError):
+    """A chat turn stopped because a dataset it mounted was removed, saying which."""
+
+
 class IterationLimitError(OpenScientistError, ValueError):
     """Raised when a job asks for more iterations than the admin cap allows. A
     ValueError, so the API returns it like any other create-job refusal."""

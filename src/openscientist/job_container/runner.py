@@ -25,17 +25,23 @@ Usage::
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import threading
 import time
 from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
+from uuid import UUID
 
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings_sync
+from openscientist.agent.skills import DATASET_SKILLS_FILE
 from openscientist.artifact_packager import AGENT_CONTAINER_LOG_FILE
+from openscientist.async_tasks import run_sync
 from openscientist.database.retry import CONTAINER_DB_RETRY_SECONDS
-from openscientist.exceptions import MissingImageError
+from openscientist.datasets import run_datasets
+from openscientist.exceptions import ChatStoppedError, MissingImageError
 from openscientist.exec_broker_client import (
     EXEC_BROKER_URL_ENV,
     EXEC_TOKEN_ENV,
@@ -47,6 +53,7 @@ from openscientist.job_container.db_login import (
     close_agent_login,
     open_agent_login,
 )
+from openscientist.job_container.identity import apply_job_ownership
 from openscientist.job_container.launcher_client import (
     ContainerEntry,
     CreateAgentResponse,
@@ -89,6 +96,13 @@ _LOOKUP_RETRY_DELAYS = (1.0, 2.0)
 _AGENT_RUN_KINDS: tuple[RunKind, ...] = ("discovery", "report")
 
 AGENT_APP_DIR = "/agent"
+
+#: Held from resolving a run's datasets until its container exists, and while
+#: a removal looks for the runs mounting a dataset, so it never misses a run
+#: being launched.
+DATASET_LAUNCH_LOCK = threading.Lock()
+#: Why a chat turn was stopped, by its database login, for the sender to read.
+_chat_stop_reasons: dict[str, str] = {}
 
 
 class ContainerGone(Enum):
@@ -196,7 +210,12 @@ class JobContainerRunner:
         return [f"{host}:{port}" for host, port in entries]
 
     def launch(
-        self, job_id: str, job_dir: Path, *, run_mode: str = "discovery"
+        self,
+        job_id: str,
+        job_dir: Path,
+        *,
+        run_mode: str = "discovery",
+        user_id: UUID | None = None,
     ) -> CreateAgentResponse:
         """
         Launch an agent container for the given job.
@@ -210,6 +229,7 @@ class JobContainerRunner:
             job_dir: Absolute path to the job directory on the web's side
             run_mode: "discovery" (full loop) or "report_only" (report phase
                 only, against the already-persisted findings)
+            user_id: The job's owner, whose granted datasets the run mounts
 
         Returns:
             The launcher's handle of the created container: id, short_id,
@@ -223,6 +243,7 @@ class JobContainerRunner:
             job_dir=job_dir,
             run_mode=run_mode,
             lifetime_seconds=current_admin_settings_sync().agent_timeout_seconds,
+            user_id=user_id,
         )
         logger.info("Launched agent container %s for job %s", handle["short_id"], job_id)
         return handle
@@ -234,10 +255,14 @@ class JobContainerRunner:
         job_dir: Path,
         run_mode: str,
         lifetime_seconds: int,
+        user_id: UUID | None,
         chat_turn: str | None = None,
     ) -> tuple[CreateAgentResponse, dict[str, str]]:
         """Create one agent or chat container through the launcher, and return
         its handle with the labels the launcher will set on it.
+
+        The run mounts the job's datasets that ``user_id`` is granted now, and a
+        discovery or report run writes their skills for its agent.
 
         The container gets a database login of its own, created here and named
         in its labels, so whoever removes the container can drop the login. A
@@ -268,21 +293,45 @@ class JobContainerRunner:
                 if run_mode == "report_only"
                 else "discovery"
             )
-            credentials = issue_run_credentials(
-                job_id, login.role, run_kind, airgapped=admin.airgapped
-            )
-            handle, labels = self._run_container(
-                settings,
-                admin,
-                job_id=job_id,
-                run_mode=run_mode,
-                lifetime_seconds=lifetime_seconds,
-                chat_turn=chat_turn,
-                database_url=login.database_url,
-                login_role=login.role,
-                credentials=credentials,
-                run_home=run_home,
-            )
+            with DATASET_LAUNCH_LOCK:
+                mounted = run_sync(run_datasets(job_id, user_id))
+                skills_file = job_dir_resolved / DATASET_SKILLS_FILE
+                if run_mode != "chat" and not mounted:
+                    skills_file.unlink(missing_ok=True)
+                elif run_mode != "chat":
+                    skills = json.dumps(
+                        [
+                            {
+                                "slug": skill.slug,
+                                "name": skill.name,
+                                "description": skill.description,
+                                "content": skill.content,
+                            }
+                            for _, skill in mounted
+                        ]
+                    )
+                    write_job_file(job_dir_resolved, DATASET_SKILLS_FILE, skills)
+                    apply_job_ownership(skills_file)
+                credentials = issue_run_credentials(
+                    job_id,
+                    login.role,
+                    run_kind,
+                    airgapped=admin.airgapped,
+                    user_id=user_id,
+                    datasets=tuple(dataset for dataset, _ in mounted),
+                )
+                handle, labels = self._run_container(
+                    settings,
+                    admin,
+                    job_id=job_id,
+                    run_mode=run_mode,
+                    lifetime_seconds=lifetime_seconds,
+                    chat_turn=chat_turn,
+                    database_url=login.database_url,
+                    login_role=login.role,
+                    credentials=credentials,
+                    run_home=run_home,
+                )
             return handle, labels
         except BaseException:
             if run_home is not None:
@@ -341,6 +390,10 @@ class JobContainerRunner:
         request["egress_allow"] = self._egress_allow(settings, admin.airgapped)
         if chat_turn is not None:
             request["chat_turn"] = chat_turn
+        if credentials.datasets:
+            request["datasets"] = [
+                {"key": dataset.key, "slug": dataset.slug} for dataset in credentials.datasets
+            ]
         if run_home is not None:
             host_home = to_host_path(run_home, cs)
             labels[RUN_HOME_LABEL] = str(host_home)
@@ -352,21 +405,32 @@ class JobContainerRunner:
             raise MissingImageError(cs.agent_image) from error
 
     def run_chat_turn(
-        self, job_id: str, job_dir: Path, chat_turn: str, *, timeout: int = 300
+        self,
+        job_id: str,
+        job_dir: Path,
+        chat_turn: str,
+        *,
+        user_id: UUID | None,
+        timeout: int = 300,
     ) -> None:
-        """Run one chat turn in an ephemeral hardened container and wait for it.
+        """Run one chat turn for ``user_id`` in an ephemeral hardened container
+        and wait for it.
 
-        Inherits the job launch posture. Prompt and reply cross through the
-        turn's files in job_dir, not the database. Raises on storage errors,
-        timeout or non-zero exit, and the container is always removed."""
+        Inherits the job launch posture, and mounts the job's datasets the
+        sender is granted. Prompt and reply cross through the turn's files in
+        job_dir, not the database. Raises on storage errors, timeout or
+        non-zero exit, with the reason when a removed dataset stopped it, and
+        the container is always removed."""
         handle, labels = self._start_agent_container(
             job_id=job_id,
             job_dir=job_dir,
             run_mode="chat",
             lifetime_seconds=timeout,
+            user_id=user_id,
             chat_turn=chat_turn,
         )
         ref = handle["id"]
+        role = labels[AGENT_LOGIN_LABEL]
         try:
             try:
                 outcome = self.client.wait(ref, timeout_seconds=timeout)
@@ -380,9 +444,13 @@ class JobContainerRunner:
             if exit_code is None:
                 exit_code = 1
             if exit_code != 0:
+                stopped = _chat_stop_reasons.get(role)
+                if stopped is not None:
+                    raise ChatStoppedError(stopped)
                 logs = self.client.logs(ref)
                 raise RuntimeError(f"Chat container exited with code {exit_code}: {logs[-2000:]}")
         finally:
+            _chat_stop_reasons.pop(role, None)
             try:
                 # A turn cut at the time limit writes its cost when stopped, so
                 # a forced removal would lose it.
@@ -398,6 +466,16 @@ class JobContainerRunner:
             except LauncherError as error:
                 logger.warning("Failed to remove chat container %s: %s", handle["name"], error)
             self._end_run_of(labels, get_settings().container)
+
+    def stop_chat_turn(self, role: str, reason: str) -> None:
+        """Stop the chat container whose database login is ``role``, so its
+        sender reads ``reason``."""
+        _chat_stop_reasons[role] = reason
+        for entry in self.client.list_containers([f"{AGENT_LOGIN_LABEL}={role}"]):
+            try:
+                self.client.stop(entry["id"], timeout_seconds=_STOP_GRACE_SECONDS)
+            except LauncherNotFoundError:
+                pass
 
     @staticmethod
     def _end_run_of(labels: Mapping[str, str], cs: HostPathSettings) -> None:

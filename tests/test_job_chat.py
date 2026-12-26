@@ -36,10 +36,17 @@ from openscientist.job_chat import (
     run_chat_turn_async,
     send_chat_message,
 )
+from openscientist.job_container.db_login import AGENT_LOGIN_LABEL
 from openscientist.providers.base import Provider
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.helpers import StubClaudeProvider as _ChatProvider
 from tests.helpers import enable_rls
+
+
+def _sender(job: Job) -> UUID:
+    """The job's owner, who sends the chat turns of these tests."""
+    assert job.owner_id is not None
+    return job.owner_id
 
 
 def _build_agent_recorder(
@@ -64,7 +71,7 @@ def _chat_runner_writing(response):
     """Run the chat turn against a fake container that writes the given response
     file, with a stubbed provider for building the request."""
 
-    def _run(job_id, job_dir, chat_turn, *, timeout=300):
+    def _run(job_id, job_dir, chat_turn, *, user_id, timeout=300):
         _chat_turn_files(Path(job_dir), chat_turn)[1].write_text(json.dumps(response))
 
     runner = MagicMock()
@@ -93,7 +100,7 @@ def _chat_runner_writing_sparse(apparent: int):
     """Chat turn against a fake container whose response file is a sparse
     file of ``apparent`` bytes, past the web's read cap."""
 
-    def _run(job_id, job_dir, chat_turn, *, timeout=300):
+    def _run(job_id, job_dir, chat_turn, *, user_id, timeout=300):
         response = _chat_turn_files(Path(job_dir), chat_turn)[1]
         response.write_bytes(b"")
         os.truncate(response, apparent)
@@ -122,7 +129,7 @@ def _chat_launcher():
         _chat_turn_files(request["job_dir"], request["chat_turn"])[1].write_text(
             json.dumps({"output": "ok"})
         )
-        return handle, {}
+        return handle, {AGENT_LOGIN_LABEL: "chat-login"}
 
     def wait(ref, *, timeout_seconds):
         started.set()
@@ -166,13 +173,17 @@ async def test_chat_admission_refuses_concurrent_launch(
     assert db_session.bind is not None
     sessions = async_sessionmaker(db_session.bind, expire_on_commit=False)
     with _chat_launcher() as (client, started, release):
-        first = asyncio.create_task(send_chat_message(db_session, test_job.id, "first", job_dir))
+        first = asyncio.create_task(
+            send_chat_message(db_session, test_job.id, "first", job_dir, _sender(test_job))
+        )
         try:
             assert await asyncio.to_thread(started.wait, 10)
             async with sessions() as other:
                 message = "already running" if same_job else "All chat slots are busy"
                 with pytest.raises(ChatAdmissionError, match=message):
-                    await send_chat_message(other, second_job.id, "second", job_dir)
+                    await send_chat_message(
+                        other, second_job.id, "second", job_dir, _sender(test_job)
+                    )
             assert client.create_agent.call_count == 1
         finally:
             release.set()
@@ -197,7 +208,12 @@ async def test_chat_admission_releases_after_completion(
             client.wait.side_effect = None
             client.wait.return_value = {"exit_code": 1, "timeout": outcome == "timeout"}
         if outcome == "success":
-            assert await send_chat_message(db_session, test_job.id, "first", job_dir) == "ok"
+            assert (
+                await send_chat_message(
+                    db_session, test_job.id, "first", job_dir, _sender(test_job)
+                )
+                == "ok"
+            )
         else:
             match = {
                 "launch-error": "launch failed",
@@ -205,11 +221,16 @@ async def test_chat_admission_releases_after_completion(
                 "timeout": "did not finish",
             }[outcome]
             with pytest.raises(RuntimeError, match=match):
-                await send_chat_message(db_session, test_job.id, "first", job_dir)
+                await send_chat_message(
+                    db_session, test_job.id, "first", job_dir, _sender(test_job)
+                )
         client.create_agent.side_effect = None
         client.wait.side_effect = None
         client.wait.return_value = {"exit_code": 0, "timeout": False}
-        assert await send_chat_message(db_session, test_job.id, "retry", job_dir) == "ok"
+        assert (
+            await send_chat_message(db_session, test_job.id, "retry", job_dir, _sender(test_job))
+            == "ok"
+        )
         assert client.create_agent.call_count == 2
         assert list(job_dir.iterdir()) == []
 
@@ -223,7 +244,9 @@ async def test_chat_admission_holds_cancelled_worker_until_container_exits(
     job_dir = temp_jobs_dir / str(test_job.id)
     job_dir.mkdir()
     with _chat_launcher() as (client, started, release):
-        first = asyncio.create_task(send_chat_message(db_session, test_job.id, "first", job_dir))
+        first = asyncio.create_task(
+            send_chat_message(db_session, test_job.id, "first", job_dir, _sender(test_job))
+        )
         assert await asyncio.to_thread(started.wait, 10)
         chat_turn = client.create_agent.call_args.args[0]["chat_turn"]
         context_path = job_dir / f".chat_context_{chat_turn}.json"
@@ -234,7 +257,9 @@ async def test_chat_admission_holds_cancelled_worker_until_container_exits(
             await first
         try:
             with pytest.raises(ChatAdmissionError, match="already running"):
-                await send_chat_message(db_session, test_job.id, "second", job_dir)
+                await send_chat_message(
+                    db_session, test_job.id, "second", job_dir, _sender(test_job)
+                )
             assert client.create_agent.call_count == 1
             assert list(job_dir.glob(".chat_request_*"))
             assert context_path.read_text() == context
@@ -244,7 +269,10 @@ async def test_chat_admission_holds_cancelled_worker_until_container_exits(
                 while list(job_dir.glob(".chat_request_*")):
                     await asyncio.sleep(0.01)
         assert not context_path.exists()
-        assert await send_chat_message(db_session, test_job.id, "retry", job_dir) == "ok"
+        assert (
+            await send_chat_message(db_session, test_job.id, "retry", job_dir, _sender(test_job))
+            == "ok"
+        )
         assert client.create_agent.call_count == 2
 
 
@@ -262,9 +290,14 @@ async def test_chat_admission_releases_after_preparation_failure(
         release.set()
         with patch("openscientist.job_chat._build_chat_request", side_effect=error):
             with pytest.raises(type(error)):
-                await send_chat_message(db_session, test_job.id, "first", job_dir)
+                await send_chat_message(
+                    db_session, test_job.id, "first", job_dir, _sender(test_job)
+                )
         client.create_agent.assert_not_called()
-        assert await send_chat_message(db_session, test_job.id, "retry", job_dir) == "ok"
+        assert (
+            await send_chat_message(db_session, test_job.id, "retry", job_dir, _sender(test_job))
+            == "ok"
+        )
         client.create_agent.assert_called_once()
 
 
@@ -803,7 +836,7 @@ async def test_send_chat_message_success(
 
     with _chat_runner_writing({"output": "The main findings indicate..."}):
         response = await send_chat_message(
-            db_session, test_job.id, "What are the main findings?", job_dir
+            db_session, test_job.id, "What are the main findings?", job_dir, _sender(test_job)
         )
 
     assert response == "The main findings indicate..."
@@ -828,7 +861,7 @@ async def test_send_chat_message_cleans_up_ipc_files(
     job_dir.mkdir()
 
     with _chat_runner_writing({"output": "ok"}):
-        await send_chat_message(db_session, test_job.id, "hi", job_dir)
+        await send_chat_message(db_session, test_job.id, "hi", job_dir, _sender(test_job))
 
     assert list(job_dir.iterdir()) == []
 
@@ -847,7 +880,7 @@ async def test_send_chat_message_raises_on_container_failure(
 
     with _chat_runner_failing(RuntimeError("Chat container exited with code 1")):
         with pytest.raises(RuntimeError, match="exited with code 1"):
-            await send_chat_message(db_session, test_job.id, "hi", job_dir)
+            await send_chat_message(db_session, test_job.id, "hi", job_dir, _sender(test_job))
 
     history = await get_chat_history(db_session, test_job.id)
     assert len(history) == 0
@@ -867,7 +900,7 @@ async def test_send_chat_message_raises_on_error_response(
 
     with _chat_runner_writing({"error": "Chat executor returned no output"}):
         with pytest.raises(RuntimeError, match="Chat executor returned no output"):
-            await send_chat_message(db_session, test_job.id, "hi", job_dir)
+            await send_chat_message(db_session, test_job.id, "hi", job_dir, _sender(test_job))
 
     history = await get_chat_history(db_session, test_job.id)
     assert len(history) == 0
@@ -895,7 +928,7 @@ async def test_send_chat_message_refuses_an_oversized_response(
         bounded_peak(),
     ):
         with pytest.raises(ChatResponseTooLargeError, match="too large"):
-            await send_chat_message(db_session, test_job.id, "hi", job_dir)
+            await send_chat_message(db_session, test_job.id, "hi", job_dir, _sender(test_job))
 
     history = await get_chat_history(db_session, test_job.id)
     assert len(history) == 0
@@ -1165,7 +1198,7 @@ async def test_overlapping_jobs_each_get_their_own_reply(
     both_requested = threading.Barrier(2, timeout=10)
     both_replied = threading.Barrier(2, timeout=10)
 
-    def _container(job_id, job_dir, chat_turn, *, timeout=300):
+    def _container(job_id, job_dir, chat_turn, *, user_id, timeout=300):
         both_requested.wait()
         asyncio.run(run_chat_turn_async(Path(job_dir), chat_turn, job_id))
         both_replied.wait()
@@ -1201,8 +1234,8 @@ async def test_overlapping_jobs_each_get_their_own_reply(
     ):
         session = MagicMock(spec=AsyncSession)
         replies = await asyncio.gather(
-            _send_message_via_container(session, UUID(int=1), "question A", job_dir),
-            _send_message_via_container(session, UUID(int=2), "question B", job_dir),
+            _send_message_via_container(session, UUID(int=1), "question A", job_dir, UUID(int=9)),
+            _send_message_via_container(session, UUID(int=2), "question B", job_dir, UUID(int=9)),
         )
 
     assert replies == ["answer to question A", "answer to question B"]
@@ -1255,7 +1288,7 @@ async def test_send_chat_message_refused_at_the_job_cap(
         await set_admin_settings_row(test_engine, max_job_cost_usd=100.0)
         try:
             async with async_sessionmaker(test_engine, expire_on_commit=False)() as call_session:
-                await send_chat_message(call_session, job_id, "hi", job_dir)
+                await send_chat_message(call_session, job_id, "hi", job_dir, owner.id)
         finally:
             await reset_admin_settings_row(test_engine)
 

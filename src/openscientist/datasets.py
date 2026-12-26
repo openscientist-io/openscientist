@@ -18,12 +18,14 @@ from sqlalchemy import Select, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openscientist.agent.skills import skill_document
+from openscientist.agent.skills import DATASET_SKILL_CATEGORY, render_skill_md
 from openscientist.database.models import (
     Administrator,
     Dataset,
     DatasetGrant,
     DatasetVersion,
+    JobDataset,
+    Skill,
     User,
 )
 from openscientist.database.models.dataset import (
@@ -34,8 +36,9 @@ from openscientist.database.models.dataset import (
 )
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
-from openscientist.database.session import thread_safe_user_session
+from openscientist.database.session import thread_safe_admin_session, thread_safe_user_session
 from openscientist.job_container.launcher_client import DatasetMeasureResponse
+from openscientist.job_container.secrets import RunDataset
 from openscientist.sizes import format_size
 
 _SLUG = re.compile(SLUG_PATTERN)
@@ -471,19 +474,156 @@ async def dataset_versions(
     return [VersionRow(*row) for row in page.tuples()], total
 
 
-def dataset_skill(view: DatasetView) -> str:
-    """The skill a job with the dataset's latest version gives its agent."""
-    version = view.latest
+def dataset_skill(
+    *, slug: str, name: str, description: str, agent_notes: str, version: VersionView
+) -> Skill:
+    """The unsaved skill a job using ``version`` of the dataset gives its agent."""
+    mount_path = f"/datasets/{slug}"
     lines = [
-        f"# {view.name}",
+        f"# {name}",
         "",
-        f"Mounted read-only at `{view.mount_path}`, version {version.number} "
+        f"Mounted read-only at `{mount_path}`, version {version.number} "
         f"registered {version.registered_at:%Y-%m-%d}, {format_size(version.size_bytes)} "
-        f"in {version.file_count} files.",
+        f"in {version.file_count} files. A run for someone without access to the "
+        "dataset does not have it mounted.",
     ]
-    if view.agent_notes.strip():
-        lines += ["", view.agent_notes.strip()]
+    if agent_notes.strip():
+        lines += ["", agent_notes.strip()]
     if version.entries:
         lines += ["", "## Top-level entries", ""]
-        lines += [f"- `{view.mount_path}/{entry}`" for entry in version.entries]
-    return skill_document(f"dataset--{view.slug}", view.description, view.name, "\n".join(lines))
+        lines += [f"- `{mount_path}/{entry}`" for entry in version.entries]
+    return Skill(
+        category=DATASET_SKILL_CATEGORY,
+        slug=slug,
+        name=name,
+        description=description,
+        content="\n".join(lines),
+    )
+
+
+def dataset_skill_document(view: DatasetView) -> str:
+    """The ``SKILL.md`` a new job using the dataset gives its agent."""
+    return render_skill_md(
+        dataset_skill(
+            slug=view.slug,
+            name=view.name,
+            description=view.description,
+            agent_notes=view.agent_notes,
+            version=view.latest,
+        )
+    )
+
+
+async def record_job_datasets(job_id: UUID, owner_id: UUID) -> None:
+    """Give a new job the latest version of every dataset RLS shows its owner."""
+    async with thread_safe_user_session(owner_id) as session:
+        latest = list(
+            await session.scalars(
+                select(DatasetVersion.id)
+                .distinct(DatasetVersion.dataset_id)
+                .order_by(DatasetVersion.dataset_id, DatasetVersion.number.desc())
+            )
+        )
+    if not latest:
+        return
+    async with thread_safe_admin_session() as session:
+        session.add_all(JobDataset(job_id=job_id, dataset_version_id=version) for version in latest)
+        await session.commit()
+
+
+@dataclass(frozen=True)
+class JobDatasetRow:
+    """A dataset version a job uses, as its page lists it."""
+
+    slug: str
+    name: str
+    version: int
+
+
+async def job_dataset_rows(
+    user_id: UUID, job_id: UUID, offset: int, limit: int
+) -> tuple[list[JobDatasetRow], int]:
+    """One page by name of the dataset versions the job uses that RLS shows
+    ``user_id``, and the total."""
+    listed = (
+        select(Dataset.slug, Dataset.name, DatasetVersion.number)
+        .join(DatasetVersion, DatasetVersion.dataset_id == Dataset.id)
+        .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
+        .where(JobDataset.job_id == job_id)
+    )
+    async with thread_safe_user_session(user_id) as session:
+        page = await session.execute(
+            listed.order_by(Dataset.name, Dataset.slug).offset(offset).limit(limit)
+        )
+        total = await count_rows(session, listed)
+    return [JobDatasetRow(*row) for row in page.tuples()], total
+
+
+async def run_datasets(job_id: str, user_id: UUID | None) -> list[tuple[RunDataset, Skill]]:
+    """The job's dataset versions RLS shows ``user_id`` now, which a run for
+    ``user_id`` mounts, each with the skill its agent reads."""
+    if user_id is None:
+        return []
+    async with thread_safe_user_session(user_id) as session:
+        rows = (
+            await session.execute(
+                select(
+                    DatasetVersion.id.label("version_id"),
+                    Dataset.id,
+                    Dataset.slug,
+                    Dataset.name,
+                    Dataset.description,
+                    Dataset.agent_notes,
+                    DatasetVersion.number,
+                    DatasetVersion.created_at,
+                    DatasetVersion.size_bytes,
+                    DatasetVersion.file_count,
+                    DatasetVersion.entries,
+                )
+                .join(DatasetVersion, DatasetVersion.dataset_id == Dataset.id)
+                .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
+                .where(JobDataset.job_id == UUID(job_id))
+                .order_by(Dataset.slug)
+            )
+        ).all()
+    if not rows:
+        return []
+    async with thread_safe_admin_session() as session:
+        keys = await version_directories(session, [row.version_id for row in rows])
+    return [
+        (
+            RunDataset(dataset_id=row.id, name=row.name, key=keys[row.version_id], slug=row.slug),
+            dataset_skill(
+                slug=row.slug,
+                name=row.name,
+                description=row.description,
+                agent_notes=row.agent_notes,
+                version=VersionView(
+                    row.version_id,
+                    row.number,
+                    row.created_at,
+                    row.size_bytes,
+                    row.file_count,
+                    row.entries,
+                ),
+            ),
+        )
+        for row in rows
+    ]
+
+
+async def still_visible(
+    datasets: tuple[RunDataset, ...], user_id: UUID | None
+) -> tuple[RunDataset, ...]:
+    """The ``datasets`` RLS shows ``user_id`` now."""
+    if not datasets or user_id is None:
+        return ()
+    async with thread_safe_user_session(user_id) as session:
+        visible = set(
+            await session.scalars(
+                select(Dataset.id).where(
+                    Dataset.id.in_([dataset.dataset_id for dataset in datasets])
+                )
+            )
+        )
+    return tuple(dataset for dataset in datasets if dataset.dataset_id in visible)

@@ -11,7 +11,13 @@ from typing import Any
 from docker.types import LogConfig, Mount, Ulimit
 
 from openscientist_launcher.config import LauncherConfig
-from openscientist_launcher.validation import AgentLaunch, ExecRequest, job_data_dir
+from openscientist_launcher.datasets import DATASETS_MOUNT
+from openscientist_launcher.validation import (
+    AgentLaunch,
+    DatasetMount,
+    ExecRequest,
+    job_data_dir,
+)
 
 AGENT_APP_DIR = "/agent"
 #: The run home's mount target, outside the job mount so the daemon's
@@ -39,6 +45,21 @@ def _bind(source: str, target: str, *, read_only: bool) -> Mount:
 def _job_mount(job_id: str) -> str:
     """Where a container sees its job directory, the same path in the agent and the executor."""
     return f"{AGENT_APP_DIR}/jobs/{job_id}"
+
+
+def _dataset_binds(cfg: LauncherConfig, datasets: tuple[DatasetMount, ...]) -> list[Mount]:
+    """One read-only mount per dataset, never the datasets root."""
+    if not datasets:
+        return []
+    assert cfg.datasets_root is not None, "validation refuses datasets without a source"
+    return [
+        _bind(
+            str(cfg.datasets_root / dataset.key),
+            f"{DATASETS_MOUNT}/{dataset.slug}",
+            read_only=True,
+        )
+        for dataset in datasets
+    ]
 
 
 def _labels(cfg: LauncherConfig, job_id: str, container_type: str) -> dict[str, str]:
@@ -70,6 +91,7 @@ def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) 
     mounts = [_bind(str(cfg.jobs_root / launch.job_id), job_mount, read_only=False)]
     data_dir = job_data_dir(cfg.jobs_root / launch.job_id, required=True)
     mounts.append(_bind(str(data_dir), f"{job_mount}/data", read_only=True))
+    mounts.extend(_dataset_binds(cfg, launch.datasets))
     if launch.phenix and cfg.phenix_host_path:
         phenix = Path(cfg.phenix_host_path).expanduser().resolve()
         mounts.append(_bind(str(phenix), PHENIX_PATH, read_only=True))
@@ -127,6 +149,7 @@ def executor_run_kwargs(cfg: LauncherConfig, req: ExecRequest, *, network: str) 
     data_dir = job_data_dir(job_dir)
     if data_dir is not None:
         mounts.append(_bind(str(data_dir), str(job_mount / "data"), read_only=True))
+    mounts.extend(_dataset_binds(cfg, req.datasets))
 
     def in_container(path: Path) -> str:
         return str(job_mount / path.relative_to(job_dir))
