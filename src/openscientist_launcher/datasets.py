@@ -16,6 +16,8 @@ from typing import TypedDict
 SOURCE_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$")
 #: How many top-level entries a measure lists.
 ENTRY_LIMIT = 200
+#: How many sources the launcher walks at once, apart from executor runs and waits.
+MEASURE_THREADS = 4
 
 
 class Measure(TypedDict):
@@ -47,15 +49,20 @@ def source_path(root: Path, key: str) -> Path | None:
     return path if stat.S_ISDIR(mode) else None
 
 
+def _refuse(error: OSError) -> None:
+    raise error
+
+
 def measure_source(root: Path, key: str) -> Measure | None:
     """The size, file count and top-level entries of the source ``key``, or None
-    when ``root`` holds no such source. Symlinks count as entries, never followed."""
+    when ``root`` holds no such source. Symlinks count as entries, never
+    followed. A directory it cannot read raises ``OSError``."""
     path = source_path(root, key)
     if path is None:
         return None
     size = 0
     files = 0
-    for directory, _, names in os.walk(path):
+    for directory, _, names in os.walk(path, onerror=_refuse):
         for name in names:
             info = os.lstat(os.path.join(directory, name))
             if stat.S_ISREG(info.st_mode):

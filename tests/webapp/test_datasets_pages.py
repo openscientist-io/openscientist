@@ -104,7 +104,7 @@ async def test_the_datasets_tab_lists_the_granted_datasets_only(visitors: _Visit
                 assert (row["slug"], row["version"], row["size"], row["mount"]) == (
                     visitors.slug,
                     2,
-                    "4.2 MB",
+                    "4.0 MB",
                     f"/datasets/{visitors.slug}",
                 )
             else:
@@ -120,7 +120,7 @@ async def test_a_user_with_access_sees_the_versions_and_the_agents_skill(
         await browser.open("/")
         await browser.should_see("Single-cell RNA-seq of mouse hepatocytes.", retries=50)
         await browser.should_see("Version 2, ")
-        await browser.should_see("4.2 MB, 7 files")
+        await browser.should_see("4.0 MB, 7 files")
         rows = await _rows_once(browser, "dataset-versions", lambda rows: len(rows) == 2)
         assert [(row["number"], row["files"], row["directory"]) for row in rows] == [
             (2, 7, ""),

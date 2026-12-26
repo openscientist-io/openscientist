@@ -29,7 +29,12 @@ from openscientist_launcher.backend import (
     make_backend,
 )
 from openscientist_launcher.config import LauncherConfig
-from openscientist_launcher.datasets import Measure, measure_source, source_keys
+from openscientist_launcher.datasets import (
+    MEASURE_THREADS,
+    Measure,
+    measure_source,
+    source_keys,
+)
 from openscientist_launcher.errors import (
     ApiError,
     bad_request,
@@ -183,6 +188,8 @@ def create_app(cfg: LauncherConfig) -> Starlette:
     # Executor runs and waits block until a container exits, so they get their
     # own limiter and never leave health, list or stop without a thread.
     long_calls = anyio.CapacityLimiter(LONG_CALL_THREADS)
+    # Walking a large dataset takes minutes, so walks queue among themselves.
+    measures = anyio.CapacityLimiter(MEASURE_THREADS)
 
     async def blocking(fn: Callable[..., _T], *args: object) -> _T:
         return await anyio.to_thread.run_sync(partial(fn, *args))
@@ -247,8 +254,8 @@ def create_app(cfg: LauncherConfig) -> Starlette:
         return JSONResponse(await blocking(server.dataset_sources))
 
     async def measure_dataset(request: Request) -> JSONResponse:
-        # Walking a large dataset can take minutes, so it never holds a short-call thread.
-        return JSONResponse(await long_blocking(server.measure_dataset, request.path_params["key"]))
+        measure = partial(server.measure_dataset, request.path_params["key"])
+        return JSONResponse(await anyio.to_thread.run_sync(measure, limiter=measures))
 
     app = Starlette(
         lifespan=lifespan,

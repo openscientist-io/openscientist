@@ -29,7 +29,6 @@ from openscientist.datasets import (
     dataset_versions,
     dataset_view,
     delete_dataset,
-    format_size,
     grant_dataset,
     grantable_users,
     register_dataset,
@@ -269,25 +268,6 @@ async def test_a_directory_another_version_holds_cannot_become_a_version(people:
     assert {row.id: row.version for row in rows}[other] == 1
 
 
-@pytest.mark.parametrize(
-    ("size_bytes", "shown"),
-    [
-        (0, "0 B"),
-        (999, "999 B"),
-        (1000, "1.0 KB"),
-        (4_200_000, "4.2 MB"),
-        (925_900_000, "925.9 MB"),
-        (6_500_000_000, "6.5 GB"),
-        (999_949_999_999, "999.9 GB"),
-        (1_200_000_000_000, "1.2 TB"),
-    ],
-)
-def test_sizes_show_in_the_largest_unit_that_keeps_them_at_least_one(
-    size_bytes: int, shown: str
-) -> None:
-    assert format_size(size_bytes) == shown
-
-
 @pytest.mark.asyncio
 async def test_the_skill_points_the_agent_at_the_mounted_files_and_notes(people: _People) -> None:
     slug = _unique("atlas")
@@ -300,7 +280,7 @@ async def test_the_skill_points_the_agent_at_the_mounted_files_and_notes(people:
     assert view is not None
     skill = dataset_skill(view)
     assert f"Mounted read-only at `/datasets/{slug}`, version 2 registered" in skill
-    assert "4.2 MB in 3 files." in skill
+    assert "4.0 MB in 3 files." in skill
     assert "Load with scanpy." in skill
     assert f"- `/datasets/{slug}/atlas.h5ad`" in skill
     assert f"- `/datasets/{slug}/raw/`" in skill

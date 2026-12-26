@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 
-from nicegui import ui
+from nicegui import background_tasks, ui
 from nicegui.events import GenericEventArguments
 
 from openscientist.datasets import (
@@ -18,7 +19,6 @@ from openscientist.datasets import (
     dataset_rows,
     dataset_view,
     delete_dataset,
-    format_size,
     grant_dataset,
     grantable_users,
     held_source_keys,
@@ -35,6 +35,7 @@ from openscientist.job_container.launcher_client import (
     LauncherError,
     LauncherNotFoundError,
 )
+from openscientist.sizes import format_size
 from openscientist.webapp_components.components.common import render_dialog_actions
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
@@ -50,6 +51,11 @@ from openscientist.webapp_components.utils.permissions import (
 logger = logging.getLogger(__name__)
 
 Reload = Callable[[], Awaitable[None]]
+
+# Every open picker shares these, so admins paging through directories walk
+# at most two at a time and leave the launcher's other measure threads free.
+_PICKER_WALKS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dataset-picker")
+_MEASURING = "measuring…"
 
 _COLUMNS: list[dict[str, object]] = [
     {"name": "name", "label": "Name", "field": "name", "align": "left"},
@@ -153,36 +159,51 @@ async def _free_source_keys() -> list[str] | None:
 
 
 def _directory_picker(
-    free: list[str], on_pick: Callable[[str | None], object] | None = None
+    dialog: ui.dialog, free: list[str], on_pick: Callable[[str | None], object] | None = None
 ) -> PagedTable:
-    """A table of the ``free`` directories with their sizes and one row
-    tickable, telling ``on_pick`` the ticked one. Only the shown page is measured."""
+    """A table of the ``free`` directories with one row tickable, telling
+    ``on_pick`` the ticked one. Rows show at once and their sizes fill in as
+    the shown pages are measured, which stops when ``dialog`` closes."""
     measures: dict[str, tuple[str, int | str]] = {}
+    started: set[str] = set()
+    closed = False
 
-    async def measure(key: str) -> tuple[str, int | str]:
-        if key not in measures:
-            try:
-                found = await asyncio.to_thread(_measure, key)
-            except LauncherNotFoundError:
-                measures[key] = ("removed", "removed")
-            except LauncherError as exc:
-                logger.error("Cannot measure dataset source %s: %s", key, exc)
-                measures[key] = ("unknown", "unknown")
-            else:
-                measures[key] = (format_size(found["size_bytes"]), found["file_count"])
-        return measures[key]
+    def close(event: object) -> None:
+        nonlocal closed
+        closed = closed or not dialog.value
+
+    dialog.on_value_change(close)
+
+    def walk(key: str) -> DatasetMeasureResponse | None:
+        return None if closed else _measure(key)
+
+    async def measure(key: str) -> None:
+        try:
+            found = await asyncio.get_running_loop().run_in_executor(_PICKER_WALKS, walk, key)
+        except LauncherNotFoundError:
+            measures[key] = ("removed", "removed")
+        except LauncherError as exc:
+            logger.error("Cannot measure dataset source %s: %s", key, exc)
+            measures[key] = ("unknown", "unknown")
+        else:
+            if found is None:
+                return
+            measures[key] = (format_size(found["size_bytes"]), found["file_count"])
+        if not closed:
+            await picker.reload()
 
     async def load(search: str, offset: int, limit: int) -> TablePage:
         wanted = search.casefold()
         page = list_page([{"key": key} for key in free if wanted in key.casefold()], offset, limit)
-        sizes = await asyncio.gather(*(measure(str(row["key"])) for row in page.rows))
-        return TablePage(
-            [
-                {**row, "size": size, "files": files}
-                for row, (size, files) in zip(page.rows, sizes, strict=True)
-            ],
-            page.total,
-        )
+        rows = []
+        for row in page.rows:
+            key = str(row["key"])
+            if key not in started and not closed:
+                started.add(key)
+                background_tasks.create(measure(key), name=f"measure dataset source {key}")
+            size, files = measures.get(key, (_MEASURING, ""))
+            rows.append({**row, "size": size, "files": files})
+        return TablePage(rows, page.total)
 
     def setup(table: ui.table) -> None:
         if on_pick is not None:
@@ -191,7 +212,7 @@ def _directory_picker(
                 lambda event: pick(str(event.selection[0]["key"]) if event.selection else None)
             )
 
-    return PagedTable(
+    picker = PagedTable(
         load,
         columns=_DIRECTORY_COLUMNS,
         row_key="key",
@@ -203,6 +224,7 @@ def _directory_picker(
         dense=True,
         selection="single",
     )
+    return picker
 
 
 def _picked(picker: PagedTable) -> str | None:
@@ -290,7 +312,7 @@ async def _open_register_dialog(on_changed: Reload) -> None:
             "text-subtitle2"
         )
         directory = _directory_picker(
-            free, lambda key: slug.set_value(suggested_slug(key) if key else "")
+            dialog, free, lambda key: slug.set_value(suggested_slug(key) if key else "")
         )
         name, description, notes = _text_fields()
         slug = ui.input("Path name").props("outlined dense").classes("w-full")
@@ -313,8 +335,10 @@ async def _open_register_dialog(on_changed: Reload) -> None:
                 ui.notify(problem, type="warning")
                 return
             measure = await status.measured(key, confirm)
-            actor = None if measure is None else await admin_actor()
-            if measure is None or actor is None:
+            if measure is None or not dialog.value:
+                return
+            actor = await admin_actor()
+            if actor is None:
                 return
             access, admin_id = actor
             try:
@@ -349,7 +373,7 @@ async def _open_version_dialog(dataset_id: UUID, name: str, on_changed: Reload) 
     with ui.dialog() as dialog, ui.card().classes("w-[560px]"):
         ui.label(f"New Version of {name}").classes("text-h6")
         ui.label("Directory of the new version").classes("text-subtitle2")
-        directory = _directory_picker(free)
+        directory = _directory_picker(dialog, free)
         ui.label(
             "Jobs already created keep the version they started with. New jobs get this one. "
             "Everyone with access keeps it."
@@ -362,8 +386,10 @@ async def _open_version_dialog(dataset_id: UUID, name: str, on_changed: Reload) 
                 ui.notify("Pick a directory", type="warning")
                 return
             measure = await status.measured(key, confirm)
-            actor = None if measure is None else await admin_actor()
-            if measure is None or actor is None:
+            if measure is None or not dialog.value:
+                return
+            actor = await admin_actor()
+            if actor is None:
                 return
             access, admin_id = actor
             try:
