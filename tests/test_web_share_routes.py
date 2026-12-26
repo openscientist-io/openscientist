@@ -162,13 +162,18 @@ async def test_web_share_listing_shows_the_share_the_owner_just_created(
             headers=headers,
         )
         listing = await client.get(f"/web/shares/job/{job.id}", headers=headers)
+        past_the_end = await client.get(
+            f"/web/shares/job/{job.id}", params={"offset": 1}, headers=headers
+        )
 
     assert created.status_code == 200, created.text
     assert listing.status_code == 200, listing.text
-    entries = listing.json()
+    entries = listing.json()["shares"]
     assert [entry["shared_with_email"] for entry in entries] == [share_target.email]
     assert entries[0]["shared_with_name"] == share_target.name
     assert entries[0]["permission_level"] == "edit"
+    assert listing.json()["total"] == 1
+    assert past_the_end.json() == {"shares": [], "total": 1}
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,5 @@
 """The admin adds sign-up domains with a button and removes them from their
-chips, each change saved at once with its history row."""
+rows in a paged table, each change saved at once with its history row."""
 
 from __future__ import annotations
 
@@ -77,24 +77,35 @@ async def _history(test_engine: AsyncEngine) -> list[tuple[str | None, str | Non
         return list(changes.tuples())
 
 
-def _chips(browser: SimulatedBrowser) -> list[str]:
-    """The domains the page shows, none rather than an error when the list is empty."""
+def _table(browser: SimulatedBrowser) -> ui.table:
+    """The domains table, hidden or not."""
     assert browser.client is not None
-    return [
-        element.text
+    [table] = [
+        element
         for element in browser.client.layout.descendants()
-        if isinstance(element, ui.chip) and element.value
+        if isinstance(element, ui.table) and "approved-domains" in element._markers
     ]
+    return table
 
 
-async def _chips_once(browser: SimulatedBrowser, expected: list[str]) -> None:
-    """Wait for the chips to show exactly ``expected``, as a save runs in the background."""
+def _domains(browser: SimulatedBrowser) -> list[str]:
+    """The domains the table's page shows, none while the table is hidden."""
+    table = _table(browser)
+    return [row["domain"] for row in table.rows] if table.visible else []
+
+
+async def _domains_once(browser: SimulatedBrowser, expected: list[str]) -> None:
+    """Wait for the table to show exactly ``expected``, as a save runs in the background."""
     deadline = time.monotonic() + 5
-    while _chips(browser) != expected:
+    while _domains(browser) != expected:
         assert time.monotonic() < deadline, (
-            f"the chips show {_chips(browser)}, notified {browser.notify.messages}"
+            f"the table shows {_domains(browser)}, notified {browser.notify.messages}"
         )
         await asyncio.sleep(0.02)
+
+
+def _remove(browser: SimulatedBrowser, domain: str) -> None:
+    browser.find(kind=ui.table, marker="approved-domains").trigger("remove", {"domain": domain})
 
 
 def _add(browser: SimulatedBrowser, text: str) -> None:
@@ -113,22 +124,21 @@ async def test_an_admin_adds_and_removes_domains_each_saved_at_once(
         await browser.should_see("No domain is approved", retries=50)
 
         _add(browser, "Uni.Example")
-        await _chips_once(browser, ["uni.example"])
+        await _domains_once(browser, ["uni.example"])
         await browser.should_not_see("No domain is approved")
-        assert browser.find(kind=ui.input, marker="domain-input").elements.pop().value == ""
+        entry = browser.find(kind=ui.input, marker="domain-input").elements.pop()
+        deadline = time.monotonic() + 5
+        while entry.value != "":
+            assert time.monotonic() < deadline, f"the input still holds {entry.value!r}"
+            await asyncio.sleep(0.02)
 
         _add(browser, "lab.uni.example")
-        await _chips_once(browser, ["lab.uni.example", "uni.example"])
+        await _domains_once(browser, ["lab.uni.example", "uni.example"])
         assert await _stored(test_engine) == ["lab.uni.example", "uni.example"]
 
-        [uni] = [
-            chip
-            for chip in browser.find(kind=ui.chip, marker="approved-domain").elements
-            if chip.text == "uni.example"
-        ]
-        uni.set_value(False)
+        _remove(browser, "uni.example")
         await browser.should_see("Removed uni.example", retries=50)
-        await _chips_once(browser, ["lab.uni.example"])
+        await _domains_once(browser, ["lab.uni.example"])
 
     assert await _stored(test_engine) == ["lab.uni.example"]
     assert await _history(test_engine) == [
@@ -157,16 +167,11 @@ async def test_a_change_applies_to_the_list_another_admin_stored_meanwhile(
 
         await _store_elsewhere(test_engine, ["other.example"])
         _add(browser, "uni.example")
-        await _chips_once(browser, ["other.example", "uni.example"])
+        await _domains_once(browser, ["other.example", "uni.example"])
         assert await _stored(test_engine) == ["other.example", "uni.example"]
 
         await _store_elsewhere(test_engine, ["uni.example"])
-        [uni] = [
-            chip
-            for chip in browser.find(kind=ui.chip, marker="approved-domain").elements
-            if chip.text == "uni.example"
-        ]
-        uni.set_value(False)
+        _remove(browser, "uni.example")
         await browser.should_see("No domain is approved", retries=50)
 
     assert await _stored(test_engine) == []
@@ -182,16 +187,16 @@ async def test_a_removal_refused_after_losing_admin_rights_keeps_the_domain(
         await browser.open("/")
         await browser.should_see("No domain is approved", retries=50)
         _add(browser, "uni.example")
-        await _chips_once(browser, ["uni.example"])
+        await _domains_once(browser, ["uni.example"])
 
         async with AsyncSession(test_engine) as db:
             await db.execute(delete(Administrator).where(Administrator.user_id == admin))
             await db.commit()
-        browser.find(kind=ui.chip, marker="approved-domain").elements.pop().set_value(False)
+        _remove(browser, "uni.example")
         await browser.should_see(
             "Your admin session is no longer valid. Please refresh the page.", retries=50
         )
-        await _chips_once(browser, ["uni.example"])
+        await _domains_once(browser, ["uni.example"])
 
     assert await _stored(test_engine) == ["uni.example"]
 
@@ -213,10 +218,27 @@ async def test_a_domain_that_adds_nothing_is_refused_and_stores_nothing(
     async with user_simulation(root=_settings_tab(admin)) as browser:
         browser.http_client.cookies.set("session_token", token)
         await browser.open("/")
-        await _chips_once(browser, ["uni.example"])
+        await _domains_once(browser, ["uni.example"])
 
         _add(browser, text)
         await browser.should_see(message, retries=50)
 
     assert await _stored(test_engine) == ["uni.example"]
     assert await _history(test_engine) == []
+
+
+@pytest.mark.asyncio
+async def test_many_domains_list_ten_at_a_time_and_a_search_narrows_them(
+    signed_in_admin: tuple[UUID, str], test_engine: AsyncEngine
+) -> None:
+    admin, token = signed_in_admin
+    stored = sorted(f"uni-{index:02d}.example" for index in range(12))
+    await set_admin_settings_row(test_engine, auto_approve_email_domains=stored)
+    async with user_simulation(root=_settings_tab(admin)) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        await _domains_once(browser, stored[:10])
+        assert _table(browser).pagination["rowsNumber"] == 12
+
+        browser.find(kind=ui.input, marker="approved-domains-search").type("uni-11")
+        await _domains_once(browser, ["uni-11.example"])

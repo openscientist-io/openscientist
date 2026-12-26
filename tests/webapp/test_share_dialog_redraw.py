@@ -15,7 +15,6 @@ import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
 from nicegui.testing import user_simulation
-from nicegui.testing.user_interaction import UserInteraction
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -92,7 +91,7 @@ async def test_making_a_job_public_is_confirmed_although_the_page_redraws(
         browser.http_client.cookies.set("session_token", shared_job.token)
         await browser.open("/")
         browser.find("Open share dialog").click()
-        await browser.should_see("Current Shares", retries=50)
+        await browser.should_see(marker="share-list", retries=50)
         browser.find(kind=ui.switch).click()
         await browser.should_see(
             "Any signed-in user with the link can now view this job", retries=50
@@ -127,15 +126,18 @@ async def test_two_revokes_in_a_row_both_revoke_and_confirm(
         browser.http_client.cookies.set("session_token", shared_job.token)
         await browser.open("/")
         browser.find("Open share dialog").click()
-        await browser.should_see("Current Shares", retries=50)
-        revoke_buttons = [
-            button
-            for button in browser.find(kind=ui.button).elements
-            if isinstance(button, ui.button) and button.props.get("icon") == "delete"
-        ]
-        assert len(revoke_buttons) == 2
-        for button in revoke_buttons:
-            UserInteraction(browser, {button}, None).click()
+        await browser.should_see(marker="share-list", retries=50)
+        share_list = browser.find(marker="share-list")
+        (table,) = share_list.elements
+        assert isinstance(table, ui.table)
+        for _ in range(100):
+            if len(table.rows) == 2:
+                break
+            await asyncio.sleep(0.05)
+        rows = list(table.rows)
+        assert len(rows) == 2
+        for row in rows:
+            share_list.trigger("revoke", row)
         for _ in range(100):
             if len(entered) == 2:
                 break

@@ -1,6 +1,6 @@
 """The research question card of the job page: the question as the scientist
-wrote it, the attached images in a gallery below it, the other attachments
-listed under it and a Show more for a long question."""
+wrote it with a Show more for a long question, and the attached files below it
+ten at a time, images shown inline and other files as links."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ async def _seed(
     question: str,
     is_public: bool,
     agent_status: str | None = None,
+    extra_files: int = 0,
 ) -> tuple[dict[str, str], tuple[UUID, UUID]]:
     async with AsyncSession(test_engine, expire_on_commit=False) as db:
         owner = User(email=f"owner-{uuid4().hex}@prompt.test", name="Owner", is_approved=True)
@@ -63,6 +64,7 @@ async def _seed(
             ("blot.jpg", "image", "image/jpeg"),
             ("counts.csv", "csv", "text/csv"),
             ("notes.pdf", "pdf", "application/pdf"),
+            *((f"table-{index:02d}.csv", "csv", "text/csv") for index in range(extra_files)),
         ):
             db.add(
                 JobDataFile(
@@ -104,6 +106,13 @@ async def _cleanup(
 @pytest_asyncio.fixture
 async def question_job(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str]]:
     seeded, users = await _seed(test_engine, question=_QUESTION, is_public=True)
+    yield seeded
+    await _cleanup(test_engine, seeded, users)
+
+
+@pytest_asyncio.fixture
+async def crowded_job(test_engine: AsyncEngine) -> AsyncIterator[dict[str, str]]:
+    seeded, users = await _seed(test_engine, question=_QUESTION, is_public=False, extra_files=8)
     yield seeded
     await _cleanup(test_engine, seeded, users)
 
@@ -169,23 +178,17 @@ def _click(client: Client, button: ui.button) -> None:
         listener.handler(None)
 
 
-def _gallery(client: Client) -> str:
-    gallery = next(
-        (e for e in _elements(client, ui.html) if "os-prompt-gallery" in e.classes), None
-    )
-    return gallery.content if gallery is not None else ""
+def _attachment_table(client: Client) -> ui.table | None:
+    return next((e for e in _elements(client, ui.table) if "attachments" in e._markers), None)
 
 
-def _attachments(client: Client) -> dict[str, tuple[str, list[str]]]:
-    """The listed attachments by name, with their link and icon classes."""
-    listed: dict[str, tuple[str, list[str]]] = {}
-    for link in _elements(client, ui.link):
-        if "os-attachment" not in link.classes:
-            continue
-        name = next(d.text for d in link.descendants() if isinstance(d, ui.label))
-        icon = next(d for d in link.descendants() if d.tag == "i")
-        listed[name] = (link.props["href"], list(icon.classes))
-    return listed
+def _attachments(client: Client) -> list[tuple[str, str, bool, str]]:
+    """The page of attachments shown, each as its name, link, whether it shows
+    inline as an image, and its icon."""
+    table = _attachment_table(client)
+    if table is None or not table.visible:
+        return []
+    return [(row["name"], row["url"], row["image"], row["icon"]) for row in table.rows]
 
 
 @pytest.mark.asyncio
@@ -200,38 +203,48 @@ async def test_the_owner_sees_the_question_as_written(
 
 
 @pytest.mark.asyncio
-async def test_attached_images_go_to_the_gallery_and_other_files_to_chips(
+async def test_attached_images_show_inline_and_other_files_as_links_in_upload_order(
     database: Forwarder, question_job: dict[str, str], served_page: ServedPage
 ) -> None:
     job_id = question_job["job_id"]
     client = await _build(served_page, question_job["owner_token"], job_id)
 
-    gallery = _gallery(client)
-    assert attachment_url(job_id, "data/fig 1.png") in gallery
-    assert attachment_url(job_id, "data/blot.jpg") in gallery
-    assert attachment_url(job_id, "data/counts.csv") not in gallery
-    assert _attachments(client) == {
-        "counts.csv": (
-            attachment_url(job_id, "data/counts.csv"),
-            ["fa-solid", "fa-file-csv"],
-        ),
-        "notes.pdf": (
-            attachment_url(job_id, "data/notes.pdf"),
-            ["fa-solid", "fa-file-pdf"],
-        ),
-    }
+    assert _attachments(client) == [
+        ("fig 1.png", attachment_url(job_id, "data/fig 1.png"), True, "fa-file"),
+        ("blot.jpg", attachment_url(job_id, "data/blot.jpg"), True, "fa-file"),
+        ("counts.csv", attachment_url(job_id, "data/counts.csv"), False, "fa-file-csv"),
+        ("notes.pdf", attachment_url(job_id, "data/notes.pdf"), False, "fa-file-pdf"),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_public_reader_gets_neither_images_nor_attachments(
+async def test_many_attachments_show_ten_at_a_time(
+    database: Forwarder, crowded_job: dict[str, str], served_page: ServedPage
+) -> None:
+    client = await _build(served_page, crowded_job["owner_token"], crowded_job["job_id"])
+
+    names = [name for name, _, _, _ in _attachments(client)]
+    assert names == [
+        "fig 1.png",
+        "blot.jpg",
+        "counts.csv",
+        "notes.pdf",
+        *(f"table-{index:02d}.csv" for index in range(6)),
+    ]
+    table = _attachment_table(client)
+    assert table is not None
+    assert table.pagination["rowsNumber"] == 12
+
+
+@pytest.mark.asyncio
+async def test_a_public_reader_gets_no_attachments(
     database: Forwarder, question_job: dict[str, str], served_page: ServedPage
 ) -> None:
     client = await _build(served_page, question_job["reader_token"], question_job["job_id"])
 
     assert _question_label(client).text == _QUESTION
     assert "/web/jobs/" not in _question_label(client).text
-    assert _gallery(client) == ""
-    assert _attachments(client) == {}
+    assert _attachment_table(client) is None
 
 
 @pytest.mark.asyncio
@@ -292,15 +305,16 @@ def _image_data_uri(width: int, height: int) -> str:
 
 
 @pytest.mark.requires_weasyprint
-def test_a_tall_gallery_image_is_capped_without_distorting_its_ratio() -> None:
+def test_a_tall_attached_image_is_capped_without_distorting_its_ratio() -> None:
     """A portrait figure fits the height cap by shrinking to keep its ratio,
     not by stretching a full width at a clamped height."""
     from openscientist.webapp_components.pages.job_detail.prompt import _PROMPT_CSS
     from tests.webapp.css_layout import box_by_id, layout
 
     fragment = (
-        '<div id="prompt" class="os-prompt-gallery">'
-        f'<img id="tall" src="{_image_data_uri(200, 1000)}" alt="Tall"></div>'
+        '<div id="prompt">'
+        f'<img id="tall" class="os-attachment-image" src="{_image_data_uri(200, 1000)}" '
+        'alt="Tall"></div>'
     )
     boxes = layout(fragment, _PROMPT_CSS, quasar=True)
     box = box_by_id(boxes, "tall")

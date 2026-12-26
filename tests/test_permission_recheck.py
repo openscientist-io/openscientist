@@ -676,7 +676,7 @@ async def test_viewer_whose_share_is_removed_stops_receiving_status_updates(
 def _share_controller(job_actors: dict, target_email: str) -> dialogs_module._ShareDialogController:
     controller = dialogs_module._ShareDialogController(
         job_id=str(job_actors["job_id"]),
-        shares_container=MagicMock(),
+        shares=AsyncMock(),
         public_switch=MagicMock(),
         email_input=MagicMock(),
         selected_user_container=MagicMock(),
@@ -756,7 +756,7 @@ async def test_owner_with_deleted_session_cannot_change_visibility(
 
     controller = dialogs_module._ShareDialogController(
         job_id=str(job_actors["job_id"]),
-        shares_container=MagicMock(),
+        shares=AsyncMock(),
         public_switch=MagicMock(),
         email_input=MagicMock(),
         selected_user_container=MagicMock(),
@@ -783,7 +783,7 @@ async def test_live_owner_can_change_visibility(
 
     controller = dialogs_module._ShareDialogController(
         job_id=str(job_actors["job_id"]),
-        shares_container=MagicMock(),
+        shares=AsyncMock(),
         public_switch=MagicMock(),
         email_input=MagicMock(),
         selected_user_container=MagicMock(),

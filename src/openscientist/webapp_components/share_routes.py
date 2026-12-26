@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openscientist.api.utils import DEFAULT_PAGE_LIMIT, PageLimit, PageOffset
 from openscientist.auth.middleware import validate_session
 from openscientist.database.models import JobShare, User
 from openscientist.database.rls import set_current_user
@@ -50,6 +51,13 @@ class ShareResponse(BaseModel):
     shared_with_email: str
     shared_with_name: str
     permission_level: str
+
+
+class ShareListResponse(BaseModel):
+    """A page of a job's shares and the number of shares across every page."""
+
+    shares: list[ShareResponse]
+    total: int
 
 
 class ShareTarget(BaseModel):
@@ -132,19 +140,26 @@ async def create_share(
 @router.get("/job/{job_id}")
 async def list_job_shares(
     job_id: str,
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
+    offset: PageOffset = 0,
     user: User = CURRENT_SESSION_USER_DEP,
     session: AsyncSession = SESSION_DEP,
-) -> list[ShareResponse]:
-    """List the shares of a job owned by the current user."""
+) -> ShareListResponse:
+    """List a page of the shares of a job owned by the current user, by recipient email."""
     await set_current_user(session, user.id)
 
-    shares = await list_shares_for_owned_job(
+    shares, total = await list_shares_for_owned_job(
         session,
         user.id,
         job_id=job_id,
         not_owned_detail="You can only view shares for jobs you own",
+        offset=offset,
+        limit=limit,
     )
-    return [_share_to_response(share, target_user) for share, target_user in shares]
+    return ShareListResponse(
+        shares=[_share_to_response(share, target_user) for share, target_user in shares],
+        total=total,
+    )
 
 
 @router.delete("/{share_id}")

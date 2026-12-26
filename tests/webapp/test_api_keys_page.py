@@ -16,10 +16,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, APIKey, Session, User
-from openscientist.webapp_components.components.paged_table import (
-    NO_MATCH_MESSAGE,
-    ROWS_PER_PAGE_OPTIONS,
-)
+from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE
 from openscientist.webapp_components.pages.api_keys import api_keys_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
@@ -247,7 +244,7 @@ async def test_a_key_holder_pages_through_keys_in_the_order_clicked(
 
     client, sent = await served_page(key_holders["user_token"], api_keys_page, _key_ids)
     table = next(e for e in client.elements.values() if isinstance(e, ui.table))
-    assert len(sent) == table.pagination["rowsPerPage"] == ROWS_PER_PAGE_OPTIONS[0]
+    assert len(sent) == table.pagination["rowsPerPage"] == 10
     assert table.pagination["rowsNumber"] == len(names) + 1
 
     for page in (1, 3):

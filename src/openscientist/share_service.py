@@ -10,11 +10,12 @@ from contextlib import AbstractAsyncContextManager
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, text
+from sqlalchemy import Select, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.api.utils import parse_uuid
 from openscientist.database.models import Job, JobShare, User
+from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session
 
 AdminSessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
@@ -139,51 +140,63 @@ async def create_or_update_share(
     return new_share, target_user
 
 
+def _job_shares_query(job_id: UUID, search: str) -> Select[tuple[JobShare, User]]:
+    """The shares of the job whose recipient's name or email holds ``search``."""
+    listed = (
+        select(JobShare, User)
+        .join(User, JobShare.shared_with_user_id == User.id)
+        .where(JobShare.job_id == job_id)
+    )
+    if search:
+        listed = listed.where(or_(contains(User.name, search), contains(User.email, search)))
+    return listed
+
+
+async def job_shares_page(
+    job_id: UUID,
+    *,
+    search: str = "",
+    offset: int,
+    limit: int,
+    admin_session_factory: AdminSessionFactory = get_admin_session,
+) -> tuple[list[tuple[JobShare, User]], int]:
+    """The page of a job's shares with their recipients by recipient email,
+    and how many shares match ``search``, for a caller already known to own
+    the job.
+
+    Read through an admin-scoped session, because the owner's RLS session
+    shows only their own user row.
+    """
+    listed = _job_shares_query(job_id, search)
+    async with admin_session_factory() as admin_session:
+        total = await admin_session.scalar(select(func.count()).select_from(listed.subquery()))
+        result = await admin_session.execute(
+            listed.order_by(User.email, JobShare.id).offset(offset).limit(limit)
+        )
+        return list(result.tuples()), total or 0
+
+
 async def list_shares_for_owned_job(
     session: AsyncSession,
     owner_id: UUID,
     *,
     job_id: str,
     not_owned_detail: str,
+    offset: int,
+    limit: int,
     admin_session_factory: AdminSessionFactory = get_admin_session,
-) -> list[tuple[JobShare, User]]:
-    """List the shares of a job after verifying ownership.
-
-    The shared-with users are resolved through an admin-scoped session,
-    because the owner's RLS session shows only their own user row.
-    """
+) -> tuple[list[tuple[JobShare, User]], int]:
+    """The page of a job's shares by recipient email, and how many there are,
+    after verifying ownership."""
     job = await get_owned_job(
         session,
         owner_id,
         job_id,
         not_owned_detail=not_owned_detail,
     )
-
-    result = await session.execute(select(JobShare).where(JobShare.job_id == job.id))
-    shares = list(result.scalars().all())
-
-    if not shares:
-        return []
-
-    async with admin_session_factory() as admin_session:
-        targets = (
-            (
-                await admin_session.execute(
-                    select(User).where(User.id.in_([share.shared_with_user_id for share in shares]))
-                )
-            )
-            .scalars()
-            .all()
-        )
-
-    by_id = {target.id: target for target in targets}
-    resolved = [
-        (share, by_id[share.shared_with_user_id])
-        for share in shares
-        if share.shared_with_user_id in by_id
-    ]
-    resolved.sort(key=lambda pair: pair[1].email)
-    return resolved
+    return await job_shares_page(
+        job.id, offset=offset, limit=limit, admin_session_factory=admin_session_factory
+    )
 
 
 async def revoke_share_for_owned_job(

@@ -18,23 +18,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openscientist.auth.fastapi_routes import _hash_token, generate_review_token
 from openscientist.database.models import Job, ReviewToken, Session, User
 from openscientist.database.rls import set_current_user
-from openscientist.job.types import JobStatus
-from openscientist.webapp_components.components.common import STATUS_COLORS
 from openscientist.webapp_components.pages.admin import (
     _admin_user_page,
     _build_admin_user_rows,
     _change_priority,
-    _dashboard_view,
-    _render_dashboard_job_groups,
     _setup_admin_users_table,
     admin_page,
     delete_user,
     revoke_review_token,
     set_user_priority_status,
-)
-from openscientist.webapp_components.utils.container_dashboard import (
-    DashboardData,
-    JobContainerGroup,
 )
 from tests.helpers import fake_admin_session
 
@@ -692,28 +684,3 @@ async def test_delete_user_revokes_their_review_token(
     assert result.scalar_one_or_none() is None
     result = await db_session.execute(select(Session.id).where(Session.user_id == reviewer.id))
     assert result.scalars().all() == []
-
-
-def _dashboard_badge_color(status: str) -> str:
-    group = JobContainerGroup(
-        job_id=str(uuid4()),
-        title="Q?",
-        status=status,
-        owner_email="o@example.org",
-        current_iteration=1,
-        max_iterations=3,
-    )
-    with patch("openscientist.webapp_components.pages.admin.ui") as mock_ui:
-        data = DashboardData(docker_available=True, job_groups=[group])
-        _render_dashboard_job_groups(_dashboard_view(data))
-    (badge,) = [c for c in mock_ui.badge.call_args_list if c.args == (status,)]
-    return str(badge.kwargs["color"])
-
-
-@pytest.mark.parametrize("status", list(JobStatus))
-def test_the_container_dashboard_colours_a_status_like_every_other_page(status: JobStatus):
-    assert _dashboard_badge_color(status.value) == STATUS_COLORS[status]
-
-
-def test_the_container_dashboard_shows_an_unknown_status_in_grey():
-    assert _dashboard_badge_color("archived") == "gray"

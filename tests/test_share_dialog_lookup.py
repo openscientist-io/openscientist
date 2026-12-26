@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -69,7 +69,7 @@ def _controller(world: ShareWorld, email: str) -> dialog_module._ShareDialogCont
     email_input.value = email
     return dialog_module._ShareDialogController(
         job_id=str(world.job.id),
-        shares_container=MagicMock(),
+        shares=AsyncMock(),
         public_switch=MagicMock(),
         email_input=email_input,
         selected_user_container=MagicMock(),

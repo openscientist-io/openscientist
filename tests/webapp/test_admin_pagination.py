@@ -131,11 +131,11 @@ async def test_the_users_table_sends_one_page_and_fetches_the_next_on_request(
         await browser.open("/")
         await browser.should_see(kind=ui.table, retries=50)
         table = _table(browser)
-        assert _ids(table) == newest_users[:25]
+        assert _ids(table) == newest_users[:10]
         assert table.pagination["rowsNumber"] == others
 
-        browser.find(ui.table).trigger("request", {"pagination": {"page": 2, "rowsPerPage": 25}})
-        await _eventually(lambda: _ids(table)[:5] == newest_users[25:])
+        browser.find(ui.table).trigger("request", {"pagination": {"page": 2, "rowsPerPage": 10}})
+        await _eventually(lambda: _ids(table) == newest_users[10:20])
         assert table.pagination["page"] == 2
         assert str(admin.id) not in _ids(table)
 
@@ -156,7 +156,7 @@ async def test_the_cost_ledger_totals_every_record_while_the_table_holds_one_pag
         await browser.should_see("Input Tokens: 300")
         await browser.should_see(kind=ui.table, retries=50)
         table = _table(browser)
-        assert len(table.rows) == 25
+        assert len(table.rows) == 10
         assert table.pagination["rowsNumber"] == 30
 
 
@@ -174,7 +174,7 @@ def _list_table(rows: list[dict[str, Any]], built: list[PagedTable]) -> Callable
             columns=[{"name": "id", "label": "Id", "field": "id"}],
             row_key="id",
             search_placeholder="Search ids",
-            empty_message="Nothing listed",
+            empty="Nothing listed",
             error_message="Listing failed",
         )
         built.append(table)
@@ -221,7 +221,7 @@ async def test_a_search_without_matches_says_so_and_clearing_it_lists_everything
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("requested", "shown"), [(0, 25), (100_000, 25), (True, 25), ("50", 25), (50, 50)]
+    ("requested", "shown"), [(0, 10), (100_000, 10), (True, 10), ("50", 10), (50, 50)]
 )
 async def test_a_page_size_the_table_does_not_offer_keeps_the_current_one(
     requested: object, shown: int
@@ -238,6 +238,46 @@ async def test_a_page_size_the_table_does_not_offer_keeps_the_current_one(
         )
         await _eventually(lambda: table.pagination["page"] == 2)
         assert [row["id"] for row in table.rows] == list(range(shown, 2 * shown))
+
+
+@pytest.mark.asyncio
+async def test_the_pagination_quasar_emits_on_mount_keeps_the_loaded_count() -> None:
+    """A table mounted after its first page loaded emits its initial, empty
+    pagination, which must not reset the shown row count."""
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(3)]
+    async with user_simulation(root=_list_table(rows, [])) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        table = _table(browser)
+        await _eventually(lambda: table.pagination["rowsNumber"] == 3)
+
+        browser.find(ui.table).trigger(
+            "update:pagination",
+            {"sortBy": None, "descending": False, "page": 1, "rowsPerPage": 10, "rowsNumber": 0},
+        )
+
+        assert table.pagination == {"page": 1, "rowsPerPage": 10, "rowsNumber": 3}
+
+
+@pytest.mark.asyncio
+async def test_the_pagination_shows_only_while_the_rows_overflow_the_smallest_page() -> None:
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(10)]
+    built: list[PagedTable] = []
+    async with user_simulation(root=_list_table(rows, built)) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        table = _table(browser)
+        await _eventually(lambda: table.pagination["rowsNumber"] == 10)
+        assert table.props["hide-pagination"] is True
+
+        rows.append({"id": 10})
+        await built[0].reload()
+        assert table.pagination["rowsNumber"] == 11
+        assert table.props["hide-pagination"] is False
+
+        await built[0].search("1")
+        assert table.pagination["rowsNumber"] == 2
+        assert table.props["hide-pagination"] is True
 
 
 @pytest.mark.asyncio
@@ -322,7 +362,7 @@ async def test_a_failing_load_shows_the_error_in_place_of_the_table() -> None:
             columns=[{"name": "id", "label": "Id", "field": "id"}],
             search_placeholder="Search ids",
             row_key="id",
-            empty_message="Nothing listed",
+            empty="Nothing listed",
             error_message="Listing failed",
         )
         await table.reload()
