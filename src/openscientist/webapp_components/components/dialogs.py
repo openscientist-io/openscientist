@@ -11,9 +11,15 @@ from sqlalchemy import select
 
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
-from openscientist.database.session import get_admin_session
+from openscientist.database.session import get_admin_session, thread_safe_user_session
+from openscientist.datasets import datasets_lacking
 from openscientist.job.types import FINISH_EARLY_STATUSES, STOPPED_BY_USER, JobInfo, JobStatus
-from openscientist.share_service import find_share_target_by_email, job_shares_page
+from openscientist.share_service import (
+    dataset_share_notice,
+    find_share_target_by_email,
+    job_public_refusal,
+    job_shares_page,
+)
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
     make_action_button_slot,
@@ -58,21 +64,31 @@ async def _load_job_shares(
 ) -> TablePage:
     """The page of share rows of a job the caller owns, by recipient email,
     and no rows otherwise."""
-    if await owned_job_for_caller(job_id, current_user_id) is None:
+    job = await owned_job_for_caller(job_id, current_user_id)
+    if job is None or current_user_id is None:
         return TablePage([], 0)
     shares, total = await job_shares_page(UUID(job_id), search=search, offset=offset, limit=limit)
-    return TablePage(
-        [
+    rows = []
+    for share, target_user in shares:
+        lacking = (
+            await datasets_lacking(UUID(current_user_id), job.id, target_user.id)
+            if job.dataset_access == "picked"
+            else []
+        )
+        rows.append(
             {
                 "id": str(share.id),
                 "name": target_user.name,
                 "email": target_user.email,
                 "permission": share.permission_level,
+                "dataset_notice": (
+                    f"Hidden from them until they get access to {', '.join(lacking)}"
+                    if lacking
+                    else ""
+                ),
             }
-            for share, target_user in shares
-        ],
-        total,
-    )
+        )
+    return TablePage(rows, total)
 
 
 _SHARE_COLUMNS: list[dict[str, Any]] = [
@@ -85,6 +101,9 @@ _SHARE_USER_SLOT = r"""
 <q-td :props="props">
   <div class="text-weight-bold">{{ props.row.name }}</div>
   <div class="text-xs text-grey-7">{{ props.row.email }}</div>
+  <div v-if="props.row.dataset_notice" class="text-xs text-orange-9">
+    {{ props.row.dataset_notice }}
+  </div>
 </q-td>
 """
 
@@ -161,6 +180,13 @@ async def _share_with_user(
         if str(target_user.id) == current_user_id:
             return False, "Cannot share with yourself"
 
+        lacking = await datasets_lacking(UUID(current_user_id), job_obj.id, target_user.id)
+        notice = dataset_share_notice(
+            target_user.name or email, lacking, picked=job_obj.dataset_access == "picked"
+        )
+        if job_obj.dataset_access == "picked" and lacking:
+            return False, notice
+
         existing = await session.execute(
             select(JobShare).where(
                 JobShare.job_id == UUID(job_id),
@@ -179,7 +205,7 @@ async def _share_with_user(
                 )
             )
         await session.commit()
-    return True, f"Shared with {email}"
+    return True, notice or f"Shared with {email}"
 
 
 async def _load_job_public_state(job_id: str) -> tuple[bool, str | None]:
@@ -199,6 +225,11 @@ async def _set_job_public_from_ui(
         job_obj = await session.get(Job, UUID(job_id))
         if not job_obj or str(job_obj.owner_id) != current_user_id:
             return False, "Only the job owner can change its visibility"
+        if is_public:
+            async with thread_safe_user_session(UUID(current_user_id)) as user_session:
+                reason = await job_public_refusal(user_session, job_obj)
+            if reason:
+                return False, reason
         job_obj.is_public = is_public
         await session.commit()
     if is_public:
@@ -234,10 +265,12 @@ class _ShareDialogController:
         selected_user_container: ui.element,
         share_action_row: ui.element,
         permission_select: ui.select,
+        public_reason: ui.label | None = None,
     ) -> None:
         self.job_id = job_id
         self.shares = shares
         self.public_switch = public_switch
+        self.public_reason = public_reason
         self._syncing_public_switch = False
         self.email_input = email_input
         self.selected_user_container = selected_user_container
@@ -254,6 +287,16 @@ class _ShareDialogController:
             return
         current_user_id = get_current_user_id()
         self.public_switch.visible = owner_id is not None and owner_id == current_user_id
+        reason = ""
+        if self.public_switch.visible:
+            job = await owned_job_for_caller(self.job_id, current_user_id)
+            if job is not None and current_user_id is not None:
+                async with thread_safe_user_session(UUID(current_user_id)) as session:
+                    reason = await job_public_refusal(session, job)
+        self.public_switch.set_enabled(not reason)
+        if self.public_reason is not None:
+            self.public_reason.set_text(reason)
+            self.public_reason.set_visibility(bool(reason))
         self._syncing_public_switch = True
         try:
             self.public_switch.value = is_public
@@ -360,7 +403,22 @@ class _ShareDialogController:
         if target is None:
             ui.notify("No account uses that email", type="warning")
             return
+        current_user_id = get_current_user_id()
+        job = await owned_job_for_caller(self.job_id, current_user_id)
+        if job is None or current_user_id is None:
+            ui.notify("Only the job owner can share this job", type="negative")
+            return
+        lacking = await datasets_lacking(UUID(current_user_id), job.id, target.id)
+        notice = dataset_share_notice(
+            target.name or target.email, lacking, picked=job.dataset_access == "picked"
+        )
+        if lacking and job.dataset_access == "picked":
+            ui.notify(notice, type="negative")
+            return
         self.select_user(target.email, target.name or target.email)
+        if notice:
+            with self.selected_user_container:
+                ui.label(notice).classes("text-xs text-gray-600")
 
     @in_page_client
     async def do_share(self) -> None:
@@ -422,6 +480,8 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
 
         with ui.column().classes("w-full gap-0 mb-2"):
             public_switch = ui.switch("Anyone signed in can view this job")
+            public_reason = ui.label("").classes("text-xs text-orange-700")
+            public_reason.set_visibility(False)
             ui.label(
                 "Readers see the report, findings and job files, but not your uploaded "
                 "inputs, chat or costs. Outputs printed from the data become visible."
@@ -452,6 +512,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
             job_id=job_id,
             shares=shares,
             public_switch=public_switch,
+            public_reason=public_reason,
             email_input=email_input,
             selected_user_container=selected_user_container,
             share_action_row=share_action_row,

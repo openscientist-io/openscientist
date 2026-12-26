@@ -14,9 +14,10 @@ from sqlalchemy import Select, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.api.utils import parse_uuid
-from openscientist.database.models import Job, JobShare, User
+from openscientist.database.models import Job, JobDataset, JobShare, User
 from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session
+from openscientist.datasets import datasets_lacking
 
 AdminSessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
@@ -114,6 +115,16 @@ async def create_or_update_share(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot share job with yourself",
         )
+
+    if job.dataset_access == "picked":
+        lacking = await datasets_lacking(owner_id, job.id, target_user.id)
+        if lacking:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=dataset_share_notice(
+                    target_user.name or target_user.email, lacking, picked=True
+                ),
+            )
 
     existing_result = await session.execute(
         select(JobShare).where(
@@ -253,6 +264,34 @@ async def find_share_target_by_email(
         return result.scalars().first()
 
 
+def dataset_share_notice(recipient: str, lacking: list[str], *, picked: bool) -> str:
+    """Explain the recipient's missing dataset access."""
+    if not lacking:
+        return ""
+    names = ", ".join(lacking)
+    if picked:
+        return (
+            f"{recipient} has no access to {names}, which this job uses, "
+            "so the job cannot be shared with them."
+        )
+    return (
+        f"{recipient} has no access to {names}. They can read the results, "
+        "and their chat questions run without that data."
+    )
+
+
+async def job_public_refusal(session: AsyncSession, job: Job) -> str:
+    """Explain why a job cannot be public."""
+    if job.dataset_access == "picked" and await session.scalar(
+        select(JobDataset.job_id).where(JobDataset.job_id == job.id).limit(1)
+    ):
+        return (
+            "This job uses picked datasets, so only users with access to all of "
+            "them can see it. It cannot be made public."
+        )
+    return ""
+
+
 async def set_job_public(
     session: AsyncSession,
     owner_id: UUID,
@@ -275,6 +314,11 @@ async def set_job_public(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=not_owned_detail,
         )
+
+    if is_public:
+        reason = await job_public_refusal(session, job)
+        if reason:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reason)
 
     job.is_public = is_public
     await session.commit()
