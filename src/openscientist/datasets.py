@@ -24,6 +24,7 @@ from openscientist.database.models import (
     Dataset,
     DatasetGrant,
     DatasetVersion,
+    Job,
     JobDataset,
     Skill,
     User,
@@ -529,6 +530,39 @@ async def record_job_datasets(job_id: UUID, owner_id: UUID) -> None:
     async with thread_safe_admin_session() as session:
         session.add_all(JobDataset(job_id=job_id, dataset_version_id=version) for version in latest)
         await session.commit()
+
+
+async def datasets_lacking(viewer_id: UUID, job_id: UUID, recipient_id: UUID) -> list[str]:
+    """The names of the job's datasets, deleted ones included, ``recipient_id``
+    holds no grant on, read only when RLS shows ``viewer_id`` the job.
+
+    The admin session reads the names, as RLS hides deleted datasets, and a
+    session acting as the recipient reads its grants. An admin lacks none.
+    """
+    async with thread_safe_user_session(viewer_id) as session:
+        if await session.scalar(select(Job.id).where(Job.id == job_id)) is None:
+            return []
+    async with thread_safe_admin_session() as session:
+        rows = await session.execute(
+            select(Dataset.id, Dataset.name)
+            .join(DatasetVersion, DatasetVersion.dataset_id == Dataset.id)
+            .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
+            .where(JobDataset.job_id == job_id)
+        )
+        held = {dataset_id: name for dataset_id, name in rows.tuples()}
+    if not held:
+        return []
+    async with thread_safe_user_session(recipient_id) as session:
+        if await session.scalar(select(func.current_user_is_admin())):
+            return []
+        granted = set(
+            await session.scalars(
+                select(DatasetGrant.dataset_id).where(
+                    DatasetGrant.user_id == recipient_id, DatasetGrant.dataset_id.in_(held)
+                )
+            )
+        )
+    return sorted(name for dataset_id, name in held.items() if dataset_id not in granted)
 
 
 @dataclass(frozen=True)

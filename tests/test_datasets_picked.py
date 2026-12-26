@@ -12,6 +12,7 @@ from sqlalchemy.exc import DBAPIError
 from openscientist.database.models import Hypothesis, Job, JobDataset, JobShare
 from openscientist.database.session import get_admin_session, thread_safe_user_session
 from openscientist.datasets import (
+    datasets_lacking,
     delete_dataset,
     grant_dataset,
     record_job_datasets,
@@ -143,6 +144,25 @@ async def test_a_picked_job_holding_a_dataset_never_goes_public(people: _People)
             async with session_of() as session:
                 await session.execute(update(Job).where(Job.id == job).values(is_public=True))
                 await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_datasets_lacking_names_the_job_datasets_a_recipient_holds_no_grant_on(
+    people: _People,
+) -> None:
+    atlas = await _atlas_held_by_alice(people)
+    job = await _shared_job(people, "picked", people.bob)
+
+    assert await datasets_lacking(people.alice, job, people.bob) == ["Mouse liver atlas"]
+    assert await datasets_lacking(people.alice, job, people.admin) == []
+    assert await datasets_lacking(people.bob, job, people.bob) == []
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.bob, people.admin)
+    assert await datasets_lacking(people.alice, job, people.bob) == []
+    async with get_admin_session() as session:
+        await revoke_dataset(session, atlas, people.bob)
+        await delete_dataset(session, atlas, people.admin)
+    assert await datasets_lacking(people.alice, job, people.bob) == ["Mouse liver atlas"]
 
 
 @pytest.mark.asyncio
