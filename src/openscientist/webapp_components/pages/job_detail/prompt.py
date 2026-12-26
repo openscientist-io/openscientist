@@ -14,6 +14,7 @@ from uuid import UUID
 
 from nicegui import ui
 
+from openscientist.sizes import format_size
 from openscientist.webapp_components.components.common import (
     DEFAULT_LANGUAGE,
     FONTAWESOME_HEAD_HTML,
@@ -96,15 +97,6 @@ def _file_icon(name: str) -> str:
     return _FILE_ICONS.get(PurePosixPath(name).suffix.lower(), "fa-file")
 
 
-def _format_size(size: int) -> str:
-    value = float(size)
-    for unit in ("B", "KB", "MB", "GB"):
-        if value < 1024 or unit == "GB":
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1024
-    raise AssertionError("unreachable")
-
-
 def attachment_row(
     job_id: str, file_id: UUID, name: str, file_path: str, size: int
 ) -> dict[str, Any]:
@@ -115,7 +107,7 @@ def attachment_row(
         "url": attachment_url(job_id, file_path),
         "image": _is_inline_image(name),
         "icon": _file_icon(name),
-        "title": f"{name} ({_format_size(size)})",
+        "title": f"{name} ({format_size(size)})",
     }
 
 

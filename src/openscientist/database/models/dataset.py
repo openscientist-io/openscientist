@@ -54,10 +54,6 @@ class Dataset(UUIDv7Mixin, Base):
         comment="Admin who deleted it",
     )
 
-    @property
-    def mount_path(self) -> str:
-        return f"/datasets/{self.slug}"
-
 
 class DatasetVersion(UUIDv7Mixin, Base):
     """One immutable version of a dataset, a top-level directory of the source."""

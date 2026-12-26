@@ -36,6 +36,7 @@ from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
 from openscientist.database.session import thread_safe_user_session
 from openscientist.job_container.launcher_client import DatasetMeasureResponse
+from openscientist.sizes import format_size
 
 _SLUG = re.compile(SLUG_PATTERN)
 #: A trailing year, date or version marker of a source directory name.
@@ -95,18 +96,6 @@ def suggested_slug(source_key: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", source_key.lower()).strip("-")
     slug = _VERSION_SUFFIX.sub("", slug) or slug
     return slug[:64].rstrip("-")
-
-
-def format_size(size_bytes: int) -> str:
-    """``size_bytes`` in the largest unit that keeps it at least 1."""
-    if size_bytes < 1000:
-        return f"{size_bytes} B"
-    size = size_bytes / 1000
-    for unit in ("KB", "MB", "GB"):
-        if size < 1000:
-            return f"{size:.1f} {unit}"
-        size /= 1000
-    return f"{size:.1f} TB"
 
 
 def _refusal(exc: IntegrityError) -> DatasetError:

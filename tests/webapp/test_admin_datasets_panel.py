@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -121,6 +122,16 @@ async def _panel(admin: tuple[UUID, str]) -> AsyncIterator[SimulatedBrowser]:
         yield browser
 
 
+async def _measured_directory(browser: SimulatedBrowser, key: str) -> dict[str, object]:
+    """The picker's row of the directory ``key`` once its size is shown."""
+    rows = await _rows_once(
+        browser,
+        "dataset-directories",
+        lambda rows: any(row["key"] == key and row["size"] != "measuring…" for row in rows),
+    )
+    return next(row for row in rows if row["key"] == key)
+
+
 async def _row_of(browser: SimulatedBrowser, slug: str) -> dict[str, object]:
     rows = await _rows_once(
         browser, "datasets", lambda rows: any(row.get("slug") == slug for row in rows)
@@ -157,11 +168,8 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
         await browser.should_see("Register dataset", retries=50)
         browser.find(kind=ui.button, content="Register dataset").click()
         await browser.should_see("Register Dataset", retries=50)
-        directories = await _rows_once(
-            browser, "dataset-directories", lambda rows: any(row["key"] == source for row in rows)
-        )
-        [directory] = [row for row in directories if row["key"] == source]
-        assert (directory["size"], directory["files"]) == ("4.2 MB", 7)
+        directory = await _measured_directory(browser, source)
+        assert (directory["size"], directory["files"]) == ("4.0 MB", 7)
         browser.find(kind=ui.table, marker="dataset-directories").trigger(
             "selection", {"added": True, "rows": [directory], "keys": [source]}
         )
@@ -173,7 +181,7 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
             browser, "datasets", lambda rows: any(row.get("slug") == slug for row in rows)
         )
         [row] = [row for row in rows if row.get("slug") == slug]
-        assert (row["version"], row["size"], row["users"]) == (1, "4.2 MB", 0)
+        assert (row["version"], row["size"], row["users"]) == (1, "4.0 MB", 0)
 
         browser.find(kind=ui.table, marker="datasets").trigger("delete", row)
         await browser.should_see("Delete Dataset", retries=50)
@@ -239,10 +247,7 @@ async def test_an_admin_adds_a_free_directory_as_the_next_version(
         await browser.should_see(f"New Version of {registered.name}", retries=50)
         browser.find(kind=ui.button, content="Add version").click()
         await browser.should_see("Pick a directory", retries=50)
-        directories = await _rows_once(
-            browser, "dataset-directories", lambda rows: any(row["key"] == source for row in rows)
-        )
-        [directory] = [row for row in directories if row["key"] == source]
+        directory = await _measured_directory(browser, source)
         browser.find(kind=ui.table, marker="dataset-directories").trigger(
             "selection", {"added": True, "rows": [directory], "keys": [source]}
         )
@@ -253,7 +258,7 @@ async def test_an_admin_adds_a_free_directory_as_the_next_version(
             "datasets",
             lambda rows: any(
                 row.get("slug") == registered.slug
-                and (row["version"], row["size"]) == (2, "4.2 MB")
+                and (row["version"], row["size"]) == (2, "4.0 MB")
                 for row in rows
             ),
         )
@@ -292,10 +297,7 @@ async def test_registering_refuses_a_missing_directory_and_a_bad_path_name(
         await browser.should_see("Register Dataset", retries=50)
         browser.find(marker="register-dataset").click()
         await browser.should_see("Pick a directory", retries=50)
-        directories = await _rows_once(
-            browser, "dataset-directories", lambda rows: any(row["key"] == source for row in rows)
-        )
-        [directory] = [row for row in directories if row["key"] == source]
+        directory = await _measured_directory(browser, source)
         browser.find(kind=ui.table, marker="dataset-directories").trigger(
             "selection", {"added": True, "rows": [directory], "keys": [source]}
         )
@@ -355,7 +357,10 @@ async def test_a_directory_that_cannot_be_measured_is_shown_so_and_not_registere
     monkeypatch.setattr(datasets_panel, "_measure", measure)
     async with _panel(admin) as browser:
         browser.find(kind=ui.button, content="Register dataset").click()
-        directories = await _rows_once(browser, "dataset-directories", lambda rows: len(rows) == 2)
+        directories = [
+            await _measured_directory(browser, gone),
+            await _measured_directory(browser, broken),
+        ]
         assert {row["key"]: (row["size"], row["files"]) for row in directories} == {
             gone: ("removed", "removed"),
             broken: ("unknown", "unknown"),
@@ -379,3 +384,134 @@ async def test_a_directory_that_cannot_be_measured_is_shown_so_and_not_registere
             select(func.count()).where(DatasetVersion.source_key.in_([gone, broken]))
         )
     assert held == 0
+
+
+class _Walks:
+    """A dataset source whose measures block until released, counting them."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.blocking = threading.Event()
+        self._lock = threading.Lock()
+        self.started: list[str] = []
+        self.walking = 0
+        self.most = 0
+
+    def measure(self, key: str) -> DatasetMeasureResponse:
+        with self._lock:
+            self.started.append(key)
+            self.walking += 1
+            self.most = max(self.most, self.walking)
+        try:
+            if self.blocking.is_set():
+                assert self.release.wait(10), "the test never released the measure"
+        finally:
+            with self._lock:
+                self.walking -= 1
+        return {"key": key, "size_bytes": 2048, "file_count": 1, "entries": []}
+
+
+async def _until(check: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + 5
+    while not check():
+        assert time.monotonic() < deadline, f"never {what}"
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+async def test_the_picker_lists_at_once_walks_two_directories_at_a_time_and_stops_on_close(
+    admin: tuple[UUID, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys = [f"Dir_{number:02d}_{uuid4().hex[:6]}" for number in range(25)]
+    walks = _Walks()
+    walks.blocking.set()
+    monkeypatch.setattr(datasets_panel, "_dataset_sources", lambda: (True, keys))
+    monkeypatch.setattr(datasets_panel, "_measure", walks.measure)
+    try:
+        async with _panel(admin) as browser:
+            browser.find(kind=ui.button, content="Register dataset").click()
+            rows = await _rows_once(browser, "dataset-directories", lambda rows: len(rows) == 10)
+            assert {row["size"] for row in rows} == {"measuring…"}
+            await _until(lambda: walks.walking == 2, "two walks started")
+            await asyncio.sleep(0.2)
+            assert walks.most == 2
+
+            browser.find(kind=ui.button, content="Cancel").click()
+            walks.release.set()
+            await _until(lambda: walks.walking == 0, "the running walks ended")
+            await asyncio.sleep(0.2)
+            assert len(walks.started) == 2
+    finally:
+        walks.release.set()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_while_the_directory_is_measured_registers_nothing(
+    admin: tuple[UUID, str], monkeypatch: pytest.MonkeyPatch, test_engine: AsyncEngine
+) -> None:
+    key = f"Atlas_{uuid4().hex[:8]}"
+    walks = _Walks()
+    monkeypatch.setattr(datasets_panel, "_dataset_sources", lambda: (True, [key]))
+    monkeypatch.setattr(datasets_panel, "_measure", walks.measure)
+    try:
+        async with _panel(admin) as browser:
+            browser.find(kind=ui.button, content="Register dataset").click()
+            directory = await _measured_directory(browser, key)
+            browser.find(kind=ui.table, marker="dataset-directories").trigger(
+                "selection", {"added": True, "rows": [directory], "keys": [key]}
+            )
+            browser.find("Name").type("Atlas")
+            browser.find("Description").type("Cells.")
+            walks.blocking.set()
+            confirm = browser.find(kind=ui.button, marker="register-dataset").elements.pop()
+            browser.find(marker="register-dataset").click()
+            await browser.should_see(f"Measuring {key}", retries=50)
+            browser.find(kind=ui.button, content="Cancel").click()
+            walks.release.set()
+            await _until(lambda: confirm.enabled, "the measure ended")
+            await asyncio.sleep(0.3)
+            await browser.should_not_see("Atlas registered")
+    finally:
+        walks.release.set()
+
+    async with AsyncSession(test_engine) as db:
+        held = await db.scalar(select(func.count()).where(DatasetVersion.source_key == key))
+    assert held == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelling_while_the_directory_is_measured_adds_no_version(
+    admin: tuple[UUID, str],
+    registered: _Registered,
+    monkeypatch: pytest.MonkeyPatch,
+    test_engine: AsyncEngine,
+) -> None:
+    key = f"Atlas_v2_{uuid4().hex[:8]}"
+    walks = _Walks()
+    monkeypatch.setattr(datasets_panel, "_dataset_sources", lambda: (True, [key]))
+    monkeypatch.setattr(datasets_panel, "_measure", walks.measure)
+    try:
+        async with _panel(admin) as browser:
+            row = await _row_of(browser, registered.slug)
+            browser.find(kind=ui.table, marker="datasets").trigger("version", row)
+            directory = await _measured_directory(browser, key)
+            browser.find(kind=ui.table, marker="dataset-directories").trigger(
+                "selection", {"added": True, "rows": [directory], "keys": [key]}
+            )
+            walks.blocking.set()
+            confirm = browser.find(kind=ui.button, content="Add version").elements.pop()
+            browser.find(kind=ui.button, content="Add version").click()
+            await browser.should_see(f"Measuring {key}", retries=50)
+            browser.find(kind=ui.button, content="Cancel").click()
+            walks.release.set()
+            await _until(lambda: confirm.enabled, "the measure ended")
+            await asyncio.sleep(0.3)
+            await browser.should_not_see(f"Version 2 of {registered.name} added")
+    finally:
+        walks.release.set()
+
+    async with AsyncSession(test_engine) as db:
+        versions = await db.scalar(
+            select(func.count()).where(DatasetVersion.dataset_id == registered.id)
+        )
+    assert versions == 1

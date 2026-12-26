@@ -13,9 +13,9 @@ from openscientist.datasets import (
     dataset_skill,
     dataset_versions,
     dataset_view,
-    format_size,
     version_directories,
 )
+from openscientist.sizes import format_size
 from openscientist.webapp_components.components.common import (
     render_error_state,
     render_not_found_state,
