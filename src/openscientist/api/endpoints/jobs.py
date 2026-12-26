@@ -33,6 +33,7 @@ from openscientist.artifact_packager import create_artifacts_zip_file
 from openscientist.database.models import Administrator, Job, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
+from openscientist.datasets import DatasetError
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
 from openscientist.job.types import JobStatus
 from openscientist.job_manager import JobManager
@@ -56,6 +57,8 @@ SESSION_DEP = Depends(get_session)
 
 class JobCreate(BaseModel):
     """Request body for creating a new job."""
+
+    datasets: list[str] | None = None
 
     short_title: str | None = Field(
         None,
@@ -499,6 +502,9 @@ async def create_job(
                 description=job_data.description,
                 pdb_code=job_data.pdb_code,
                 space_group=job_data.space_group,
+                dataset_slugs=(
+                    job_data.datasets or [] if "datasets" in job_data.model_fields_set else None
+                ),
             )
         logger.info("Created job %s for user %s", job_uuid, user.email)
     except FileTooBigError as e:
@@ -507,7 +513,7 @@ async def create_job(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=str(e),
         ) from e
-    except ValueError as e:
+    except (ValueError, DatasetError) as e:
         logger.info("Rejected job creation for user %s: %s", user.email, e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

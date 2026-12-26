@@ -51,6 +51,14 @@ class DatasetError(Exception):
     """A refused change, whose message the admin reads."""
 
 
+class UnavailableDatasetsError(DatasetError):
+    """Picked datasets that RLS no longer shows the owner."""
+
+    def __init__(self, dataset_ids: set[UUID]) -> None:
+        super().__init__("A picked dataset is no longer available to you")
+        self.dataset_ids = dataset_ids
+
+
 @dataclass(frozen=True)
 class DatasetText:
     """What an admin writes about a dataset."""
@@ -387,6 +395,87 @@ async def dataset_rows(
 
 
 @dataclass(frozen=True)
+class PickerDataset:
+    id: UUID
+    slug: str
+    name: str
+    description: str
+    version: int
+    size_bytes: int
+    last_used: datetime | None
+
+
+async def picked_dataset_ids(user_id: UUID, slugs: Sequence[str]) -> list[UUID]:
+    """Resolve visible dataset path names, refusing any unavailable name."""
+    async with thread_safe_user_session(user_id) as session:
+        found = dict(
+            (await session.execute(select(Dataset.slug, Dataset.id).where(Dataset.slug.in_(slugs))))
+            .tuples()
+            .all()
+        )
+    missing = set(slugs) - found.keys()
+    if missing:
+        raise DatasetError(f"No dataset available to you is named {', '.join(sorted(missing))}")
+    return [found[slug] for slug in dict.fromkeys(slugs)]
+
+
+async def picker_datasets(
+    user_id: UUID,
+    search: str,
+    offset: int,
+    limit: int,
+    *,
+    sort: str = "recent",
+    picked: Sequence[UUID] | None = None,
+) -> tuple[list[PickerDataset], int]:
+    """One visible page ordered by the owner's last use, name or latest size."""
+    latest = (
+        select(DatasetVersion.dataset_id, DatasetVersion.number, DatasetVersion.size_bytes)
+        .distinct(DatasetVersion.dataset_id)
+        .order_by(DatasetVersion.dataset_id, DatasetVersion.number.desc())
+        .subquery()
+    )
+    used = (
+        select(DatasetVersion.dataset_id, func.max(Job.created_at).label("last_used"))
+        .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
+        .join(Job, Job.id == JobDataset.job_id)
+        .where(Job.owner_id == user_id)
+        .group_by(DatasetVersion.dataset_id)
+        .subquery()
+    )
+    matching = select(Dataset.id)
+    if search:
+        matching = matching.where(
+            contains(Dataset.name, search) | contains(Dataset.description, search)
+        )
+    if picked is not None:
+        matching = matching.where(Dataset.id.in_(picked))
+    statement = (
+        select(
+            Dataset.id,
+            Dataset.slug,
+            Dataset.name,
+            Dataset.description,
+            latest.c.number,
+            latest.c.size_bytes,
+            used.c.last_used,
+        )
+        .join(latest, latest.c.dataset_id == Dataset.id)
+        .outerjoin(used, used.c.dataset_id == Dataset.id)
+        .where(Dataset.id.in_(matching))
+    )
+    if sort == "recent":
+        statement = statement.order_by(used.c.last_used.desc().nulls_last())
+    elif sort == "size":
+        statement = statement.order_by(latest.c.size_bytes.desc())
+    statement = statement.order_by(func.lower(Dataset.name), Dataset.id)
+    async with thread_safe_user_session(user_id) as session:
+        total = await count_rows(session, matching)
+        rows = await session.execute(statement.offset(offset).limit(limit))
+    return [PickerDataset(*row) for row in rows.tuples()], total
+
+
+@dataclass(frozen=True)
 class VersionRow:
     id: UUID
     number: int
@@ -515,16 +604,24 @@ def dataset_skill_document(view: DatasetView) -> str:
     )
 
 
-async def record_job_datasets(job_id: UUID, owner_id: UUID) -> None:
-    """Give a new job the latest version of every dataset RLS shows its owner."""
+async def record_job_datasets(
+    job_id: UUID, owner_id: UUID, picked: Sequence[UUID] | None = None
+) -> None:
+    """Record the latest visible versions, restricted to ``picked`` when supplied."""
     async with thread_safe_user_session(owner_id) as session:
-        latest = list(
-            await session.scalars(
-                select(DatasetVersion.id)
-                .distinct(DatasetVersion.dataset_id)
-                .order_by(DatasetVersion.dataset_id, DatasetVersion.number.desc())
-            )
+        statement = (
+            select(DatasetVersion.dataset_id, DatasetVersion.id)
+            .distinct(DatasetVersion.dataset_id)
+            .order_by(DatasetVersion.dataset_id, DatasetVersion.number.desc())
         )
+        if picked is not None:
+            statement = statement.where(DatasetVersion.dataset_id.in_(picked))
+        versions = dict((await session.execute(statement)).tuples().all())
+    if picked is not None:
+        missing = set(picked) - versions.keys()
+        if missing:
+            raise UnavailableDatasetsError(missing)
+    latest = versions.values()
     if not latest:
         return
     async with thread_safe_admin_session() as session:

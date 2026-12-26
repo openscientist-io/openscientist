@@ -34,7 +34,13 @@ from openscientist.database.retry import (
     retry_sync,
 )
 from openscientist.database.session import thread_safe_admin_session
-from openscientist.datasets import record_job_datasets, still_visible
+from openscientist.datasets import (
+    DatasetError,
+    UnavailableDatasetsError,
+    picked_dataset_ids,
+    record_job_datasets,
+    still_visible,
+)
 from openscientist.exceptions import BudgetExceededError, IterationLimitError, ProviderError
 from openscientist.job.agent_error import take_agent_error
 from openscientist.job.repository import (
@@ -233,6 +239,8 @@ class JobManager:
         space_group: str | None,
         llm_provider: str | None = None,
         llm_config: dict[str, Any] | None = None,
+        dataset_access: str = "all_granted",
+        picked_datasets: list[UUID] | None = None,
     ) -> UUID | None:
         owner_uuid = UUID(owner_id) if owner_id else None
         try:
@@ -249,16 +257,19 @@ class JobManager:
                 space_group=space_group,
                 llm_provider=llm_provider,
                 llm_config=llm_config,
+                dataset_access=dataset_access,
             )
         except Exception as e:
             logger.error("Failed to create job in database: %s", e)
             raise ValueError(f"Failed to create job in database: {e}") from e
         if owner_uuid is not None:
             try:
-                await record_job_datasets(UUID(job_id), owner_uuid)
+                await record_job_datasets(UUID(job_id), owner_uuid, picked_datasets)
             except Exception as e:
                 logger.error("Failed to record the datasets of job %s: %s", job_id, e)
                 await asyncio.to_thread(self._rollback_failed_job_creation, job_id, owner_uuid)
+                if isinstance(e, DatasetError):
+                    raise
                 raise ValueError(f"Failed to record the job's datasets: {e}") from e
         return owner_uuid
 
@@ -313,6 +324,8 @@ class JobManager:
         description: str | None = None,
         pdb_code: str | None = None,
         space_group: str | None = None,
+        picked_datasets: list[UUID] | None = None,
+        dataset_slugs: list[str] | None = None,
     ) -> JobInfo:
         """Create a new discovery job.
 
@@ -320,7 +333,15 @@ class JobManager:
         """
         if await self.get_job(job_id) is not None:
             raise ValueError(f"Job {job_id} already exists")
-        cap = (await current_admin_settings()).max_iterations
+        admin = await current_admin_settings()
+        cap = admin.max_iterations
+        if dataset_slugs is not None:
+            if admin.dataset_access != "picked":
+                raise DatasetError("Datasets may only be supplied under the picked datasets rule")
+            if owner_id is None:
+                raise DatasetError("Dataset selection requires an owner")
+            picked_datasets = await picked_dataset_ids(UUID(owner_id), dataset_slugs)
+        selected_datasets = (picked_datasets or []) if admin.dataset_access == "picked" else None
         if max_iterations > cap:
             raise IterationLimitError(
                 f"A job may run at most {cap} iterations, and this one asks for {max_iterations}."
@@ -335,20 +356,29 @@ class JobManager:
         if not verdict.ok:
             raise BudgetExceededError(verdict.message or "A budget limit is reached")
         logger.info("Creating job %s in database", job_id)
-        owner_uuid = await self._create_db_job_record(
-            job_id=job_id,
-            research_question=research_question,
-            max_iterations=max_iterations,
-            use_hypotheses=use_hypotheses,
-            investigation_mode=investigation_mode,
-            owner_id=owner_id,
-            short_title=short_title,
-            description=description,
-            pdb_code=pdb_code,
-            space_group=space_group,
-            llm_provider=llm_provider,
-            llm_config=llm_config,
-        )
+        try:
+            owner_uuid = await self._create_db_job_record(
+                job_id=job_id,
+                research_question=research_question,
+                max_iterations=max_iterations,
+                use_hypotheses=use_hypotheses,
+                investigation_mode=investigation_mode,
+                owner_id=owner_id,
+                short_title=short_title,
+                description=description,
+                pdb_code=pdb_code,
+                space_group=space_group,
+                llm_provider=llm_provider,
+                llm_config=llm_config,
+                dataset_access=admin.dataset_access,
+                picked_datasets=selected_datasets,
+            )
+        except UnavailableDatasetsError as refusal:
+            if dataset_slugs is None:
+                raise
+            slugs = dict(zip(selected_datasets or [], dict.fromkeys(dataset_slugs), strict=True))
+            missing = ", ".join(sorted(slugs[dataset_id] for dataset_id in refusal.dataset_ids))
+            raise DatasetError(f"No dataset available to you is named {missing}") from refusal
 
         # Git init, file copies and the first knowledge-state save block, so
         # they run on a worker thread.

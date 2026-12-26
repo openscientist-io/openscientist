@@ -53,6 +53,7 @@ async def create_job_row(
     space_group: str | None = None,
     llm_provider: str | None = None,
     llm_config: dict[str, Any] | None = None,
+    dataset_access: str = "all_granted",
 ) -> JobModel:
     """Create a job in the database."""
     async with _job_session(owner_id) as session:
@@ -71,6 +72,7 @@ async def create_job_row(
             space_group=space_group,
             llm_provider=llm_provider,
             llm_config=llm_config,
+            dataset_access=dataset_access,
         )
         session.add(job)
         await session.commit()
