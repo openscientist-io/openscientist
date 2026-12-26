@@ -279,6 +279,10 @@ class PagedTable:
         pagination = self._pagination(page, loaded.total)
         if pagination != self._table.pagination:
             self._table.pagination = pagination
+        # The page controls only clutter a table whose rows fit the smallest page.
+        fits = loaded.total <= ROWS_PER_PAGE_OPTIONS[0]
+        if self._table.props["hide-pagination"] != fits:
+            self._table.props["hide-pagination"] = fits
         self._table.props(remove="loading")
         any_rows = (
             unfiltered.total if unfiltered.unsearched_total is None else unfiltered.unsearched_total

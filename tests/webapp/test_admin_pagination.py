@@ -260,6 +260,27 @@ async def test_the_pagination_quasar_emits_on_mount_keeps_the_loaded_count() -> 
 
 
 @pytest.mark.asyncio
+async def test_the_pagination_shows_only_while_the_rows_overflow_the_smallest_page() -> None:
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(10)]
+    built: list[PagedTable] = []
+    async with user_simulation(root=_list_table(rows, built)) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        table = _table(browser)
+        await _eventually(lambda: table.pagination["rowsNumber"] == 10)
+        assert table.props["hide-pagination"] is True
+
+        rows.append({"id": 10})
+        await built[0].reload()
+        assert table.pagination["rowsNumber"] == 11
+        assert table.props["hide-pagination"] is False
+
+        await built[0].search("1")
+        assert table.pagination["rowsNumber"] == 2
+        assert table.props["hide-pagination"] is True
+
+
+@pytest.mark.asyncio
 async def test_a_page_emptied_under_the_admin_shows_the_new_last_page() -> None:
     rows: list[dict[str, Any]] = [{"id": index} for index in range(30)]
     built: list[PagedTable] = []
