@@ -23,6 +23,7 @@ from openscientist.webapp_components.pages.datasets_list import (
     dataset_detail_page,
     datasets_page,
 )
+from openscientist.webapp_components.pages.new_job import _render_datasets_line
 from tests.db_outage import Forwarder
 from tests.webapp.test_admin_datasets_panel import _rows_once
 
@@ -34,6 +35,8 @@ class _Visitors:
     stranger: str
     slug: str
     first_key: str
+    reader_id: UUID
+    stranger_id: UUID
 
 
 async def _signed_in(db: AsyncSession, name: str) -> tuple[User, str]:
@@ -82,7 +85,9 @@ async def visitors(database: Forwarder, test_engine: AsyncEngine) -> AsyncIterat
         )
     async with get_admin_session() as session:
         await grant_dataset(session, dataset.id, reader.id, admin.id)
-    yield _Visitors(admin_token, reader_token, stranger_token, slug, first_key)
+    yield _Visitors(
+        admin_token, reader_token, stranger_token, slug, first_key, reader.id, stranger.id
+    )
     async with AsyncSession(test_engine) as db:
         await db.execute(delete(Dataset).where(Dataset.created_by == admin.id))
         await db.execute(delete(User).where(User.id.in_([admin.id, reader.id, stranger.id])))
@@ -109,6 +114,26 @@ async def test_the_datasets_tab_lists_the_granted_datasets_only(visitors: _Visit
                 )
             else:
                 await browser.should_see("No datasets yet", retries=50)
+
+
+@pytest.mark.asyncio
+async def test_new_job_counts_the_datasets_the_job_gets_and_lists_them(
+    visitors: _Visitors,
+) -> None:
+    async with user_simulation(root=partial(_render_datasets_line, visitors.reader_id)) as browser:
+        await browser.open("/")
+        await browser.should_see("This job gets 1 dataset read-only under /datasets.", retries=50)
+        browser.find(kind=ui.button, content="View").click()
+        await browser.should_see("Datasets of the Job")
+        [row] = await _rows_once(browser, "datasets", lambda rows: len(rows) == 1)
+        assert (row["slug"], row["version"]) == (visitors.slug, 2)
+
+    async with user_simulation(
+        root=partial(_render_datasets_line, visitors.stranger_id)
+    ) as browser:
+        await browser.open("/")
+        await browser.should_not_see("This job gets", retries=20)
+        await browser.should_not_see(kind=ui.button, content="View")
 
 
 @pytest.mark.asyncio
