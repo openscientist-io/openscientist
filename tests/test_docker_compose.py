@@ -123,4 +123,5 @@ def test_the_launcher_environment_holds_every_key_its_config_reads():
     env = _launcher_environment()
     cfg = LauncherConfig.from_env(env)
     assert cfg.jobs_root == Path("/srv/openscientist/jobs")
+    assert cfg.datasets_root == Path("/srv/openscientist/datasets")
     assert cfg.instance_id == "test-instance"

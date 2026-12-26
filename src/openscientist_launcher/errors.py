@@ -33,5 +33,9 @@ def runtime_error(exc: BaseException) -> ApiError:
     return ApiError(502, "runtime_error", str(exc))
 
 
+def dataset_source_unavailable(exc: OSError) -> ApiError:
+    return ApiError(503, "dataset_source_unavailable", f"cannot read the dataset source: {exc}")
+
+
 def storage_reserve(message: str) -> ApiError:
     return ApiError(507, "storage_reserve", message)

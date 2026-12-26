@@ -1,0 +1,489 @@
+"""Registering datasets, their versions and grants, and reading them back.
+
+The writers take the admin session, which the admin pages open only after a
+recheck. Every reader takes the id of the user it reads for and reads under
+RLS, which alone decides who sees which dataset. The admin login reads only
+source keys, for versions RLS already returned.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import UUID
+
+from sqlalchemy import Select, func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from openscientist.agent.skills import skill_document
+from openscientist.database.models import (
+    Administrator,
+    Dataset,
+    DatasetGrant,
+    DatasetVersion,
+    User,
+)
+from openscientist.database.models.dataset import (
+    AGENT_NOTES_MAX_LENGTH,
+    DESCRIPTION_MAX_LENGTH,
+    NAME_MAX_LENGTH,
+    SLUG_PATTERN,
+)
+from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
+from openscientist.database.session import thread_safe_user_session
+from openscientist.job_container.launcher_client import DatasetMeasureResponse
+from openscientist.sizes import format_size
+
+_SLUG = re.compile(SLUG_PATTERN)
+#: A trailing year, date or version marker of a source directory name.
+_VERSION_SUFFIX = re.compile(r"(?:-(?:(?:19|20)\d{2}(?:-\d{1,2}){0,2}|v\d+(?:-\d+)*))+$")
+
+
+class DatasetError(Exception):
+    """A refused change, whose message the admin reads."""
+
+
+@dataclass(frozen=True)
+class DatasetText:
+    """What an admin writes about a dataset."""
+
+    name: str
+    description: str
+    agent_notes: str
+
+    def problem(self) -> str | None:
+        """Why the text cannot be saved, or None."""
+        if not self.name.strip() or len(self.name.strip()) > NAME_MAX_LENGTH:
+            return f"The name must have 1 to {NAME_MAX_LENGTH} characters"
+        if not self.description.strip() or len(self.description.strip()) > DESCRIPTION_MAX_LENGTH:
+            return f"The description must have 1 to {DESCRIPTION_MAX_LENGTH} characters"
+        if len(self.agent_notes) > AGENT_NOTES_MAX_LENGTH:
+            return f"The notes for the agent must have at most {AGENT_NOTES_MAX_LENGTH} characters"
+        return None
+
+
+@dataclass(frozen=True)
+class DatasetRow:
+    """One live dataset with its latest version, as the tables list it."""
+
+    id: UUID
+    slug: str
+    name: str
+    description: str
+    version: int
+    size_bytes: int
+    #: The grants on the dataset the reader sees, all of them for an admin.
+    users: int
+
+
+def slug_problem(slug: str) -> str | None:
+    """Why ``slug`` cannot be a path name, or None."""
+    if _SLUG.match(slug):
+        return None
+    return (
+        "The path name must have 1 to 64 lowercase letters, digits and hyphens, "
+        "starting and ending with a letter or digit"
+    )
+
+
+def suggested_slug(source_key: str) -> str:
+    """A path name derived from a source directory name without its trailing
+    year or version, which later versions share. Possibly empty."""
+    slug = re.sub(r"[^a-z0-9]+", "-", source_key.lower()).strip("-")
+    slug = _VERSION_SUFFIX.sub("", slug) or slug
+    return slug[:64].rstrip("-")
+
+
+def _refusal(exc: IntegrityError) -> DatasetError:
+    text = str(exc)
+    if "uq_datasets_live_slug" in text:
+        return DatasetError("Another dataset already uses this path name")
+    if "uq_dataset_versions_held_source" in text:
+        return DatasetError("Another dataset version already uses this directory")
+    if "uq_dataset_grants_user" in text:
+        return DatasetError("The user already has access")
+    raise exc
+
+
+async def version_directories(
+    session: AsyncSession, version_ids: Sequence[UUID]
+) -> dict[UUID, str]:
+    """The source directory of each of ``version_ids``, which RLS already showed the reader."""
+    found = await session.execute(
+        select(DatasetVersion.id, DatasetVersion.source_key).where(
+            DatasetVersion.id.in_(version_ids)
+        )
+    )
+    return dict(found.tuples().all())
+
+
+async def held_source_keys(session: AsyncSession) -> set[str]:
+    """The source directories a live version holds."""
+    held = await session.scalars(
+        select(DatasetVersion.source_key).where(DatasetVersion.holds_source)
+    )
+    return set(held)
+
+
+def _version(
+    dataset_id: UUID, number: int, measure: DatasetMeasureResponse, admin_id: UUID
+) -> DatasetVersion:
+    return DatasetVersion(
+        dataset_id=dataset_id,
+        number=number,
+        source_key=measure["key"],
+        size_bytes=measure["size_bytes"],
+        file_count=measure["file_count"],
+        entries=measure["entries"],
+        registered_by=admin_id,
+    )
+
+
+async def register_dataset(
+    session: AsyncSession,
+    *,
+    slug: str,
+    text: DatasetText,
+    measure: DatasetMeasureResponse,
+    admin_id: UUID,
+) -> Dataset:
+    """A new dataset whose version 1 is the measured source directory."""
+    problem = slug_problem(slug) or text.problem()
+    if problem:
+        raise DatasetError(problem)
+    dataset = Dataset(
+        slug=slug,
+        name=text.name.strip(),
+        description=text.description.strip(),
+        agent_notes=text.agent_notes,
+        created_by=admin_id,
+    )
+    try:
+        session.add(dataset)
+        await session.flush()
+        session.add(_version(dataset.id, 1, measure, admin_id))
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise _refusal(exc) from exc
+    return dataset
+
+
+async def _live_dataset(session: AsyncSession, dataset_id: UUID) -> Dataset:
+    """The dataset, locked for the transaction, unless deleted."""
+    dataset = await session.scalar(
+        select(Dataset).where(Dataset.id == dataset_id).with_for_update()
+    )
+    if dataset is None or dataset.deleted_at is not None:
+        raise DatasetError("The dataset was deleted")
+    return dataset
+
+
+async def add_version(
+    session: AsyncSession, dataset_id: UUID, measure: DatasetMeasureResponse, admin_id: UUID
+) -> int:
+    """Add the measured source directory as the dataset's next version, and return its number."""
+    await _live_dataset(session, dataset_id)
+    latest = await session.scalar(
+        select(func.max(DatasetVersion.number)).where(DatasetVersion.dataset_id == dataset_id)
+    )
+    number = (latest or 0) + 1
+    try:
+        session.add(_version(dataset_id, number, measure, admin_id))
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise _refusal(exc) from exc
+    return number
+
+
+async def update_dataset(session: AsyncSession, dataset_id: UUID, text: DatasetText) -> None:
+    """Save the name, description and notes for the agent."""
+    problem = text.problem()
+    if problem:
+        raise DatasetError(problem)
+    dataset = await _live_dataset(session, dataset_id)
+    dataset.name = text.name.strip()
+    dataset.description = text.description.strip()
+    dataset.agent_notes = text.agent_notes
+    await session.commit()
+
+
+async def grant_dataset(
+    session: AsyncSession, dataset_id: UUID, user_id: UUID, admin_id: UUID
+) -> None:
+    """Give ``user_id`` access to the dataset."""
+    await _live_dataset(session, dataset_id)
+    try:
+        session.add(DatasetGrant(dataset_id=dataset_id, user_id=user_id, granted_by=admin_id))
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise _refusal(exc) from exc
+
+
+async def revoke_dataset(session: AsyncSession, dataset_id: UUID, user_id: UUID) -> None:
+    """Remove ``user_id``'s access to the dataset."""
+    await _live_dataset(session, dataset_id)
+    grant = await session.scalar(
+        select(DatasetGrant).where(
+            DatasetGrant.dataset_id == dataset_id, DatasetGrant.user_id == user_id
+        )
+    )
+    if grant is None:
+        raise DatasetError("The user no longer has access")
+    await session.delete(grant)
+    await session.commit()
+
+
+async def delete_dataset(session: AsyncSession, dataset_id: UUID, admin_id: UUID) -> None:
+    """Mark the dataset deleted and release its directories. Its grants stay."""
+    dataset = await _live_dataset(session, dataset_id)
+    dataset.deleted_at = datetime.now(UTC)
+    dataset.deleted_by = admin_id
+    await session.execute(
+        update(DatasetVersion)
+        .where(DatasetVersion.dataset_id == dataset_id)
+        .values(holds_source=False)
+    )
+    await session.commit()
+
+
+@dataclass(frozen=True)
+class Holder:
+    """A user granted a dataset."""
+
+    user_id: UUID
+    name: str
+    email: str
+    since: datetime
+
+
+def _holders(dataset_id: UUID, search: str) -> Select[tuple[UUID, str, str, datetime]]:
+    listed = (
+        select(User.id, User.name, User.email, DatasetGrant.created_at)
+        .join(DatasetGrant, DatasetGrant.user_id == User.id)
+        .where(DatasetGrant.dataset_id == dataset_id)
+    )
+    if search:
+        listed = listed.where(contains(User.name, search) | contains(User.email, search))
+    return listed
+
+
+async def dataset_holders(
+    user_id: UUID, dataset_id: UUID, search: str, offset: int, limit: int
+) -> tuple[list[Holder], int]:
+    """One page of the users granted the dataset whom ``user_id`` sees, by
+    name, whose name or email holds ``search``, and the total."""
+    listed = _holders(dataset_id, search)
+    async with thread_safe_user_session(user_id) as session:
+        page = await session.execute(
+            listed.order_by(User.name, User.email, User.id).offset(offset).limit(limit)
+        )
+        total = await count_rows(session, listed)
+    return [Holder(*row) for row in page.tuples()], total
+
+
+async def holder_count(user_id: UUID, dataset_id: UUID) -> int:
+    """The number of users granted the dataset whom ``user_id`` sees."""
+    async with thread_safe_user_session(user_id) as session:
+        return await count_rows(session, _holders(dataset_id, ""))
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A user who may be given access to a dataset."""
+
+    user_id: UUID
+    name: str
+    email: str
+
+
+async def grantable_users(
+    user_id: UUID, dataset_id: UUID, search: str, offset: int, limit: int
+) -> tuple[list[Candidate], int]:
+    """One page of the users ``user_id`` sees who are no admin and have no
+    access to the dataset yet, by name, whose name or email holds ``search``,
+    and the total."""
+    listed = select(User.id, User.name, User.email).where(
+        User.id.not_in(select(DatasetGrant.user_id).where(DatasetGrant.dataset_id == dataset_id)),
+        User.id.not_in(select(Administrator.user_id)),
+    )
+    if search:
+        listed = listed.where(contains(User.name, search) | contains(User.email, search))
+    async with thread_safe_user_session(user_id) as session:
+        page = await session.execute(
+            listed.order_by(User.name, User.email, User.id).offset(offset).limit(limit)
+        )
+        total = await count_rows(session, listed)
+    return [Candidate(*row) for row in page.tuples()], total
+
+
+def _matching(search: str) -> Select[tuple[UUID]]:
+    """The datasets whose name, path name or description holds ``search``."""
+    listed = select(Dataset.id)
+    if search:
+        listed = listed.where(
+            contains(Dataset.name, search)
+            | contains(Dataset.slug, search)
+            | contains(Dataset.description, search)
+        )
+    return listed
+
+
+async def _dataset_rows(
+    session: AsyncSession, matching: Select[tuple[UUID]], offset: int, limit: int
+) -> tuple[list[DatasetRow], int]:
+    """One page of ``matching`` by name with each latest version, and the total.
+
+    Reads only the columns a user session may read.
+    """
+    latest = (
+        select(DatasetVersion.dataset_id, DatasetVersion.number, DatasetVersion.size_bytes)
+        .distinct(DatasetVersion.dataset_id)
+        .order_by(DatasetVersion.dataset_id, DatasetVersion.number.desc())
+        .subquery()
+    )
+    users = (
+        select(func.count())
+        .where(DatasetGrant.dataset_id == Dataset.id)
+        .correlate(Dataset)
+        .scalar_subquery()
+    )
+    page = await session.execute(
+        select(
+            Dataset.id,
+            Dataset.slug,
+            Dataset.name,
+            Dataset.description,
+            latest.c.number,
+            latest.c.size_bytes,
+            users,
+        )
+        .join(latest, latest.c.dataset_id == Dataset.id)
+        .where(Dataset.id.in_(matching))
+        .order_by(Dataset.name, Dataset.id)
+        .offset(offset)
+        .limit(limit)
+    )
+    total = await count_rows(session, matching)
+    return [DatasetRow(*row) for row in page.tuples()], total
+
+
+async def dataset_rows(
+    user_id: UUID, search: str, offset: int, limit: int
+) -> tuple[list[DatasetRow], int]:
+    """One page of the datasets RLS shows ``user_id``, and the total."""
+    async with thread_safe_user_session(user_id) as session:
+        return await _dataset_rows(session, _matching(search), offset, limit)
+
+
+@dataclass(frozen=True)
+class VersionRow:
+    id: UUID
+    number: int
+    registered_at: datetime
+    size_bytes: int
+    file_count: int
+
+
+@dataclass(frozen=True)
+class VersionView(VersionRow):
+    entries: list[str]
+
+
+@dataclass(frozen=True)
+class DatasetView:
+    """A dataset as its page shows it, with its latest version."""
+
+    slug: str
+    name: str
+    description: str
+    agent_notes: str
+    latest: VersionView
+
+    @property
+    def mount_path(self) -> str:
+        return f"/datasets/{self.slug}"
+
+
+async def dataset_view(user_id: UUID, slug: str) -> DatasetView | None:
+    """The dataset ``slug`` if RLS shows it to ``user_id``, or None."""
+    async with thread_safe_user_session(user_id) as session:
+        found = (
+            await session.execute(
+                select(
+                    Dataset.id, Dataset.slug, Dataset.name, Dataset.description, Dataset.agent_notes
+                ).where(Dataset.slug == slug)
+            )
+        ).first()
+        if found is None:
+            return None
+        latest = (
+            await session.execute(
+                select(
+                    DatasetVersion.id,
+                    DatasetVersion.number,
+                    DatasetVersion.created_at,
+                    DatasetVersion.size_bytes,
+                    DatasetVersion.file_count,
+                    DatasetVersion.entries,
+                )
+                .where(DatasetVersion.dataset_id == found.id)
+                .order_by(DatasetVersion.number.desc())
+                .limit(1)
+            )
+        ).one()
+    return DatasetView(
+        slug=found.slug,
+        name=found.name,
+        description=found.description,
+        agent_notes=found.agent_notes,
+        latest=VersionView(*latest),
+    )
+
+
+async def dataset_versions(
+    user_id: UUID, slug: str, offset: int, limit: int
+) -> tuple[list[VersionRow], int]:
+    """One page of the versions of the dataset ``slug`` RLS shows ``user_id``,
+    latest first, and the total."""
+    listed = (
+        select(
+            DatasetVersion.id,
+            DatasetVersion.number,
+            DatasetVersion.created_at,
+            DatasetVersion.size_bytes,
+            DatasetVersion.file_count,
+        )
+        .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+        .where(Dataset.slug == slug)
+    )
+    async with thread_safe_user_session(user_id) as session:
+        page = await session.execute(
+            listed.order_by(DatasetVersion.number.desc()).offset(offset).limit(limit)
+        )
+        total = await count_rows(session, listed)
+    return [VersionRow(*row) for row in page.tuples()], total
+
+
+def dataset_skill(view: DatasetView) -> str:
+    """The skill a job with the dataset's latest version gives its agent."""
+    version = view.latest
+    lines = [
+        f"# {view.name}",
+        "",
+        f"Mounted read-only at `{view.mount_path}`, version {version.number} "
+        f"registered {version.registered_at:%Y-%m-%d}, {format_size(version.size_bytes)} "
+        f"in {version.file_count} files.",
+    ]
+    if view.agent_notes.strip():
+        lines += ["", view.agent_notes.strip()]
+    if version.entries:
+        lines += ["", "## Top-level entries", ""]
+        lines += [f"- `{view.mount_path}/{entry}`" for entry in version.entries]
+    return skill_document(f"dataset--{view.slug}", view.description, view.name, "\n".join(lines))

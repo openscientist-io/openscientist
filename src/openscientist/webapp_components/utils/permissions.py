@@ -46,6 +46,13 @@ async def admin_access() -> AdminAccess | None:
     return None
 
 
+async def admin_actor() -> tuple[AdminAccess, UUID] | None:
+    """An ``AdminAccess`` and the caller's user id, for an admin write recorded
+    under the acting admin, after one recheck as in ``admin_user_id``."""
+    user_id = await admin_user_id()
+    return None if user_id is None else (AdminAccess(), user_id)
+
+
 async def admin_user_id() -> UUID | None:
     """The caller's user id while their session still exists and still belongs
     to an admin. Otherwise the caller is told to refresh the page and gets None."""
