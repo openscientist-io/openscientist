@@ -43,6 +43,7 @@ class AdminSettingsValues:
     updated_by: UUID | None
     show_job_costs: bool = True
     auto_approve_email_domains: tuple[str, ...] = ()
+    dataset_access: str = "all_granted"
 
 
 def _inf_or_none(value: float) -> float | None:
@@ -145,6 +146,7 @@ async def current_admin_settings() -> AdminSettingsValues:
             updated_by=row.updated_by,
             show_job_costs=row.show_job_costs,
             auto_approve_email_domains=tuple(row.auto_approve_email_domains),
+            dataset_access=row.dataset_access,
         )
 
 
