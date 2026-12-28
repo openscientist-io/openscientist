@@ -85,6 +85,8 @@ dependencies = [
 
     # SPARQL queries against remote endpoints
     "SPARQLWrapper>=2.0.0",
+    # SPARQL queries against the Oxigraph stores of ontology datasets
+    "pyoxigraph>=0.5.14,<0.6",
 
     # Progress bars for the PubMed mirror ingest CLI
     "tqdm>=4.67.0",
