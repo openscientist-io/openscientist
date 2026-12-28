@@ -11,6 +11,7 @@ from tests.cli.conftest import REPO_ROOT
 #: with the reason.
 NOT_ASKED = {
     "GITHUB_TOKEN": "optional skill-sync token, edited in .env",
+    "OPENSCIENTIST_MODEL_PROFILES_FILE": "model profiles file, set by deployments outside the wizard",
     "OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "advanced context-window override, probed at job launch",
     "ANTHROPIC_CHAT_MODEL": "model override, edited in .env",
     "ANTHROPIC_SMALL_FAST_MODEL": "model override, edited in .env",
