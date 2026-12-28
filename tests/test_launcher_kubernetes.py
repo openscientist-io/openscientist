@@ -150,6 +150,11 @@ class TestConfiguration:
         cfg, _runtime = _config(jobs_root, PHENIX_HOST_PATH="/srv/phenix")
         assert cfg.phenix_host_path is None
 
+    def test_a_dataset_source_is_refused(self, jobs_root: Path) -> None:
+        """Job pods cannot mount it, so a run would start without the datasets it was given."""
+        with pytest.raises(ConfigError, match="DATASETS_ROOT"):
+            _config(jobs_root, DATASETS_ROOT="/srv/datasets")
+
 
 class TestAgentJob:
     def test_the_job_dir_is_the_only_claim_path_and_its_data_is_read_only(
