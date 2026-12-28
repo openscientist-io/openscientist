@@ -22,7 +22,9 @@ from openscientist_launcher.backend import (
     Stats,
     WaitOutcome,
 )
+from openscientist_launcher.catalog import CatalogEntry
 from openscientist_launcher.config import DockerRuntime, LauncherConfig
+from openscientist_launcher.downloads import Downloads
 from openscientist_launcher.errors import (
     bad_request,
     image_missing,
@@ -33,9 +35,11 @@ from openscientist_launcher.host_paths import check_jobs_root
 from openscientist_launcher.images import image_available
 from openscientist_launcher.storage import StorageReserve
 from openscientist_launcher.templates import (
+    DOWNLOAD_LABEL,
     MARKER_LABEL,
     agent_run_kwargs,
     airgap_addresses,
+    downloader_run_kwargs,
     executor_run_kwargs,
 )
 from openscientist_launcher.validation import AgentLaunch, ExecRequest, ValidationError
@@ -68,6 +72,17 @@ def _templated(fn: Callable[[], _T]) -> _T:
         return fn()
     except ValidationError as exc:
         raise bad_request(str(exc)) from exc
+
+
+def _own_image(client: docker.DockerClient) -> str | None:
+    """The image id of the launcher's own container, found by /etc/hostname as
+    the network lookup finds it, or None outside a container."""
+    try:
+        hostname = Path("/etc/hostname").read_text(encoding="utf-8").strip()
+        image = client.containers.get(hostname).attrs.get("Image")
+    except (docker_errors.DockerException, OSError):
+        return None
+    return image if isinstance(image, str) and image else None
 
 
 def _resolve_network(client: docker.DockerClient, configured: str | None) -> str:
@@ -164,6 +179,17 @@ class DockerBackend:
         self.runtime = runtime
         self.client = docker.from_env(max_pool_size=_DOCKER_POOL_SIZE)
         self._storage = StorageReserve(cfg, self._kill_all)
+        self._image: str | None = None
+        self.downloads = (
+            Downloads(
+                cfg.datasets_root,
+                self,
+                reserve_bytes=cfg.jobs_free_space_reserve_mib * 1024**2,
+                lifetime_seconds=cfg.max_lifetime_seconds,
+            )
+            if cfg.datasets_root is not None
+            else None
+        )
 
     def configuration_problem(self) -> str | None:
         return check_jobs_root(self.cfg, self.client)
@@ -327,6 +353,56 @@ class DockerBackend:
 
     def enforce_storage_reserve(self) -> None:
         self._storage.enforce()
+
+    def downloader_image(self) -> str | None:
+        if self._image is None:
+            self._image = _own_image(self.client)
+        return self._image
+
+    def start_downloader(self, entry: CatalogEntry, directory: Path, image: str, user: str) -> str:
+        network = _resolve_network(self.client, self.runtime.network)
+        kwargs = downloader_run_kwargs(
+            self.cfg, entry, directory, image=image, user=user, network=network
+        )
+        return cast("str", self._start(kwargs).id)
+
+    def _downloader(self, container_id: str) -> Container:
+        try:
+            container = self.client.containers.get(container_id)
+        except docker_errors.NotFound as exc:
+            raise LookupError(container_id) from exc
+        except docker_errors.DockerException as exc:
+            raise runtime_error(exc) from exc
+        if DOWNLOAD_LABEL not in container.labels:
+            raise LookupError(container_id)
+        return container
+
+    def downloader_exit(self, container_id: str) -> int | None:
+        state = self._downloader(container_id).attrs.get("State", {})
+        if state.get("Status") in ("created", "running", "restarting"):
+            return None
+        code = state.get("ExitCode")
+        return code if isinstance(code, int) else 1
+
+    def downloader_last_line(self, container_id: str) -> str:
+        container = self._downloader(container_id)
+        raw = cast("bytes", _guard(container.logs)(stdout=True, stderr=True, tail=20))
+        lines = [line.strip() for line in raw.decode("utf-8", "replace").splitlines()]
+        return next((line for line in reversed(lines) if line), "")[:1000]
+
+    def remove_downloader(self, container_id: str) -> None:
+        try:
+            _remove_forced(self._downloader(container_id))
+        except LookupError:
+            pass
+
+    def remove_downloaders(self) -> None:
+        containers = _guard(self.client.containers.list)(
+            all=True,
+            filters={"label": [f"{MARKER_LABEL}={self.cfg.instance_id}", DOWNLOAD_LABEL]},
+        )
+        for container in containers:
+            _remove_forced(container)
 
     def close(self) -> None:
         self.client.close()
