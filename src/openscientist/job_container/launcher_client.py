@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Literal, TypedDict, cast
 
 import httpx
 
@@ -57,12 +57,31 @@ class LauncherStorageError(LauncherError):
     """The jobs filesystem is unavailable or below its free-space reserve."""
 
 
+class CatalogEntryUnknownError(LauncherNotFoundError):
+    """The launcher's catalog has no entry with the key."""
+
+
+class CatalogConflictError(LauncherError):
+    """The entry is present or downloading, or the launcher has no catalog."""
+
+
+class CatalogSpaceError(LauncherStorageError):
+    """The dataset source has less free space than the entry needs plus the reserve."""
+
+
 _STATUS_TO_ERROR: dict[int, type[LauncherError]] = {
     400: LauncherBadRequestError,
     404: LauncherNotFoundError,
     409: LauncherImageMissingError,
     502: LauncherRuntimeError,
     507: LauncherStorageError,
+}
+
+_CATALOG_DOWNLOAD_ERRORS: dict[int, type[LauncherError]] = {
+    **_STATUS_TO_ERROR,
+    404: CatalogEntryUnknownError,
+    409: CatalogConflictError,
+    507: CatalogSpaceError,
 }
 
 
@@ -130,6 +149,32 @@ class DatasetMeasureResponse(TypedDict):
     entries: list[str]
 
 
+CatalogState = Literal["absent", "downloading", "failed", "present"]
+
+
+class CatalogEntry(TypedDict):
+    key: str
+    slug: str
+    name: str
+    description: str
+    agent_notes: str
+    release: str
+    licence: str
+    source_url: str
+    download_bytes: int
+    disk_bytes: int
+    state: CatalogState
+    received_bytes: int | None
+    error: str | None
+
+
+class CatalogResponse(TypedDict):
+    available: bool
+    free_bytes: int
+    lifetime_seconds: int
+    entries: list[CatalogEntry]
+
+
 class LauncherClient:
     """One httpx client bound to the launcher's unix socket."""
 
@@ -150,6 +195,7 @@ class LauncherClient:
         timeout: float,
         body: Mapping[str, object] | None = None,
         params: httpx.QueryParams | None = None,
+        errors: Mapping[int, type[LauncherError]] = _STATUS_TO_ERROR,
     ) -> object:
         try:
             response = self._http.request(method, path, json=body, params=params, timeout=timeout)
@@ -162,7 +208,7 @@ class LauncherClient:
                 detail = str(response.json()["error"])
             except (ValueError, KeyError, TypeError):
                 detail = response.text
-            error_cls = _STATUS_TO_ERROR.get(response.status_code, LauncherError)
+            error_cls = errors.get(response.status_code, LauncherError)
             raise error_cls(detail.partition(":")[0], detail)
         # The JSON body is dynamic by nature; each caller names its shape.
         return response.json()
@@ -262,4 +308,20 @@ class LauncherClient:
         return cast(
             "DatasetMeasureResponse",
             self._request("GET", f"/v1/datasets/sources/{key}", timeout=_MEASURE_TIMEOUT_SECONDS),
+        )
+
+    def dataset_catalog(self) -> CatalogResponse:
+        """The catalog entries with each one's download state, and the free space."""
+        return cast(
+            "CatalogResponse",
+            self._request("GET", "/v1/datasets/catalog", timeout=_CONTROL_TIMEOUT_SECONDS),
+        )
+
+    def download_catalog_entry(self, key: str) -> None:
+        """Start downloading the catalog entry ``key`` into the dataset source."""
+        self._request(
+            "POST",
+            f"/v1/datasets/catalog/{key}/download",
+            timeout=_CONTROL_TIMEOUT_SECONDS,
+            errors=_CATALOG_DOWNLOAD_ERRORS,
         )

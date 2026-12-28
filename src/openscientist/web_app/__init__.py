@@ -621,6 +621,7 @@ async def _start_background_tasks(engine: AsyncEngine) -> None:
     # harness homes past runs left in job directories. The first run follows
     # JobManager's startup cleanup of stale containers.
     from openscientist.async_tasks import create_background_task
+    from openscientist.dataset_downloads import resume_downloads
     from openscientist.job_container.db_login import run_agent_login_reaper
     from openscientist.job_manager import run_budget_queue_recheck
 
@@ -635,6 +636,8 @@ async def _start_background_tasks(engine: AsyncEngine) -> None:
         name="budget-queue-recheck",
         logger=logger,
     )
+
+    create_background_task(resume_downloads(), name="dataset-download-resume", logger=logger)
 
 
 def _initialize_job_manager_runtime(jobs_dir: Path) -> None:

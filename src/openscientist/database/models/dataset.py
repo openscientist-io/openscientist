@@ -3,7 +3,16 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -145,4 +154,48 @@ class DatasetGrant(UUIDv7Mixin, Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
         comment="Admin who granted it",
+    )
+
+
+class DatasetDownload(UUIDv7Mixin, Base):
+    """An admin's request for the launcher to download a catalog entry, whose
+    ``created_at`` is when it was requested.
+
+    Admin sessions read every row and writes go through the admin login.
+    """
+
+    __tablename__ = "dataset_downloads"
+
+    catalog_key: Mapped[str] = mapped_column(
+        Text, nullable=False, comment="Catalog entry key, the version directory it fills"
+    )
+    slug: Mapped[str] = mapped_column(
+        Text, nullable=False, comment="Path name the entry registers under"
+    )
+    requested_by: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Admin who asked for the download",
+    )
+    state: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        server_default=text("'running'"),
+        comment="running, failed or registered",
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True, comment="Why it failed")
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="When it failed or was registered"
+    )
+    watch_until: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        comment="When the web stops waiting for the launcher",
+    )
+    dataset_version_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("dataset_versions.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Dataset version the download was registered as",
     )
