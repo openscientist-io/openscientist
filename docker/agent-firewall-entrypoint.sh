@@ -71,6 +71,16 @@ if [ "$MODE" = "restrict" ]; then
     done
 fi
 
+# Nothing in a run serves the network. A listener a neighbour reached would answer
+# through the established rule of the output chain and carry data out of the run.
+input_chain='    chain input {
+        type filter hook input priority 0; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+    }
+'
+
 if [ "$MODE" = "restrict" ]; then
     # The exceptions precede the range drops, so a web service on the bridge
     # stays open on its port although the bridge itself is a private range.
@@ -85,11 +95,12 @@ ${accept_rules}${dns_rules}        ip daddr 169.254.0.0/16 drop
         ip daddr 172.16.0.0/12 drop
         ip daddr 192.168.0.0/16 drop
         ip daddr 100.64.0.0/10 drop
+        ip daddr 168.63.129.16 drop
         ip6 daddr fe80::/10 drop
         ip6 daddr fc00::/7 drop
         ip6 daddr fd00:ec2::254 drop
 ${gateway_rule}    }
-}
+${input_chain}}
 NFT
 else
     # Docker forwards embedded DNS outside this namespace, including after DNAT.
@@ -101,7 +112,7 @@ table inet airgap {
         oif "lo" accept
         ct state established,related accept
 ${accept_rules}    }
-}
+${input_chain}}
 NFT
 fi
 
