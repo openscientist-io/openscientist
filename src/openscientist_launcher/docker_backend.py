@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import socket
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeVar, cast
@@ -23,7 +22,7 @@ from openscientist_launcher.backend import (
     Stats,
     WaitOutcome,
 )
-from openscientist_launcher.config import LauncherConfig
+from openscientist_launcher.config import DockerRuntime, LauncherConfig
 from openscientist_launcher.errors import (
     bad_request,
     image_missing,
@@ -36,6 +35,7 @@ from openscientist_launcher.storage import StorageReserve
 from openscientist_launcher.templates import (
     MARKER_LABEL,
     agent_run_kwargs,
+    airgap_addresses,
     executor_run_kwargs,
 )
 from openscientist_launcher.validation import AgentLaunch, ExecRequest, ValidationError
@@ -89,17 +89,8 @@ def _resolve_network(client: docker.DockerClient, configured: str | None) -> str
 def _airgap_hosts(egress_allow: tuple[str, ...], extra_hosts: dict[str, str]) -> list[str]:
     """Pin allowlisted IPv4 addresses while retaining launcher-owned host mappings."""
     hosts = [f"{host}:{address}" for host, address in extra_hosts.items()]
-    names = dict.fromkeys(entry.rsplit(":", 1)[0] for entry in egress_allow)
-    for host in names:
-        if host in extra_hosts:
-            continue
-        try:
-            answers = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
-        except socket.gaierror:
-            continue
-        hosts.extend(
-            f"{host}:{address}" for address in sorted({answer[4][0] for answer in answers})
-        )
+    for host, addresses in airgap_addresses(egress_allow, extra_hosts).items():
+        hosts.extend(f"{host}:{address}" for address in addresses)
     return hosts
 
 
@@ -168,8 +159,9 @@ class DockerBackend:
     client is shared by them, since each docker-py call builds its own request
     and the unix socket adapter hands out pooled connections under a lock."""
 
-    def __init__(self, cfg: LauncherConfig) -> None:
+    def __init__(self, cfg: LauncherConfig, runtime: DockerRuntime) -> None:
         self.cfg = cfg
+        self.runtime = runtime
         self.client = docker.from_env(max_pool_size=_DOCKER_POOL_SIZE)
         self._storage = StorageReserve(cfg, self._kill_all)
 
@@ -210,7 +202,7 @@ class DockerBackend:
     def create_agent(self, launch: AgentLaunch) -> Created:
         if not image_available(self.client, self.cfg.agent_image, self.cfg.agent_image_digests):
             raise image_missing(self.cfg.agent_image)
-        network = _resolve_network(self.client, self.cfg.network)
+        network = _resolve_network(self.client, self.runtime.network)
         kwargs = _templated(lambda: agent_run_kwargs(self.cfg, launch, network=network))
         if launch.airgapped:
             kwargs["extra_hosts"] = _airgap_hosts(launch.egress_allow, kwargs["extra_hosts"])
@@ -227,7 +219,7 @@ class DockerBackend:
             self.client, self.cfg.executor_image, self.cfg.executor_image_digests
         ):
             raise image_missing(self.cfg.executor_image)
-        network = _resolve_network(self.client, self.cfg.network)
+        network = _resolve_network(self.client, self.runtime.network)
         container = self._start(
             _templated(lambda: executor_run_kwargs(self.cfg, req, network=network))
         )

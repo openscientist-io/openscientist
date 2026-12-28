@@ -704,6 +704,24 @@ class TestJobContainerRunner:
         assert exit_code is ContainerGone.GONE
         mock_warning.assert_not_called()
 
+    def test_get_exit_code_reports_a_run_that_ended_without_an_exit_code(self):
+        runner, client = _runner_with_client()
+        client.list_containers.return_value = [_listed_entry({})]
+        client.inspect.return_value = {"status": "dead", "exit_code": None}
+        assert runner.get_exit_code("job-123") is ContainerGone.DEAD
+
+    def test_get_exit_code_reports_an_agent_image_the_node_cannot_pull(self):
+        runner, client = _runner_with_client()
+        client.list_containers.return_value = [_listed_entry({})]
+        launcher = LauncherClient("/unused.sock")
+        client.inspect.side_effect = launcher.inspect
+        response = httpx.Response(409, json={"error": "image_missing: agent@sha256:0"})
+        try:
+            with patch("httpx.Client.request", return_value=response):
+                assert runner.get_exit_code("job-123") is ContainerGone.IMAGE_MISSING
+        finally:
+            launcher._http.close()
+
     def test_get_exit_code_reports_a_container_the_launcher_does_not_list(self):
         runner, client = _runner_with_client()
         client.list_containers.return_value = []
@@ -969,6 +987,7 @@ class TestChatTurnLaunch:
                 host_project_dir=None,
                 container_app_dir="/app",
                 agent_pids_limit=512,
+                agent_image="openscientist-agent:latest",
             ),
             provider=provider,
             database=SimpleNamespace(
@@ -985,9 +1004,12 @@ class TestChatTurnLaunch:
         exit_code: int | None = 0,
         timed_out: bool = False,
         stop_error: Exception | None = None,
+        wait_error: Exception | None = None,
     ) -> tuple[JobContainerRunner, MagicMock]:
         runner, client = _runner_with_client()
         client.wait.return_value = {"exit_code": exit_code, "timeout": timed_out}
+        if wait_error is not None:
+            client.wait.side_effect = wait_error
         client.logs.return_value = "container log"
         if stop_error is not None:
             client.stop.side_effect = stop_error
@@ -1021,6 +1043,16 @@ class TestChatTurnLaunch:
     def test_chat_turn_raises_on_nonzero_exit(self) -> None:
         with pytest.raises(RuntimeError, match="exited with code 1"):
             self._run_chat(exit_code=1)
+
+    def test_chat_turn_reports_an_image_the_node_cannot_pull(self) -> None:
+        """On Kubernetes the pull fails after the create, so the wait answers 409."""
+        with pytest.raises(MissingImageError, match="openscientist-agent:latest"):
+            self._run_chat(wait_error=LauncherImageMissingError("image_missing", "agent"))
+
+    def test_chat_turn_raises_when_the_run_ended_without_an_exit_code(self) -> None:
+        """A pod lost before it exited leaves no exit code and no log to report."""
+        with pytest.raises(RuntimeError, match="without an exit code"):
+            self._run_chat(exit_code=None)
 
     def test_chat_turn_raises_when_the_wait_times_out(self) -> None:
         """A turn cut at its bound still gets its cost written by the stop."""

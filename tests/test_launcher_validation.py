@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from openscientist_launcher.config import LauncherConfig
+from openscientist_launcher.config import DockerRuntime, LauncherConfig
 from openscientist_launcher.docker_backend import _airgap_hosts
 from openscientist_launcher.host_paths import jobs_root_problem
 from openscientist_launcher.templates import agent_run_kwargs, executor_run_kwargs
@@ -28,7 +28,7 @@ LOGIN_ROLE = "agent_" + "a" * 32
 
 def _config(jobs_root: Path, **overrides: object) -> LauncherConfig:
     cfg = LauncherConfig(
-        backend="docker",
+        runtime=DockerRuntime(network="bridge", phenix_host_path=None),
         jobs_root=jobs_root,
         agent_image="agent:latest",
         executor_image="executor:latest",
@@ -38,9 +38,7 @@ def _config(jobs_root: Path, **overrides: object) -> LauncherConfig:
         web_uid=1000,
         web_gid=1000,
         socket_path=jobs_root / "launcher.sock",
-        network="bridge",
         agent_platform=None,
-        phenix_host_path=None,
         agent_max_memory_mib=8192,
         agent_max_cpu=4.0,
         executor_max_memory_mib=2048,
@@ -526,7 +524,7 @@ class TestAgentTemplate:
 
     def test_operator_mounts(self, tmp_path: Path) -> None:
         jobs = _jobs(tmp_path)
-        cfg = _config(jobs, phenix_host_path="/srv/phenix")
+        cfg = _config(jobs, runtime=DockerRuntime(network="bridge", phenix_host_path="/srv/phenix"))
         home = jobs / ".run-homes" / LOGIN_ROLE
         home.mkdir(parents=True)
         launch = validate_agent_request(
@@ -693,7 +691,7 @@ class TestExecutorTemplate:
         req = validate_exec_request(_executor_body(jobs), cfg)
         kwargs = executor_run_kwargs(cfg, req, network="bridge")
         assert kwargs["image"] == "executor:latest"
-        assert kwargs["name"].startswith(f"openscientist-exec-{JOB_ID}")
+        assert kwargs["name"].startswith(f"openscientist-exec-{JOB_ID[:12]}-")
         # The open-network executor starts behind the restrict firewall.
         assert kwargs["user"] == "root"
         assert kwargs["cap_add"] == ["NET_ADMIN"]

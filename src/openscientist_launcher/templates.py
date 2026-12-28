@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import secrets
+import socket
+from collections.abc import Collection
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -36,7 +38,7 @@ def _bind(source: str, target: str, *, read_only: bool) -> Mount:
     return Mount(target=target, source=source, type="bind", read_only=read_only)
 
 
-def _job_mount(job_id: str) -> str:
+def job_mount(job_id: str) -> str:
     """Where a container sees its job directory, the same path in the agent and the executor."""
     return f"{AGENT_APP_DIR}/jobs/{job_id}"
 
@@ -49,27 +51,100 @@ def _labels(cfg: LauncherConfig, job_id: str, container_type: str) -> dict[str, 
     }
 
 
-def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) -> dict[str, Any]:
-    """The docker run kwargs of one agent or chat container."""
+def agent_name(launch: AgentLaunch) -> tuple[str, str]:
+    """The name of one agent or chat run, and its ``openscientist.type``."""
     if launch.mode == "chat":
-        name = f"openscientist-chat-{launch.job_id[:12]}-{secrets.token_hex(4)}"
-        container_type = "chat"
-    else:
-        name = f"openscientist-agent-{launch.job_id[:12]}"
-        container_type = "agent"
+        return f"openscientist-chat-{launch.job_id[:12]}-{secrets.token_hex(4)}", "chat"
+    return f"openscientist-agent-{launch.job_id[:12]}", "agent"
 
+
+def agent_labels(cfg: LauncherConfig, launch: AgentLaunch, container_type: str) -> dict[str, str]:
+    labels = _labels(cfg, launch.job_id, container_type)
+    if launch.db_login:
+        labels["openscientist.db_login"] = launch.db_login
+    return labels
+
+
+def agent_environment(launch: AgentLaunch) -> dict[str, str]:
+    """The agent's environment, with the firewall's allow list and mode, which
+    ride on every launch because the container starts behind the firewall in
+    every mode."""
     env = dict(launch.env)
     if launch.mode == "chat" and launch.chat_turn is not None:
         env["OPENSCIENTIST_CHAT_TURN"] = launch.chat_turn
-    # The container starts behind the firewall in every mode, so the allow
-    # list and its mode ride on every launch.
     env[FIREWALL_ALLOW_ENV] = ",".join(launch.egress_allow)
     env[FIREWALL_MODE_ENV] = FIREWALL_MODE_AIRGAP if launch.airgapped else FIREWALL_MODE_RESTRICT
+    if launch.run_home is not None:
+        env[RUN_HOME_ENV] = RUN_HOME_MOUNT
+    return env
 
-    job_mount = _job_mount(launch.job_id)
-    mounts = [_bind(str(cfg.jobs_root / launch.job_id), job_mount, read_only=False)]
+
+def airgap_addresses(egress_allow: tuple[str, ...], known: Collection[str]) -> dict[str, list[str]]:
+    """The IPv4 addresses of each allowlisted host not in ``known``, resolved
+    here so an air-gapped run reaches them without DNS."""
+    addresses: dict[str, list[str]] = {}
+    for host in dict.fromkeys(entry.rsplit(":", 1)[0] for entry in egress_allow):
+        if host in known:
+            continue
+        try:
+            answers = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+        except socket.gaierror:
+            continue
+        addresses[host] = sorted({str(answer[4][0]) for answer in answers})
+    return addresses
+
+
+def executor_name(job_id: str) -> str:
+    return f"openscientist-exec-{job_id[:12]}-{secrets.token_hex(4)}"
+
+
+def executor_labels(cfg: LauncherConfig, req: ExecRequest) -> dict[str, str]:
+    return _labels(cfg, req.job_id, "executor")
+
+
+def executor_command(cfg: LauncherConfig, req: ExecRequest) -> list[str]:
+    """The shell pipe that hands the executor its payload, with every path
+    remapped to the job mount."""
+    job_dir = cfg.jobs_root / req.job_id
+    mount = PurePosixPath(job_mount(req.job_id))
+
+    def in_container(path: Path) -> str:
+        return str(mount / path.relative_to(job_dir))
+
+    payload = {
+        "code": req.code,
+        "language": req.language,
+        "data_path": in_container(req.data_path) if req.data_path else None,
+        "output_dir": in_container(req.output_dir),
+        "timeout": req.payload_timeout,
+        "description": req.description,
+        "iteration": req.iteration,
+        "data_files": [
+            {**entry, "path": in_container(Path(str(entry["path"])))} for entry in req.data_files
+        ],
+    }
+    encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+    return ["sh", "-c", f"echo {encoded} | base64 -d | python -m openscientist_executor"]
+
+
+def executor_firewall_environment(req: ExecRequest) -> dict[str, str]:
+    """The firewall settings of an executor that drops to the executor user."""
+    return {
+        FIREWALL_ALLOW_ENV: "" if req.airgapped else ",".join(req.egress_allow),
+        FIREWALL_MODE_ENV: FIREWALL_MODE_AIRGAP if req.airgapped else FIREWALL_MODE_RESTRICT,
+        FIREWALL_RUN_AS_ENV: "executor",
+    }
+
+
+def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) -> dict[str, Any]:
+    """The docker run kwargs of one agent or chat container."""
+    name, container_type = agent_name(launch)
+    env = agent_environment(launch)
+
+    mount = job_mount(launch.job_id)
+    mounts = [_bind(str(cfg.jobs_root / launch.job_id), mount, read_only=False)]
     data_dir = job_data_dir(cfg.jobs_root / launch.job_id, required=True)
-    mounts.append(_bind(str(data_dir), f"{job_mount}/data", read_only=True))
+    mounts.append(_bind(str(data_dir), f"{mount}/data", read_only=True))
     if launch.phenix and cfg.phenix_host_path:
         phenix = Path(cfg.phenix_host_path).expanduser().resolve()
         mounts.append(_bind(str(phenix), PHENIX_PATH, read_only=True))
@@ -77,11 +152,8 @@ def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) 
         # Outside the job mount, so the daemon's mountpoint never lands in the
         # host job directory, and the env names the mount to the harness.
         mounts.append(_bind(str(launch.run_home), RUN_HOME_MOUNT, read_only=False))
-        env[RUN_HOME_ENV] = RUN_HOME_MOUNT
 
-    labels = _labels(cfg, launch.job_id, container_type)
-    if launch.db_login:
-        labels["openscientist.db_login"] = launch.db_login
+    labels = agent_labels(cfg, launch, container_type)
     if launch.run_home is not None:
         labels["openscientist.run_home"] = str(launch.run_home)
 
@@ -118,36 +190,17 @@ def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) 
 
 def executor_run_kwargs(cfg: LauncherConfig, req: ExecRequest, *, network: str) -> dict[str, Any]:
     """The docker run kwargs of one executor container, and its remapped payload."""
-    name = f"openscientist-exec-{req.job_id}-{secrets.token_hex(4)}"
-
     # Both bind sources are mountpoints in the agent, so it cannot replace them.
     job_dir = cfg.jobs_root / req.job_id
-    job_mount = PurePosixPath(_job_mount(req.job_id))
-    mounts = [_bind(str(job_dir), str(job_mount), read_only=False)]
+    mount = job_mount(req.job_id)
+    mounts = [_bind(str(job_dir), mount, read_only=False)]
     data_dir = job_data_dir(job_dir)
     if data_dir is not None:
-        mounts.append(_bind(str(data_dir), str(job_mount / "data"), read_only=True))
-
-    def in_container(path: Path) -> str:
-        return str(job_mount / path.relative_to(job_dir))
-
-    payload = {
-        "code": req.code,
-        "language": req.language,
-        "data_path": in_container(req.data_path) if req.data_path else None,
-        "output_dir": in_container(req.output_dir),
-        "timeout": req.payload_timeout,
-        "description": req.description,
-        "iteration": req.iteration,
-        "data_files": [
-            {**entry, "path": in_container(Path(str(entry["path"])))} for entry in req.data_files
-        ],
-    }
-    encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+        mounts.append(_bind(str(data_dir), f"{mount}/data", read_only=True))
 
     kwargs: dict[str, Any] = {
         "image": cfg.executor_image,
-        "name": name,
+        "name": executor_name(req.job_id),
         "stdin_open": True,
         "detach": True,
         "network": "none" if req.airgapped else network,
@@ -163,12 +216,12 @@ def executor_run_kwargs(cfg: LauncherConfig, req: ExecRequest, *, network: str) 
         },
         "log_config": LogConfig(type="json-file", config={"max-size": "10m", "max-file": "3"}),
         "user": "executor",
-        "labels": _labels(cfg, req.job_id, "executor"),
+        "labels": executor_labels(cfg, req),
         "mounts": mounts,
         "stop_signal": "SIGKILL",
         # The image entrypoint is cleared so the shell pipe is the whole command.
         "entrypoint": [],
-        "command": ["sh", "-c", f"echo {encoded} | base64 -d | python -m openscientist_executor"],
+        "command": executor_command(cfg, req),
     }
     if not req.airgapped:
         # The firewall installs the egress rules as root, then drops to the
@@ -176,9 +229,5 @@ def executor_run_kwargs(cfg: LauncherConfig, req: ExecRequest, *, network: str) 
         kwargs["cap_add"] = [NET_ADMIN]
         kwargs["user"] = "root"
         kwargs["entrypoint"] = FIREWALL_ENTRYPOINT
-        kwargs["environment"] = {
-            FIREWALL_ALLOW_ENV: ",".join(req.egress_allow),
-            FIREWALL_MODE_ENV: FIREWALL_MODE_RESTRICT,
-            FIREWALL_RUN_AS_ENV: "executor",
-        }
+        kwargs["environment"] = executor_firewall_environment(req)
     return kwargs

@@ -94,4 +94,4 @@ def make_backend(cfg: LauncherConfig) -> Backend:
     """The backend ``LAUNCHER_BACKEND`` names."""
     from openscientist_launcher.docker_backend import DockerBackend
 
-    return DockerBackend(cfg)
+    return DockerBackend(cfg, cfg.runtime)
