@@ -29,7 +29,6 @@ from openscientist.webapp_components.pages.job_detail.common import (
     _chat_tab_tooltip,
     _derive_progress_from_ks,
     _JobDetailContext,
-    _load_attachments,
     _load_knowledge_state,
     _page_snapshot,
     _PageSnapshot,
@@ -179,7 +178,6 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
     snapshot = probe[1] if probe is not None else None
     spend = snapshot.job.spend if snapshot is not None else 0.0
     show_costs = await costs_visible(is_current_user_admin())
-    attachments = await _load_attachments(job_id, user_id) if direct_access else []
     dialogs = _create_page_dialogs(job_id, job_manager, user_id, is_owner)
 
     return _JobDetailContext(
@@ -205,7 +203,6 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
         share_dialog=dialogs.share,
         delete_dialog=dialogs.delete,
         notifications_dialog=dialogs.notifications,
-        attachments=attachments,
     )
 
 

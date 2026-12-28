@@ -28,7 +28,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from openscientist.admin_settings import costs_visible, current_admin_settings, hide_cost_amounts
 from openscientist.api.auth import get_current_user_from_api_key
-from openscientist.api.utils import parse_uuid
+from openscientist.api.utils import DEFAULT_PAGE_LIMIT, PageLimit, PageOffset, parse_uuid
 from openscientist.artifact_packager import create_artifacts_zip_file
 from openscientist.database.models import Administrator, Job, User
 from openscientist.database.rls import set_current_user
@@ -541,17 +541,8 @@ async def list_jobs(
         description="Filter by status",
         examples=["running", "completed", "failed"],
     ),
-    limit: int = Query(
-        100,
-        ge=1,
-        le=1000,
-        description="Maximum number of jobs to return",
-    ),
-    offset: int = Query(
-        0,
-        ge=0,
-        description="Number of jobs to skip",
-    ),
+    limit: PageLimit = DEFAULT_PAGE_LIMIT,
+    offset: PageOffset = 0,
     user: User = CURRENT_USER_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> JobListResponse:

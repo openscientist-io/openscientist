@@ -167,7 +167,7 @@ async def _render_db_cost_section(access: AdminAccess) -> None:
         columns=_COST_COLUMNS,
         row_key="id",
         search_placeholder="Search cost records by job ID, model or provider",
-        empty_message=_NO_COST_RECORDS,
+        empty=_NO_COST_RECORDS,
         error_message="Failed to load the cost records. Check server logs.",
         dense=True,
     )
@@ -232,7 +232,7 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
         ],
         row_key="user_id",
         search_placeholder="Search spenders by name or email",
-        empty_message=_NO_COST_RECORDS,
+        empty=_NO_COST_RECORDS,
         error_message="Failed to load the expenditure by user. Check server logs.",
         dense=True,
     )

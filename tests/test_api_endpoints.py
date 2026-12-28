@@ -344,6 +344,57 @@ class TestAPIKeyEndpoints:
             assert "key" not in key or ":" not in key.get("key", "")
 
     @pytest.mark.asyncio
+    async def test_api_keys_list_a_page_at_a_time_newest_first(
+        self,
+        db_session: AsyncSession,
+        test_user_db: User,
+        test_api_key_db: tuple[APIKey, str],
+    ):
+        from datetime import datetime, timedelta
+
+        from fastapi import FastAPI
+
+        from openscientist.api.auth import get_current_user_from_api_key
+        from openscientist.api.router import api_router as router
+        from openscientist.database.session import get_session
+
+        start = datetime.now(UTC) + timedelta(minutes=1)
+        db_session.add_all(
+            APIKey(
+                user_id=test_user_db.id,
+                name=f"paged-{index}",
+                key_hash=uuid.uuid4().hex,
+                created_at=start + timedelta(minutes=index),
+            )
+            for index in range(3)
+        )
+        await db_session.commit()
+
+        app = FastAPI()
+
+        async def override_get_session():
+            yield db_session
+
+        async def override_get_user():
+            return test_user_db
+
+        app.dependency_overrides[get_session] = override_get_session
+        app.dependency_overrides[get_current_user_from_api_key] = override_get_user
+        app.include_router(router)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            first = await client.get("/api/v1/keys", params={"limit": 2})
+            last = await client.get("/api/v1/keys", params={"limit": 2, "offset": 2})
+
+        assert first.status_code == 200, first.text
+        assert [key["name"] for key in first.json()["keys"]] == ["paged-2", "paged-1"]
+        assert first.json()["total"] == 4
+        assert [key["name"] for key in last.json()["keys"]] == [
+            "paged-0",
+            test_api_key_db[0].name,
+        ]
+
+    @pytest.mark.asyncio
     async def test_revoke_api_key(
         self,
         db_session: AsyncSession,
@@ -2198,6 +2249,62 @@ class TestJobSharingEndpoints:
             select(JobShare).where(JobShare.job_id == test_job_db.id)
         )
         assert share_result.scalar_one_or_none() is None
+
+    @pytest.mark.asyncio
+    async def test_job_shares_list_a_page_at_a_time_by_email(
+        self, test_engine: AsyncEngine, committed_share_owner: tuple[User, Job]
+    ):
+        from fastapi import FastAPI
+
+        from openscientist.api.auth import get_current_user_from_api_key
+        from openscientist.api.router import api_router as router
+
+        owner, job = committed_share_owner
+        tag = uuid.uuid4().hex
+        async with AsyncSession(test_engine, expire_on_commit=False) as db:
+            targets = [
+                User(email=f"{letter}-{tag}@share.test", name=f"Target {letter}")
+                for letter in ("c", "a", "b")
+            ]
+            db.add_all(targets)
+            await db.flush()
+            db.add_all(
+                JobShare(job_id=job.id, shared_with_user_id=target.id, permission_level="view")
+                for target in targets
+            )
+            await db.commit()
+
+        try:
+            app = FastAPI()
+
+            async def override_get_user():
+                return owner
+
+            app.dependency_overrides[get_current_user_from_api_key] = override_get_user
+            app.include_router(router)
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                first = await client.get(f"/api/v1/shares/job/{job.id}", params={"limit": 2})
+                last = await client.get(
+                    f"/api/v1/shares/job/{job.id}", params={"limit": 2, "offset": 2}
+                )
+
+            assert first.status_code == 200, first.text
+            assert [share["shared_with_email"] for share in first.json()["shares"]] == [
+                f"a-{tag}@share.test",
+                f"b-{tag}@share.test",
+            ]
+            assert first.json()["total"] == 3
+            assert [share["shared_with_email"] for share in last.json()["shares"]] == [
+                f"c-{tag}@share.test"
+            ]
+            assert last.json()["total"] == 3
+        finally:
+            async with AsyncSession(test_engine) as db:
+                await db.execute(delete(User).where(User.id.in_([t.id for t in targets])))
+                await db.commit()
 
     @pytest.mark.asyncio
     async def test_list_job_shares(

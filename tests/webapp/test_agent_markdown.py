@@ -115,7 +115,6 @@ async def test_agent_markdown_removes_active_html_and_preserves_markdown(
                 share_dialog=None,
                 delete_dialog=None,
                 notifications_dialog=ui.dialog(),
-                attachments=[],
             )
             if renderer == "assistant":
                 _ChatTabController(context)._render_message_bubble(message.role, message.content)

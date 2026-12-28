@@ -191,7 +191,7 @@ async def skills_page() -> None:
             columns=_SKILL_COLUMNS,
             row_key="id",
             search_placeholder="Search skills by name, description or content",
-            empty_message="No skills available yet.",
+            empty="No skills available yet.",
             error_message="Couldn't load the skills. Try again in a moment.",
             setup=_setup_skills_table,
             beside_search=category_select,

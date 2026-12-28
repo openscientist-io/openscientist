@@ -24,6 +24,7 @@ from openscientist.webapp_components.components.dialogs import (
     _load_job_shares,
     render_share_dialog,
 )
+from openscientist.webapp_components.components.paged_table import TablePage
 from openscientist.webapp_components.pages.job_detail import _create_page_dialogs
 from tests.db_outage import Forwarder
 
@@ -57,6 +58,16 @@ def signed_in(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
 def _labels(element: ui.element) -> list[str]:
     return [
         child.text for child in element.descendants() if isinstance(child, ui.label) and child.text
+    ]
+
+
+def _share_rows(element: ui.element) -> list[tuple[str, str, str]]:
+    """The name, email and permission of every share row the dialog's table holds."""
+    return [
+        (row["name"], row["email"], row["permission"])
+        for child in element.descendants()
+        if isinstance(child, ui.table)
+        for row in child.rows
     ]
 
 
@@ -128,10 +139,30 @@ async def test_the_owner_loads_the_share_list(
     """The owner's load returns the recipient's name, email and level."""
     world = await seed_world()
 
-    rows = await _load_job_shares(str(world.job.id), str(world.owner.id))
-    assert [share.permission_level for share, _ in rows] == ["edit"]
-    assert [target.name for _, target in rows] == [world.holder.name]
-    assert [target.email for _, target in rows] == [world.holder.email]
+    page = await _load_job_shares(str(world.job.id), str(world.owner.id), "", 0, 25)
+    assert page.total == 1
+    assert [(row["name"], row["email"], row["permission"]) for row in page.rows] == [
+        (world.holder.name, world.holder.email, "edit")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_pages_and_searches_the_share_list(
+    database: Forwarder,
+    seed_world: Callable[..., Awaitable[SimpleNamespace]],
+) -> None:
+    """A page holds only its slice of the shares ordered by email, and a search
+    by name keeps only the matching recipient."""
+    world = await seed_world(caller_level="view")
+    job_id, owner_id = str(world.job.id), str(world.owner.id)
+
+    second = await _load_job_shares(job_id, owner_id, "", 1, 1)
+    searched = await _load_job_shares(job_id, owner_id, "list hold", 0, 25)
+
+    assert second.total == 2
+    assert [row["email"] for row in second.rows] == [world.holder.email]
+    assert searched.total == 1
+    assert [row["email"] for row in searched.rows] == [world.holder.email]
 
 
 @pytest.mark.asyncio
@@ -153,8 +184,8 @@ async def test_a_non_owner_loads_no_shares(
     """A stranger, public reader or share recipient gets no rows and no emails."""
     world = await seed_world(is_public=is_public, caller_level=share_level)
 
-    rows = await _load_job_shares(str(world.job.id), str(world.caller.id))
-    assert rows == []
+    page = await _load_job_shares(str(world.job.id), str(world.caller.id), "", 0, 25)
+    assert page == TablePage([], 0)
 
 
 @pytest.mark.asyncio
@@ -172,15 +203,8 @@ async def test_the_dialog_shows_the_share_list_when_the_owner_opens_it(
         dialog = render_share_dialog(str(world.job.id))
         await dialog.open()
 
-        labels = _labels(dialog.dialog)
-        badges = [
-            child.text
-            for child in dialog.dialog.descendants()
-            if isinstance(child, ui.badge) and child.text
-        ]
-    assert world.holder.name in labels
-    assert world.holder.email in labels
-    assert "edit" in badges
+        rows = _share_rows(dialog.dialog)
+    assert rows == [(world.holder.name, world.holder.email, "edit")]
 
 
 @pytest.mark.asyncio
@@ -198,8 +222,9 @@ async def test_the_dialog_shows_no_shares_when_a_non_owner_opens_it(
         await dialog.open()
 
         labels = _labels(dialog.dialog)
-    assert world.holder.name not in labels
-    assert world.holder.email not in labels
+        rows = _share_rows(dialog.dialog)
+    assert rows == []
+    assert "No shares yet" in labels
 
 
 @pytest.mark.asyncio

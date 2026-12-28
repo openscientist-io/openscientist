@@ -715,7 +715,7 @@ def _switch_controller(job_id: str) -> dialog_module._ShareDialogController:
     """A share-dialog controller wired to a mocked switch and empty containers."""
     return dialog_module._ShareDialogController(
         job_id=job_id,
-        shares_container=MagicMock(),
+        shares=AsyncMock(),
         public_switch=MagicMock(),
         email_input=MagicMock(),
         selected_user_container=MagicMock(),

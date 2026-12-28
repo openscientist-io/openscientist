@@ -263,7 +263,7 @@ async def test_a_valid_login_cookie_still_signs_the_web_routes_in(
     assert plot.status_code == 200
     assert plot.content == _PLOT
     assert shares.status_code == 200
-    assert shares.json() == []
+    assert shares.json() == {"shares": [], "total": 0}
 
 
 def _session_cookie_flags(
