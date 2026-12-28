@@ -192,6 +192,13 @@ class Job(UUIDv7Mixin, Base):
         comment="The owner has made this job readable by any signed-in user",
     )
 
+    dataset_access: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        server_default="all_granted",
+        comment="The dataset access rule the job was created under, all_granted or picked",
+    )
+
     result_summary: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
