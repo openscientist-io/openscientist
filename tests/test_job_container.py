@@ -22,7 +22,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from openscientist.agent.skills import DATASET_SKILLS_FILE
+from openscientist.agent.skills import RUN_SKILLS_FILE
 from openscientist.artifact_packager import artifact_file
 from openscientist.database.models import Skill
 from openscientist.exceptions import ChatStoppedError, MissingImageError
@@ -55,6 +55,7 @@ from openscientist.job_container.secrets import (
     revoke_run_credentials,
     runs_mounting,
 )
+from openscientist.prior_jobs import PriorJob
 from openscientist.providers.base import AirgapEgress, AirgapPosture
 from openscientist.settings import Settings, clear_settings_cache
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
@@ -1137,20 +1138,26 @@ class TestRunDatasets:
                 new_callable=AsyncMock,
                 return_value=mounted,
             ),
+            patch(
+                "openscientist.job_container.runner.export_run_prior_jobs",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
         )
 
     def test_a_discovery_run_mounts_its_datasets_and_writes_their_skills(
         self, tmp_path: Path
     ) -> None:
         runner, client = _runner_with_client()
-        a, b, c = self._patches([(_ATLAS, _ATLAS_SKILL)])
+        a, b, c, d = self._patches([(_ATLAS, _ATLAS_SKILL)])
         try:
-            with a, b, c as resolve:
+            with a, b, c as resolve, d:
                 runner.launch("job-123", tmp_path, user_id=_OWNER)
             resolve.assert_awaited_once_with("job-123", _OWNER)
             assert _request(client)["datasets"] == [{"key": "atlas-v2", "slug": "atlas"}]
-            assert json.loads((tmp_path / DATASET_SKILLS_FILE).read_text()) == [
+            assert json.loads((tmp_path / RUN_SKILLS_FILE).read_text()) == [
                 {
+                    "category": "dataset",
                     "slug": "atlas",
                     "name": "Mouse atlas",
                     "description": "Single-cell atlas",
@@ -1163,26 +1170,47 @@ class TestRunDatasets:
             revoke_run_credentials(_LOGIN.role)
 
     def test_a_run_without_datasets_drops_the_earlier_skills(self, tmp_path: Path) -> None:
-        (tmp_path / DATASET_SKILLS_FILE).write_text("[]")
+        (tmp_path / RUN_SKILLS_FILE).write_text("[]")
         runner, client = _runner_with_client()
-        a, b, c = self._patches([])
+        a, b, c, d = self._patches([])
         try:
-            with a, b, c:
+            with a, b, c, d:
                 runner.launch("job-123", tmp_path, user_id=_OWNER)
         finally:
             revoke_run_credentials(_LOGIN.role)
         assert "datasets" not in _request(client)
-        assert not (tmp_path / DATASET_SKILLS_FILE).exists()
+        assert not (tmp_path / RUN_SKILLS_FILE).exists()
 
     def test_a_chat_turn_mounts_its_datasets_and_keeps_the_job_skills(self, tmp_path: Path) -> None:
-        (tmp_path / DATASET_SKILLS_FILE).write_text("job skills")
+        (tmp_path / RUN_SKILLS_FILE).write_text("job skills")
         runner, client = _runner_with_client()
         client.wait.return_value = {"exit_code": 0, "timeout": False}
-        a, b, c = self._patches([(_ATLAS, _ATLAS_SKILL)])
-        with a, b, c:
+        a, b, c, d = self._patches([(_ATLAS, _ATLAS_SKILL)])
+        with a, b, c, d:
             runner.run_chat_turn("job-123", tmp_path, "t1", user_id=_OWNER)
         assert _request(client)["datasets"] == [{"key": "atlas-v2", "slug": "atlas"}]
-        assert (tmp_path / DATASET_SKILLS_FILE).read_text() == "job skills"
+        assert (tmp_path / RUN_SKILLS_FILE).read_text() == "job skills"
+
+    def test_a_run_mounts_its_earlier_jobs_and_writes_their_skills(self, tmp_path: Path) -> None:
+        prior = PriorJob(
+            id=UUID(int=11),
+            title="Fibrosis drivers",
+            research_question="Which genes drive fibrosis?",
+            status="completed",
+        )
+        runner, client = _runner_with_client()
+        a, b, c, d = self._patches([])
+        try:
+            with a, b, c, d as export:
+                export.return_value = [prior]
+                runner.launch("job-123", tmp_path, user_id=_OWNER)
+            export.assert_awaited_once_with("job-123", _OWNER, tmp_path.resolve().parent)
+            assert _request(client)["prior_jobs"] == [str(prior.id)]
+            (skill,) = json.loads((tmp_path / RUN_SKILLS_FILE).read_text())
+            assert (skill["category"], skill["slug"]) == ("prior-job", str(prior.id))
+            assert f"`/agent/prior-jobs/{prior.id}/final_report.md`" in skill["content"]
+        finally:
+            revoke_run_credentials(_LOGIN.role)
 
     def test_a_chat_turn_stopped_for_a_removed_dataset_says_why(self, tmp_path: Path) -> None:
         runner, client = _runner_with_client()
@@ -1196,8 +1224,8 @@ class TestRunDatasets:
             return {"exit_code": 137, "timeout": False}
 
         client.wait.side_effect = wait
-        a, b, c = self._patches([(_ATLAS, _ATLAS_SKILL)])
-        with a, b, c, pytest.raises(ChatStoppedError, match=reason):
+        a, b, c, d = self._patches([(_ATLAS, _ATLAS_SKILL)])
+        with a, b, c, d, pytest.raises(ChatStoppedError, match=reason):
             runner.run_chat_turn("job-123", tmp_path, "t1", user_id=_OWNER)
         client.list_containers.assert_any_call([f"{AGENT_LOGIN_LABEL}={_LOGIN.role}"])
         client.stop.assert_any_call("c" * 64, timeout_seconds=_STOP_GRACE_SECONDS)

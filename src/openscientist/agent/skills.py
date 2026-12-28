@@ -6,9 +6,14 @@ from openscientist.database.models import Skill
 
 #: The category of a dataset's skill, rendered per job and never stored.
 DATASET_SKILL_CATEGORY = "dataset"
-#: The file in the job directory holding the dataset skills of the next
-#: discovery or report run, written by the web before it launches the run.
-DATASET_SKILLS_FILE = ".dataset_skills.json"
+#: The category of an earlier job's skill, rendered per run and never stored.
+PRIOR_JOB_SKILL_CATEGORY = "prior-job"
+#: The categories of the skills a run's mounts give, replaced at every run.
+RUN_SKILL_CATEGORIES = (DATASET_SKILL_CATEGORY, PRIOR_JOB_SKILL_CATEGORY)
+#: The file in the job directory holding the dataset and earlier-job skills
+#: of the next discovery or report run, written by the web before it
+#: launches the run.
+RUN_SKILLS_FILE = ".run_skills.json"
 
 
 def _yaml_quote(value: str) -> str:

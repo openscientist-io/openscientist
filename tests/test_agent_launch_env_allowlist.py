@@ -129,6 +129,7 @@ def _launch_env(
             exec_token=f"{JOB_ID}.exec",
             user_id=None,
             datasets=(),
+            prior_jobs=(),
         )
         return JobContainerRunner._build_container_environment(
             settings,

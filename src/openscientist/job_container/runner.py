@@ -36,7 +36,7 @@ from pathlib import Path
 from uuid import UUID
 
 from openscientist.admin_settings import AdminSettingsValues, current_admin_settings_sync
-from openscientist.agent.skills import DATASET_SKILLS_FILE
+from openscientist.agent.skills import RUN_SKILLS_FILE
 from openscientist.artifact_packager import AGENT_CONTAINER_LOG_FILE
 from openscientist.async_tasks import run_sync
 from openscientist.database.retry import CONTAINER_DB_RETRY_SECONDS
@@ -79,6 +79,7 @@ from openscientist.job_container.secrets import (
 from openscientist.job_container.utils import HostPathSettings, to_container_path, to_host_path
 from openscientist.job_files import write_job_file
 from openscientist.llm_proxy import container_proxy_base_url
+from openscientist.prior_jobs import export_run_prior_jobs, prior_job_skill
 from openscientist.providers import get_provider
 from openscientist.settings import Settings, get_settings
 
@@ -299,24 +300,28 @@ class JobContainerRunner:
                 if run_mode == "report_only"
                 else "discovery"
             )
+            prior_jobs = run_sync(export_run_prior_jobs(job_id, user_id, job_dir_resolved.parent))
             with DATASET_LAUNCH_LOCK:
                 mounted = run_sync(run_datasets(job_id, user_id))
-                skills_file = job_dir_resolved / DATASET_SKILLS_FILE
-                if run_mode != "chat" and not mounted:
+                skills_file = job_dir_resolved / RUN_SKILLS_FILE
+                run_skills = [skill for _, skill in mounted]
+                run_skills += [prior_job_skill(prior) for prior in prior_jobs]
+                if run_mode != "chat" and not run_skills:
                     skills_file.unlink(missing_ok=True)
                 elif run_mode != "chat":
                     skills = json.dumps(
                         [
                             {
+                                "category": skill.category,
                                 "slug": skill.slug,
                                 "name": skill.name,
                                 "description": skill.description,
                                 "content": skill.content,
                             }
-                            for _, skill in mounted
+                            for skill in run_skills
                         ]
                     )
-                    write_job_file(job_dir_resolved, DATASET_SKILLS_FILE, skills)
+                    write_job_file(job_dir_resolved, RUN_SKILLS_FILE, skills)
                     apply_job_ownership(skills_file)
                 credentials = issue_run_credentials(
                     job_id,
@@ -325,6 +330,7 @@ class JobContainerRunner:
                     airgapped=admin.airgapped,
                     user_id=user_id,
                     datasets=tuple(dataset for dataset, _ in mounted),
+                    prior_jobs=tuple(prior.id for prior in prior_jobs),
                 )
                 handle, labels = self._run_container(
                     settings,
@@ -400,6 +406,8 @@ class JobContainerRunner:
             request["datasets"] = [
                 {"key": dataset.key, "slug": dataset.slug} for dataset in credentials.datasets
             ]
+        if credentials.prior_jobs:
+            request["prior_jobs"] = [str(prior) for prior in credentials.prior_jobs]
         if run_home is not None:
             host_home = to_host_path(run_home, cs)
             labels[RUN_HOME_LABEL] = str(host_home)

@@ -73,6 +73,7 @@ from openscientist.ntfy import (
     notify_job_status_change,
 )
 from openscientist.orchestrator import create_job
+from openscientist.prior_jobs import PriorJobError, record_job_prior_jobs, remove_export
 from openscientist.providers import get_provider
 from openscientist.settings import ProviderSettings, get_settings
 from openscientist.version import get_version_string
@@ -241,6 +242,7 @@ class JobManager:
         llm_config: dict[str, Any] | None = None,
         dataset_access: str = "all_granted",
         picked_datasets: list[UUID] | None = None,
+        prior_jobs: list[UUID] | None = None,
     ) -> UUID | None:
         owner_uuid = UUID(owner_id) if owner_id else None
         try:
@@ -265,12 +267,13 @@ class JobManager:
         if owner_uuid is not None:
             try:
                 await record_job_datasets(UUID(job_id), owner_uuid, picked_datasets)
+                await record_job_prior_jobs(UUID(job_id), owner_uuid, prior_jobs or [])
             except Exception as e:
-                logger.error("Failed to record the datasets of job %s: %s", job_id, e)
+                logger.error("Failed to record the datasets or earlier jobs of %s: %s", job_id, e)
                 await asyncio.to_thread(self._rollback_failed_job_creation, job_id, owner_uuid)
-                if isinstance(e, DatasetError):
+                if isinstance(e, DatasetError | PriorJobError):
                     raise
-                raise ValueError(f"Failed to record the job's datasets: {e}") from e
+                raise ValueError(f"Failed to record the job's datasets or earlier jobs: {e}") from e
         return owner_uuid
 
     def _rollback_failed_job_creation(self, job_id: str, owner_uuid: UUID | None) -> None:
@@ -326,8 +329,10 @@ class JobManager:
         space_group: str | None = None,
         picked_datasets: list[UUID] | None = None,
         dataset_slugs: list[str] | None = None,
+        prior_jobs: list[UUID] | None = None,
     ) -> JobInfo:
-        """Create a new discovery job.
+        """Create a new discovery job, reading the ended jobs ``prior_jobs``
+        its owner sees.
 
         data_files may be empty for literature-only jobs.
         """
@@ -372,6 +377,7 @@ class JobManager:
                 llm_config=llm_config,
                 dataset_access=admin.dataset_access,
                 picked_datasets=selected_datasets,
+                prior_jobs=prior_jobs,
             )
         except UnavailableDatasetsError as refusal:
             if dataset_slugs is None:
@@ -873,6 +879,7 @@ class JobManager:
         except Exception as e:
             logger.warning("Failed to cleanup containers for job %s: %s", job_id, e)
 
+        remove_export(self.jobs_dir, job_id)
         job_dir = self.jobs_dir / job_id
         if job_dir.exists():
             shutil.rmtree(job_dir)

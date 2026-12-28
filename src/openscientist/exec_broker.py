@@ -31,6 +31,7 @@ from openscientist.job_container.secrets import broker_accepts, broker_run
 from openscientist.job_container.utils import HostPathSettings, to_container_path
 from openscientist.job_manager import _effective_model
 from openscientist.listener import bind_listener
+from openscientist.prior_jobs import still_visible_prior_jobs
 from openscientist.request_body import read_request_body
 from openscientist.settings import get_settings
 
@@ -175,11 +176,13 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
             return JSONResponse({"error": str(exc)}, status_code=403)
 
         try:
-            # A dataset RLS no longer shows the run's user leaves its later executions.
+            # A dataset or earlier job RLS no longer shows the run's user
+            # leaves its later executions.
             datasets = await still_visible(run.datasets, run.user_id)
+            prior_jobs = await still_visible_prior_jobs(run.prior_jobs, run.user_id)
         except Exception:
-            logger.exception("Failed to read the datasets of job %s", job_id)
-            return Response("the job's datasets could not be read", status_code=500)
+            logger.exception("Failed to read the datasets or earlier jobs of job %s", job_id)
+            return Response("the job's datasets or earlier jobs could not be read", status_code=500)
 
         active = executions.setdefault(job_id, set())
         if len(active) >= cs.executor_max_concurrent_per_job:
@@ -201,6 +204,7 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
                 data_files=data_files,
                 language=language,
                 datasets=datasets,
+                prior_jobs=prior_jobs,
             )
             return JSONResponse(_bounded_result(result))
 
