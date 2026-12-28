@@ -12,7 +12,14 @@ from sqlalchemy import delete, insert, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from openscientist.database.models import Administrator, Dataset, DatasetVersion, User
+from openscientist.database.models import (
+    Administrator,
+    Dataset,
+    DatasetVersion,
+    Job,
+    JobDataset,
+    User,
+)
 from openscientist.database.models.dataset import (
     AGENT_NOTES_MAX_LENGTH,
     DESCRIPTION_MAX_LENGTH,
@@ -25,14 +32,18 @@ from openscientist.datasets import (
     add_version,
     dataset_holders,
     dataset_rows,
-    dataset_skill,
+    dataset_skill_document,
     dataset_versions,
     dataset_view,
     delete_dataset,
     grant_dataset,
     grantable_users,
+    job_dataset_rows,
+    record_job_datasets,
     register_dataset,
     revoke_dataset,
+    run_datasets,
+    still_visible,
     suggested_slug,
     update_dataset,
     version_directories,
@@ -60,6 +71,7 @@ async def people(web_login: None, test_engine: AsyncEngine) -> AsyncIterator[_Pe
         await session.commit()
     yield _People(admin=admin.id, alice=alice.id, bob=bob.id)
     async with AsyncSession(test_engine) as session:
+        await session.execute(delete(Job).where(Job.owner_id.in_([admin.id, alice.id, bob.id])))
         await session.execute(delete(Dataset).where(Dataset.created_by == admin.id))
         await session.execute(delete(User).where(User.id.in_([admin.id, alice.id, bob.id])))
         await session.commit()
@@ -88,6 +100,104 @@ def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex[:12]}"
 
 
+async def _job_of(owner: UUID) -> UUID:
+    """A new job of ``owner`` with the datasets it is created with."""
+    async with get_admin_session() as session:
+        job = Job(owner_id=owner, research_question="Which genes drive fibrosis?")
+        session.add(job)
+        await session.commit()
+    await record_job_datasets(job.id, owner)
+    return job.id
+
+
+@pytest.mark.asyncio
+async def test_a_new_job_gets_the_latest_version_of_each_dataset_its_owner_holds(
+    people: _People,
+) -> None:
+    atlas = await _register(people, _unique("atlas"), _unique("atlas-v1"))
+    newer_key = _unique("atlas-v2")
+    async with get_admin_session() as session:
+        await add_version(session, atlas, _measure(newer_key), people.admin)
+    cohort = await _register(people, _unique("cohort"), _unique("cohort-v1"))
+    gone = await _register(people, _unique("gone"), _unique("gone-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.alice, people.admin)
+        await grant_dataset(session, gone, people.alice, people.admin)
+        await grant_dataset(session, cohort, people.bob, people.admin)
+        await delete_dataset(session, gone, people.admin)
+
+    job = await _job_of(people.alice)
+
+    mounted = await run_datasets(str(job), people.alice)
+    assert [(dataset.dataset_id, dataset.key) for dataset, _ in mounted] == [(atlas, newer_key)]
+    assert "version 2" in mounted[0][1].content
+    # An edit-share chat turn by a user without the grant runs without it.
+    assert await run_datasets(str(job), people.bob) == []
+    assert await run_datasets(str(job), None) == []
+
+
+@pytest.mark.asyncio
+async def test_a_removed_grant_or_dataset_leaves_the_runs_of_existing_jobs(
+    people: _People,
+) -> None:
+    atlas = await _register(people, _unique("atlas"), _unique("atlas-v1"))
+    cohort = await _register(people, _unique("cohort"), _unique("cohort-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.alice, people.admin)
+        await grant_dataset(session, cohort, people.alice, people.admin)
+    job = await _job_of(people.alice)
+    mounted = tuple(dataset for dataset, _ in await run_datasets(str(job), people.alice))
+    assert {dataset.dataset_id for dataset in mounted} == {atlas, cohort}
+
+    async with get_admin_session() as session:
+        await revoke_dataset(session, atlas, people.alice)
+    assert [dataset.dataset_id for dataset in await still_visible(mounted, people.alice)] == [
+        cohort
+    ]
+    async with get_admin_session() as session:
+        await delete_dataset(session, cohort, people.admin)
+    assert await still_visible(mounted, people.alice) == ()
+    assert await run_datasets(str(job), people.alice) == []
+
+
+@pytest.mark.asyncio
+async def test_a_job_lists_the_versions_it_uses_that_the_viewer_sees(people: _People) -> None:
+    atlas_slug = _unique("atlas")
+    atlas = await _register(people, atlas_slug, _unique("atlas-v1"))
+    cohort = await _register(people, _unique("cohort"), _unique("cohort-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.alice, people.admin)
+        await grant_dataset(session, cohort, people.alice, people.admin)
+    job = await _job_of(people.alice)
+    async with get_admin_session() as session:
+        await add_version(session, atlas, _measure(_unique("atlas-v2")), people.admin)
+
+    rows, total = await job_dataset_rows(people.alice, job, 0, 10)
+    assert total == 2
+    assert [(row.slug, row.version) for row in rows if row.slug == atlas_slug] == [(atlas_slug, 1)]
+
+    async with get_admin_session() as session:
+        await revoke_dataset(session, cohort, people.alice)
+    rows, total = await job_dataset_rows(people.alice, job, 0, 10)
+    assert ([row.slug for row in rows], total) == ([atlas_slug], 1)
+    assert await job_dataset_rows(people.bob, job, 0, 10) == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_user_reads_the_datasets_of_only_the_jobs_they_see(people: _People) -> None:
+    atlas = await _register(people, _unique("atlas"), _unique("atlas-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.alice, people.admin)
+    job = await _job_of(people.alice)
+
+    async with thread_safe_user_session(people.alice) as session:
+        assert len((await session.scalars(select(JobDataset.id))).all()) == 1
+    async with thread_safe_user_session(people.bob) as session:
+        assert (await session.scalars(select(JobDataset.id))).all() == []
+        with pytest.raises(DBAPIError, match="permission denied"):
+            await session.execute(insert(JobDataset).values(job_id=job, dataset_version_id=uuid4()))
+
+
 @pytest.mark.asyncio
 async def test_a_user_lists_and_opens_only_the_datasets_granted_to_them(people: _People) -> None:
     slug = _unique("atlas")
@@ -104,7 +214,7 @@ async def test_a_user_lists_and_opens_only_the_datasets_granted_to_them(people: 
 
 
 @pytest.mark.asyncio
-async def test_an_admin_lists_and_opens_every_live_dataset_without_a_grant(
+async def test_an_admin_lists_opens_and_uses_every_live_dataset_without_a_grant(
     people: _People,
 ) -> None:
     slug = _unique("atlas")
@@ -127,6 +237,42 @@ async def test_an_admin_lists_and_opens_every_live_dataset_without_a_grant(
     holders, total = await dataset_holders(people.alice, atlas, "", 0, 25)
     assert [holder.user_id for holder in holders] == [people.alice]
     assert total == 1
+
+    job = await _job_of(people.admin)
+    mounted = {dataset.dataset_id for dataset, _ in await run_datasets(str(job), people.admin)}
+    assert atlas in mounted and gone not in mounted
+
+
+@pytest.mark.asyncio
+async def test_an_admin_keeps_a_revoked_dataset_until_losing_admin_rights(
+    people: _People, test_engine: AsyncEngine
+) -> None:
+    atlas = await _register(people, _unique("atlas"), _unique("atlas-v1"))
+    cohort = await _register(people, _unique("cohort"), _unique("cohort-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.admin, people.admin)
+        await grant_dataset(session, cohort, people.admin, people.admin)
+    job = await _job_of(people.admin)
+    mounted = tuple(
+        dataset
+        for dataset, _ in await run_datasets(str(job), people.admin)
+        if dataset.dataset_id in (atlas, cohort)
+    )
+    assert {dataset.dataset_id for dataset in mounted} == {atlas, cohort}
+
+    async with get_admin_session() as session:
+        await revoke_dataset(session, atlas, people.admin)
+    assert await still_visible(mounted, people.admin) == mounted
+
+    async with AsyncSession(test_engine) as session:
+        await session.execute(delete(Administrator).where(Administrator.user_id == people.admin))
+        await session.commit()
+    assert [dataset.dataset_id for dataset in await still_visible(mounted, people.admin)] == [
+        cohort
+    ]
+    assert [dataset.dataset_id for dataset, _ in await run_datasets(str(job), people.admin)] == [
+        cohort
+    ]
 
 
 @pytest.mark.asyncio
@@ -278,7 +424,7 @@ async def test_the_skill_points_the_agent_at_the_mounted_files_and_notes(people:
         )
     view = await dataset_view(people.admin, slug)
     assert view is not None
-    skill = dataset_skill(view)
+    skill = dataset_skill_document(view)
     assert f"Mounted read-only at `/datasets/{slug}`, version 2 registered" in skill
     assert "4.0 MB in 3 files." in skill
     assert "Load with scanpy." in skill
@@ -300,9 +446,9 @@ async def test_a_skill_without_notes_or_entries_has_no_empty_sections(people: _P
         )
     view = await dataset_view(people.admin, slug)
     assert view is not None
-    skill = dataset_skill(view)
+    skill = dataset_skill_document(view)
     assert "Top-level entries" not in skill
-    assert skill.rstrip().endswith("10 B in 0 files.")
+    assert skill.rstrip().endswith("does not have it mounted.")
 
 
 @pytest.mark.asyncio

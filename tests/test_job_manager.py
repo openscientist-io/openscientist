@@ -1224,3 +1224,77 @@ class TestQueuedJobBudgetHold:
                 await self._cleanup(test_engine, owner, job)
                 budget_mod._billed = None
         budget_mod._billed_at = 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_change_stops_only_the_runs_mounting_a_dataset_rls_hides(tmp_path: Path) -> None:
+    """After a change, each checked run whose user RLS no longer shows a
+    mounted dataset stops the way its kind stops, and every other run goes on."""
+    from openscientist.job_container.runner import JobContainerRunner
+    from openscientist.job_container.secrets import (
+        RunDataset,
+        RunKind,
+        issue_run_credentials,
+        revoke_run_credentials,
+    )
+
+    atlas, other = UUID(int=1), UUID(int=2)
+    alice, bob = UUID(int=10), UUID(int=11)
+    table: list[tuple[str, RunKind, UUID, UUID]] = [
+        ("job-a", "discovery", alice, atlas),
+        ("job-b", "chat", alice, atlas),
+        ("job-c", "report", alice, atlas),
+        ("job-d", "discovery", bob, atlas),
+        ("job-e", "chat", alice, other),
+    ]
+    runs = {f"agent_{uuid4().hex}": run for run in table}
+    for role, (job, kind, user, dataset) in runs.items():
+        mounted = RunDataset(dataset_id=dataset, name="Atlas", key="atlas-v1", slug="atlas")
+        issue_run_credentials(job, role, kind, airgapped=False, user_id=user, datasets=(mounted,))
+    chat_role = next(role for role, run in runs.items() if run[0] == "job-b")
+    manager = _new_manager(tmp_path)
+    hidden: dict[UUID, set[UUID]] = {}
+
+    async def still_visible(
+        datasets: tuple[RunDataset, ...], user_id: UUID | None
+    ) -> tuple[RunDataset, ...]:
+        assert user_id is not None
+        return tuple(
+            dataset for dataset in datasets if dataset.dataset_id not in hidden.get(user_id, set())
+        )
+
+    try:
+        with (
+            patch("openscientist.job_manager.still_visible", still_visible),
+            patch.object(manager, "cancel_job", new_callable=AsyncMock) as cancel,
+            patch.object(JobContainerRunner, "stop_chat_turn") as stop_chat,
+            patch.object(JobContainerRunner, "stop") as stop,
+        ):
+            # An admin whose grant is removed still sees the dataset.
+            await manager.stop_dataset_runs("revoked", dataset_id=atlas, user_id=alice)
+            assert (cancel.await_count, stop_chat.call_count, stop.call_count) == (0, 0, 0)
+
+            hidden = {alice: {atlas}}
+            await manager.stop_dataset_runs("revoked", dataset_id=atlas, user_id=alice)
+            assert cancel.await_args_list == [(("job-a", "revoked"),)]
+            stop_chat.assert_called_once_with(chat_role, "revoked")
+            stop.assert_called_once_with("job-c")
+
+            cancel.reset_mock()
+            hidden = {alice: {atlas}, bob: {atlas}}
+            await manager.stop_dataset_runs("deleted", dataset_id=atlas)
+            assert sorted(call.args for call in cancel.await_args_list) == [
+                ("job-a", "deleted"),
+                ("job-d", "deleted"),
+            ]
+
+            cancel.reset_mock()
+            stop_chat.reset_mock()
+            hidden = {alice: {other}}
+            await manager.stop_dataset_runs("no longer an admin", user_id=alice)
+            assert cancel.await_count == 0
+            job_e_role = next(role for role, run in runs.items() if run[0] == "job-e")
+            stop_chat.assert_called_once_with(job_e_role, "no longer an admin")
+    finally:
+        for role in runs:
+            revoke_run_credentials(role)

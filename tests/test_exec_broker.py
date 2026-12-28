@@ -10,8 +10,8 @@ from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import MagicMock
-from uuid import uuid4
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -27,7 +27,11 @@ from openscientist.exec_broker_client import (
     BrokerError,
     execute_code_via_broker,
 )
-from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
+from openscientist.job_container.secrets import (
+    RunDataset,
+    issue_run_credentials,
+    revoke_run_credentials,
+)
 from openscientist.settings import get_settings
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 
@@ -43,6 +47,7 @@ _EXPECTED_KWARGS = {
     "iteration",
     "data_files",
     "language",
+    "datasets",
 }
 
 
@@ -191,6 +196,30 @@ class TestExecBrokerServer:
         resp = _client(manager).post("/execute", json=_body(), headers={EXEC_TOKEN_HEADER: token})
         assert resp.status_code == 401
         manager.execute_code.assert_not_called()
+
+    def test_an_execution_mounts_the_run_datasets_rls_still_shows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The executor's datasets come from the run, filtered by the grants of
+        the moment, and never from the agent's request."""
+        owner = UUID(int=7)
+        atlas = RunDataset(dataset_id=UUID(int=1), name="Atlas", key="atlas-v1", slug="atlas")
+        cohort = RunDataset(dataset_id=UUID(int=2), name="Cohort", key="cohort-v1", slug="cohort")
+        still_visible = AsyncMock(return_value=(atlas,))
+        monkeypatch.setattr(exec_broker, "still_visible", still_visible)
+        role = f"agent_{uuid4().hex}"
+        token = issue_run_credentials(
+            "job-1", role, "discovery", airgapped=False, user_id=owner, datasets=(atlas, cohort)
+        ).exec_token
+        manager = _manager({"success": True, "output": "", "plots": [], "execution_time": 0.0})
+        try:
+            body = _body(datasets=[{"key": "other-team", "slug": "stolen"}])
+            resp = _client(manager).post("/execute", json=body, headers={EXEC_TOKEN_HEADER: token})
+        finally:
+            revoke_run_credentials(role)
+        assert resp.status_code == 200
+        still_visible.assert_awaited_once_with((atlas, cohort), owner)
+        assert manager.execute_code.call_args.kwargs["datasets"] == (atlas,)
 
     def test_ignores_non_execute_code_fields(self, token_for) -> None:
         manager = _manager({"success": True, "output": "", "plots": [], "execution_time": 0.0})

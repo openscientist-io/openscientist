@@ -740,10 +740,25 @@ async def _confirm_admin_rights(
         logger.error("Error changing admin rights of user %s: %s", user_id, ex, exc_info=True)
         ui.notify("Failed to change admin rights. Check server logs.", color="negative")
         return
+    if success and not grant:
+        await _stop_dataset_runs_of(
+            user_id,
+            "Stopped because its user is no longer an admin and has no access to a dataset it uses",
+        )
     ui.notify(message, color="positive" if success else "negative")
     dialog.close()
     if success:
         await on_changed()
+
+
+async def _stop_dataset_runs_of(user_id: UUID, reason: str) -> None:
+    """Stop the runs of ``user_id`` mounting a dataset RLS no longer shows them."""
+    from openscientist.web_app import get_job_manager
+
+    try:
+        await get_job_manager().stop_dataset_runs(reason, user_id=user_id)
+    except Exception:
+        logger.exception("Failed to stop the dataset runs of user %s", user_id)
 
 
 _USER_FILTERS: dict[UserFilter, str] = {
@@ -841,14 +856,14 @@ async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable
     access = await admin_access()
     if access is None:
         return
-    deleted = 0
+    deleted: list[UUID] = []
     refusals: list[str] = []
     try:
         async with access.session() as session:
             for user_id in user_ids:
                 success, message = await delete_user(session, user_id)
                 if success:
-                    deleted += 1
+                    deleted.append(user_id)
                 else:
                     refusals.append(message)
     except Exception as ex:
@@ -857,7 +872,10 @@ async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable
         if deleted:
             await on_deleted()
         return
-    summary = [f"Deleted {account_count(deleted)}"] if deleted else []
+    finally:
+        for user_id in deleted:
+            await _stop_dataset_runs_of(user_id, "Stopped because its user was deleted")
+    summary = [f"Deleted {account_count(len(deleted))}"] if deleted else []
     ui.notify(". ".join(summary + refusals[:1]), color="positive" if deleted else "negative")
     if deleted:
         await on_deleted()

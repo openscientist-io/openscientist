@@ -259,7 +259,9 @@ class TestAgentPathThroughLauncher:
         docker_client = docker.from_env()
         try:
             turn = asyncio.ensure_future(
-                asyncio.to_thread(runner.run_chat_turn, job, jobs_root / job, "A chat turn")
+                asyncio.to_thread(
+                    runner.run_chat_turn, job, jobs_root / job, "A chat turn", user_id=None
+                )
             )
 
             async def marked_chat() -> bool:

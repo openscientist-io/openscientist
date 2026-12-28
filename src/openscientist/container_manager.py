@@ -25,6 +25,7 @@ from openscientist.job_container.launcher_client import (
     LauncherRuntimeError,
     LauncherUnavailableError,
 )
+from openscientist.job_container.secrets import RunDataset
 from openscientist.job_container.utils import to_host_path
 from openscientist.settings import get_settings
 
@@ -114,6 +115,7 @@ class ContainerManager:
         iteration: int = 0,
         data_files: list[dict[str, Any]] | None = None,
         language: str = "python",
+        datasets: tuple[RunDataset, ...] = (),
     ) -> dict[str, Any]:
         """
         Execute code in an isolated container.
@@ -133,6 +135,7 @@ class ContainerManager:
             iteration: Current iteration number
             data_files: List of file metadata dicts, each with a "path"
             language: Programming language ("python" or "rust")
+            datasets: The datasets the container mounts read-only under /datasets
 
         Returns:
             Execution result dictionary with success, output, plots, error, etc.
@@ -206,6 +209,10 @@ class ContainerManager:
         }
         if egress_allow is not None:
             request["egress_allow"] = egress_allow
+        if datasets:
+            request["datasets"] = [
+                {"key": dataset.key, "slug": dataset.slug} for dataset in datasets
+            ]
 
         try:
             # The launcher removes its container on every path.

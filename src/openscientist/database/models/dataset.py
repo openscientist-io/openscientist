@@ -99,6 +99,29 @@ class DatasetVersion(UUIDv7Mixin, Base):
     )
 
 
+class JobDataset(UUIDv7Mixin, Base):
+    """A dataset version a job was created with."""
+
+    __tablename__ = "job_datasets"
+    __table_args__ = (
+        UniqueConstraint("job_id", "dataset_version_id", name="uq_job_datasets_version"),
+    )
+
+    job_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        comment="Job using the version",
+    )
+    dataset_version_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("dataset_versions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        comment="Version the job uses",
+    )
+
+
 class DatasetGrant(UUIDv7Mixin, Base):
     """One user's access to one dataset, covering all its versions."""
 

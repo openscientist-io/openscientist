@@ -520,9 +520,10 @@ async def test_editor_with_edit_share_can_send_a_chat_turn(
     await controller._send_message()
 
     turn.assert_awaited_once()
-    _, job_id, message, _ = turn.await_args.args  # type: ignore[union-attr]
+    _, job_id, message, _, sender = turn.await_args.args  # type: ignore[union-attr]
     assert str(job_id) == str(job_actors["job_id"])
     assert message == "Tell me about the findings"
+    assert sender == editor["user_id"]
 
 
 async def test_demoted_editor_cannot_submit_feedback(

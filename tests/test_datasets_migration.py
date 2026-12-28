@@ -1,4 +1,4 @@
-"""The datasets migration downgrades cleanly and upgrades back to forced RLS."""
+"""The datasets migrations downgrade cleanly and upgrade back to forced RLS."""
 
 from __future__ import annotations
 
@@ -12,18 +12,19 @@ from alembic.operations import Operations
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from openscientist.database.models import Dataset, DatasetGrant, DatasetVersion
+from openscientist.database.models import Dataset, DatasetGrant, DatasetVersion, JobDataset
 
-DATASET_TABLES = (Dataset.__tablename__, DatasetVersion.__tablename__, DatasetGrant.__tablename__)
-_MIGRATION = (
-    Path(__file__).parent.parent
-    / "src/openscientist/database/migrations/versions"
-    / "2026-12-22_1200_datasets.py"
+DATASET_TABLES = (
+    Dataset.__tablename__,
+    DatasetVersion.__tablename__,
+    DatasetGrant.__tablename__,
+    JobDataset.__tablename__,
 )
+_VERSIONS = Path(__file__).parent.parent / "src/openscientist/database/migrations/versions"
 
 
-def _migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("datasets", _MIGRATION)
+def _migration(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, _VERSIONS / name)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -53,16 +54,19 @@ def _existing(connection: Connection) -> set[str]:
 
 @pytest.mark.asyncio
 async def test_datasets_downgrade_and_upgrade_cleanly(test_engine: AsyncEngine) -> None:
-    module = _migration()
+    datasets = _migration("2026-12-22_1200_datasets.py")
+    job_datasets = _migration("2026-12-22_1300_job_datasets.py")
 
     def run(connection: Connection) -> None:
         # DDL is transactional in Postgres, so rolling back keeps the shared schema.
         transaction = connection.begin()
         try:
             with Operations.context(MigrationContext.configure(connection)):
-                module.downgrade()
+                job_datasets.downgrade()
+                datasets.downgrade()
                 assert _existing(connection) == set()
-                module.upgrade()
+                datasets.upgrade()
+                job_datasets.upgrade()
             assert _forced(connection) == set(DATASET_TABLES)
         finally:
             transaction.rollback()

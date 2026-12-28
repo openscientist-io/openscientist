@@ -18,6 +18,12 @@ SOURCE_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$")
 ENTRY_LIMIT = 200
 #: How many sources the launcher walks at once, apart from executor runs and waits.
 MEASURE_THREADS = 4
+#: A dataset's path name, which containers see as ``/datasets/<slug>``.
+DATASET_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+#: Where containers see the datasets.
+DATASETS_MOUNT = "/datasets"
+#: How many datasets one container mounts at most.
+MAX_DATASETS = 500
 
 
 class Measure(TypedDict):

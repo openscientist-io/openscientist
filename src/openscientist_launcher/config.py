@@ -179,6 +179,8 @@ class LauncherConfig:
         runtime = _RUNTIMES.get(backend)
         if runtime is None:
             raise ConfigError(f"LAUNCHER_BACKEND must be one of {', '.join(sorted(_RUNTIMES))}")
+        if runtime is KubernetesRuntime and env.get("DATASETS_ROOT"):
+            raise ConfigError("DATASETS_ROOT is mounted only by the Docker backend")
         return cls(
             runtime=runtime.from_env(env),
             jobs_root=Path(_require(env, "JOBS_ROOT")),
