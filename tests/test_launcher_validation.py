@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from openscientist_launcher.config import DockerRuntime, KubernetesRuntime, LauncherConfig
+from openscientist_launcher.config import DockerRuntime, LauncherConfig
 from openscientist_launcher.docker_backend import _airgap_hosts
 from openscientist_launcher.host_paths import jobs_root_problem
 from openscientist_launcher.templates import agent_run_kwargs, executor_run_kwargs
@@ -870,15 +870,6 @@ class TestPriorJobMounts:
                 validate_agent_request(_agent_request(prior_jobs=prior_jobs), cfg)
             else:
                 validate_exec_request({**_executor_body(jobs), "prior_jobs": prior_jobs}, cfg)
-
-    def test_prior_jobs_need_the_docker_backend(self, tmp_path: Path) -> None:
-        jobs = _jobs(tmp_path)
-        _exports(jobs)
-        runtime = KubernetesRuntime(namespace="jobs", claim="jobs", pending_timeout_seconds=60)
-        cfg = _config(jobs, runtime=runtime)
-        with pytest.raises(ValidationError, match="only by the Docker backend"):
-            validate_agent_request(_agent_request(prior_jobs=[PRIOR_ID]), cfg)
-        assert validate_agent_request(_agent_request(prior_jobs=[]), cfg).prior_jobs == ()
 
     def test_a_symlinked_export_is_refused(self, tmp_path: Path) -> None:
         jobs = _jobs(tmp_path)

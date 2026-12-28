@@ -26,6 +26,7 @@ from openscientist_launcher.kubernetes_templates import (
 from openscientist_launcher.validation import validate_agent_request, validate_exec_request
 
 JOB_ID = "11111111-2222-3333-4444-555555555555"
+PRIOR_ID = "66666666-7777-8888-9999-000000000000"
 LOGIN_ROLE = "agent_" + "a" * 32
 AGENT_DIGEST = "sha256:" + "a" * 64
 EXECUTOR_DIGEST = "sha256:" + "b" * 64
@@ -99,12 +100,24 @@ def _exec_body(jobs_root: Path) -> dict[str, object]:
     }
 
 
-def _claim_mounts(pod: dict[str, Any]) -> list[tuple[str, str, bool]]:
+def _claim_mounts(pod: dict[str, Any], volume: str = "jobs") -> list[tuple[str, str, bool]]:
     return [
         (mount["mountPath"], mount["subPath"], mount["readOnly"])
         for mount in pod["containers"][0]["volumeMounts"]
-        if mount["name"] == "jobs"
+        if mount["name"] == volume
     ]
+
+
+def _sources(jobs_root: Path) -> Path:
+    """A dataset source with two keys beside ``jobs_root``, and an export of ``PRIOR_ID``."""
+    root = jobs_root.parent / "datasets"
+    for key in ("atlas-v1", "cohort-2026"):
+        (root / key).mkdir(parents=True)
+    (jobs_root / ".exports" / PRIOR_ID).mkdir(parents=True)
+    return root
+
+
+_DATASETS = [{"key": "atlas-v1", "slug": "atlas"}, {"key": "cohort-2026", "slug": "cohort"}]
 
 
 class TestConfiguration:
@@ -150,10 +163,32 @@ class TestConfiguration:
         cfg, _runtime = _config(jobs_root, PHENIX_HOST_PATH="/srv/phenix")
         assert cfg.phenix_host_path is None
 
-    def test_a_dataset_source_is_refused(self, jobs_root: Path) -> None:
-        """Job pods cannot mount it, so a run would start without the datasets it was given."""
-        with pytest.raises(ConfigError, match="DATASETS_ROOT"):
-            _config(jobs_root, DATASETS_ROOT="/srv/datasets")
+    def test_a_dataset_source_names_its_claim(self, jobs_root: Path) -> None:
+        cfg, runtime = _config(jobs_root, DATASETS_ROOT="/srv/datasets", DATASETS_CLAIM="datasets")
+        assert cfg.datasets_root == Path("/srv/datasets")
+        assert runtime.datasets_claim == "datasets"
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [{"DATASETS_ROOT": "/srv/datasets"}, {"DATASETS_CLAIM": "datasets"}],
+        ids=["root-without-claim", "claim-without-root"],
+    )
+    def test_a_dataset_source_needs_both_its_root_and_its_claim(
+        self, jobs_root: Path, overrides: dict[str, str]
+    ) -> None:
+        """The launcher lists sources through its root and pods mount the claim,
+        so either alone would start runs without the datasets they were given."""
+        with pytest.raises(ConfigError, match="DATASETS_ROOT and DATASETS_CLAIM"):
+            _config(jobs_root, **overrides)
+
+    def test_a_dataset_claim_is_a_claim_name(self, jobs_root: Path) -> None:
+        with pytest.raises(ConfigError, match="DATASETS_CLAIM"):
+            _config(jobs_root, DATASETS_ROOT="/srv/datasets", DATASETS_CLAIM="Datasets/")
+
+    def test_docker_refuses_a_dataset_claim(self, jobs_root: Path) -> None:
+        env = _env(jobs_root, LAUNCHER_BACKEND="docker", DATASETS_CLAIM="datasets")
+        with pytest.raises(ConfigError, match="DATASETS_CLAIM"):
+            LauncherConfig.from_env(env)
 
 
 class TestAgentJob:
@@ -244,6 +279,54 @@ class TestAgentJob:
         ]
         assert secret["stringData"]["DATABASE_URL"] == password
         assert secret["stringData"]["OPENSCIENTIST_FIREWALL_MODE"] == "restrict"
+
+
+class TestReadOnlyMounts:
+    @pytest.mark.parametrize("agent", [True, False], ids=["agent", "executor"])
+    def test_each_dataset_and_earlier_job_is_its_own_read_only_sub_path(
+        self, jobs_root: Path, agent: bool
+    ) -> None:
+        root = _sources(jobs_root)
+        cfg, runtime = _config(jobs_root, DATASETS_ROOT=str(root), DATASETS_CLAIM="datasets")
+        if agent:
+            launch = validate_agent_request(
+                _agent_body(datasets=_DATASETS, prior_jobs=[PRIOR_ID]), cfg
+            )
+            job = agent_job(
+                cfg, runtime, launch, host_aliases={}, environment_secret_name="run-environment"
+            )
+        else:
+            (jobs_root / JOB_ID / "out").mkdir()
+            body = {**_exec_body(jobs_root), "datasets": _DATASETS, "prior_jobs": [PRIOR_ID]}
+            job = executor_job(cfg, runtime, validate_exec_request(body, cfg))
+        pod = job["spec"]["template"]["spec"]
+        assert _claim_mounts(pod, "datasets") == [
+            ("/datasets/atlas", "atlas-v1", True),
+            ("/datasets/cohort", "cohort-2026", True),
+        ]
+        assert (f"/agent/prior-jobs/{PRIOR_ID}", f".exports/{PRIOR_ID}", True) in _claim_mounts(pod)
+        assert {
+            "name": "datasets",
+            "persistentVolumeClaim": {"claimName": "datasets", "readOnly": True},
+        } in pod["volumes"]
+        sub_paths = [sub_path for _, sub_path, _ in _claim_mounts(pod)]
+        assert ".exports" not in sub_paths
+        assert "" not in [sub_path for _, sub_path, _ in _claim_mounts(pod, "datasets")]
+
+    def test_a_run_without_datasets_carries_no_dataset_volume(self, jobs_root: Path) -> None:
+        root = _sources(jobs_root)
+        cfg, runtime = _config(jobs_root, DATASETS_ROOT=str(root), DATASETS_CLAIM="datasets")
+        launch = validate_agent_request(_agent_body(), cfg)
+        job = agent_job(
+            cfg, runtime, launch, host_aliases={}, environment_secret_name="run-environment"
+        )
+        pod = job["spec"]["template"]["spec"]
+        assert [
+            volume["name"] for volume in pod["volumes"] if "persistentVolumeClaim" in volume
+        ] == ["jobs"]
+        assert not [
+            path for path, _, _ in _claim_mounts(pod) if path.startswith("/agent/prior-jobs")
+        ]
 
 
 class TestExecutorJob:

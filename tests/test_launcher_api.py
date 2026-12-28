@@ -1803,6 +1803,80 @@ class TestKubernetes:
         assert response.status_code == 200, response.text
         assert "blocked" in response.json()["stdout"], response.text
 
+    def test_an_executor_reads_its_datasets_and_earlier_jobs_and_writes_neither(
+        self,
+        kubernetes_cluster: KubernetesCluster,
+        docker_client: docker.DockerClient,
+        test_agent_image: str,
+        jobs_root: Path,
+    ) -> None:
+        """The kubelet mounts each dataset and export as a read-only ``subPath``."""
+        prior = "66666666-7777-8888-9999-000000000000"
+        datasets_root = jobs_root.parent / "datasets"
+        (datasets_root / "atlas-v1").mkdir(parents=True)
+        (datasets_root / "atlas-v1" / "genes.csv").write_text("gene\nCOL1A1\n")
+        (datasets_root / "atlas-v1" / "genes.csv").chmod(0o644)
+        (jobs_root / ".exports" / prior).mkdir(parents=True)
+        (jobs_root / ".exports" / prior / "final_report.md").write_text("# Fibrosis\n")
+        for directory in (datasets_root, datasets_root / "atlas-v1", jobs_root / ".exports"):
+            directory.chmod(0o755)
+        (jobs_root / ".exports" / prior).chmod(0o755)
+        out_dir = jobs_root / JOB_ID / "out"
+        out_dir.mkdir()
+        code = (
+            "for path in ('/datasets/atlas/genes.csv', "
+            f"'/agent/prior-jobs/{prior}/final_report.md'):\n"
+            "    print(open(path).read().splitlines()[-1])\n"
+            "    try:\n"
+            "        open(path + '.new', 'w').close()\n"
+            "        print('wrote')\n"
+            "    except OSError as error:\n"
+            "        print(type(error).__name__, error.errno)\n"
+        )
+        body: dict[str, object] = {
+            "job_id": JOB_ID,
+            "timeout_seconds": 120,
+            "memory_mib": 512,
+            "cpu": 0.25,
+            "airgapped": True,
+            "datasets": [{"key": "atlas-v1", "slug": "atlas"}],
+            "prior_jobs": [prior],
+            "input": {
+                "code": code,
+                "language": "python",
+                "data_path": None,
+                "output_dir": str(out_dir),
+                "timeout": 60,
+                "description": "",
+                "iteration": 0,
+                "data_files": [],
+            },
+        }
+        cluster = kubernetes_cluster
+        claim = cluster.claim(datasets_root, prefix="datasets")
+        try:
+            with (
+                _kubernetes_launcher(
+                    cluster,
+                    docker_client,
+                    jobs_root,
+                    DATASETS_ROOT=str(datasets_root),
+                    DATASETS_CLAIM=claim,
+                ) as launcher,
+                launcher.client() as client,
+            ):
+                response = client.post("/v1/exec", json=body, timeout=180)
+        finally:
+            cluster.release(claim)
+        assert response.status_code == 200, response.text
+        result = json.loads(response.json()["stdout"].splitlines()[-1])
+        assert result["output"].splitlines() == [
+            "COL1A1",
+            "OSError 30",
+            "# Fibrosis",
+            "OSError 30",
+        ], result
+
     def test_the_environment_reaches_the_agent_through_a_secret_the_job_owns(
         self, launcher: Launcher, kubernetes_cluster: KubernetesCluster
     ) -> None:

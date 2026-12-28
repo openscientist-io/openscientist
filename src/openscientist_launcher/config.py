@@ -90,11 +90,13 @@ class DockerRuntime:
 @dataclass(frozen=True)
 class KubernetesRuntime:
     """The settings only the Kubernetes backend reads. The claim holds the jobs
-    root, which the launcher mounts at ``JOBS_ROOT``."""
+    root, which the launcher mounts at ``JOBS_ROOT``, and the datasets claim the
+    dataset source, which it mounts at ``DATASETS_ROOT``."""
 
     namespace: str
     claim: str
     pending_timeout_seconds: int
+    datasets_claim: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "KubernetesRuntime":
@@ -105,10 +107,17 @@ class KubernetesRuntime:
             if reference_digest(_require(env, key)) is None:
                 raise ConfigError(f"{key} must be a reference by digest, repo@sha256:...")
         _matching(env, "LAUNCHER_INSTANCE_ID", _LABEL_VALUE, "a Kubernetes label value")
+        if bool(env.get("DATASETS_ROOT")) != bool(env.get("DATASETS_CLAIM")):
+            raise ConfigError("DATASETS_ROOT and DATASETS_CLAIM are set together or not at all")
         return cls(
             namespace=_matching(env, "JOBS_NAMESPACE", _DNS_LABEL, "a Kubernetes namespace name"),
             claim=_matching(env, "JOBS_CLAIM", _DNS_SUBDOMAIN, "a Kubernetes claim name"),
             pending_timeout_seconds=pending_timeout_seconds,
+            datasets_claim=(
+                _matching(env, "DATASETS_CLAIM", _DNS_SUBDOMAIN, "a Kubernetes claim name")
+                if env.get("DATASETS_CLAIM")
+                else None
+            ),
         )
 
 
@@ -179,8 +188,8 @@ class LauncherConfig:
         runtime = _RUNTIMES.get(backend)
         if runtime is None:
             raise ConfigError(f"LAUNCHER_BACKEND must be one of {', '.join(sorted(_RUNTIMES))}")
-        if runtime is KubernetesRuntime and env.get("DATASETS_ROOT"):
-            raise ConfigError("DATASETS_ROOT is mounted only by the Docker backend")
+        if runtime is DockerRuntime and env.get("DATASETS_CLAIM"):
+            raise ConfigError("DATASETS_CLAIM is read only by the Kubernetes backend")
         return cls(
             runtime=runtime.from_env(env),
             jobs_root=Path(_require(env, "JOBS_ROOT")),
