@@ -23,6 +23,12 @@ from openscientist.datasets import (
     picker_datasets,
 )
 from openscientist.exceptions import BudgetExceededError, IterationLimitError
+from openscientist.prior_jobs import (
+    MAX_PRIOR_JOBS,
+    PRIOR_JOBS_MOUNT,
+    PriorJobError,
+    picker_prior_jobs,
+)
 from openscientist.providers import check_provider_config
 from openscientist.sizes import format_size
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
@@ -87,6 +93,7 @@ async def _submit_job(
     use_hypotheses: ui.switch,
     coinvestigate_mode: ui.switch,
     picked_datasets: dict[str, dict[str, object]] | None = None,
+    picked_prior_jobs: dict[str, dict[str, object]] | None = None,
 ) -> None:
     """Validate input and create a new discovery job."""
     user_info = await revalidate_session()
@@ -120,6 +127,7 @@ async def _submit_job(
             investigation_mode=mode,
             owner_id=current_user_id,
             picked_datasets=[uuid.UUID(identifier) for identifier in (picked_datasets or {})],
+            prior_jobs=[uuid.UUID(identifier) for identifier in (picked_prior_jobs or {})],
         )
         ui.notify(f"Job {job_id} created and started!", type="positive")
         clear_uploaded_files(session_id)
@@ -130,7 +138,7 @@ async def _submit_job(
             for identifier in refusal.dataset_ids
         ]
         ui.notify(f"You no longer have access to {', '.join(sorted(names))}", type="negative")
-    except DatasetError as refusal:
+    except (DatasetError, PriorJobError) as refusal:
         ui.notify(str(refusal), type="negative")
     except (BudgetExceededError, IterationLimitError) as exc:
         logger.warning("Job creation refused by an admin limit: %s", exc)
@@ -386,6 +394,120 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
     show_picked()
 
 
+def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, object]]) -> None:
+    with ui.column().classes("w-full gap-1"):
+        ui.label("Earlier jobs").classes("text-subtitle2 font-bold")
+        with ui.row().classes("items-center gap-2"):
+            count = ui.label().classes("text-sm text-gray-600")
+            add_button = ui.button("Add earlier jobs", icon="add").props(
+                "outline dense no-caps color=primary"
+            )
+        chips = ui.row().classes("gap-2 mt-1")
+
+    def remove(identifier: str) -> None:
+        picked.pop(identifier, None)
+        show_picked()
+
+    def show_picked() -> None:
+        count.set_text(
+            f"{len(picked)} earlier job{'s' if len(picked) != 1 else ''} picked. The agent "
+            "reads their reports, findings and data."
+            if picked
+            else "No earlier jobs picked."
+        )
+        add_button.set_text("Change earlier jobs" if picked else "Add earlier jobs")
+        chips.clear()
+        with chips:
+            for identifier, row in picked.items():
+                with ui.chip(
+                    str(row["title"]),
+                    icon="history",
+                    removable=True,
+                    on_value_change=lambda event, identifier=identifier: remove(identifier),
+                ).props("outline color=primary"):
+                    ui.tooltip(f"{PRIOR_JOBS_MOUNT}/{identifier}")
+
+    async def open_picker() -> None:
+        with ui.dialog() as dialog, ui.card().classes("w-[860px] max-w-[95vw]"):
+            ui.label("Add Earlier Jobs").classes("text-h6")
+            ui.label(
+                f"Ended jobs you can see, at most {MAX_PRIOR_JOBS}. A job someone stops "
+                "sharing with you leaves the runs started after that."
+            ).classes("text-sm text-gray-600")
+
+            async def load(search: str, offset: int, limit: int) -> TablePage:
+                rows, total = await picker_prior_jobs(user_id, search, offset, limit)
+                return TablePage(
+                    [
+                        {
+                            "id": str(row.id),
+                            "title": row.title,
+                            "status": row.status.capitalize(),
+                            "ended": row.ended_at.strftime("%Y-%m-%d") if row.ended_at else "",
+                        }
+                        for row in rows
+                    ],
+                    total,
+                )
+
+            table = PagedTable(
+                load,
+                columns=[
+                    {"name": "title", "label": "Job", "field": "title", "align": "left"},
+                    {
+                        "name": "status",
+                        "label": "Status",
+                        "field": "status",
+                        "align": "left",
+                        "headerStyle": "width: 7rem",
+                    },
+                    {
+                        "name": "ended",
+                        "label": "Ended",
+                        "field": "ended",
+                        "align": "left",
+                        "headerStyle": "width: 7rem",
+                    },
+                ],
+                row_key="id",
+                search_placeholder="Search by title or question",
+                empty="No ended jobs to read.",
+                error_message="Could not load your jobs.",
+                selection="multiple",
+                marker="prior-job-picker",
+            )
+            table.table.props("flat bordered table-style='table-layout: fixed'")
+            table.table.add_slot(
+                "body-cell-title",
+                """
+                <q-td :props="props" style="max-width: 0">
+                  <div class="text-sm ellipsis">{{ props.row.title }}</div>
+                  <q-tooltip max-width="28rem">{{ props.row.title }}</q-tooltip>
+                </q-td>
+            """,
+            )
+            table.table.selected = list(picked.values())
+
+            def done() -> None:
+                if len(table.selected) > MAX_PRIOR_JOBS:
+                    ui.notify(f"A job reads at most {MAX_PRIOR_JOBS} earlier jobs", type="negative")
+                    return
+                picked.clear()
+                picked.update((str(row["id"]), row) for row in table.selected)
+                show_picked()
+                dialog.close()
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Clear", on_click=table.clear_selection).props("flat no-caps")
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Done", on_click=done).props("color=primary")
+        dialog.open()
+        await table.show_first_page()
+
+    add_button.on_click(open_picker)
+    show_picked()
+
+
 async def _render_datasets_line(user_id: uuid.UUID) -> None:
     """How many datasets a new job gets, with View listing them, nothing while there are none."""
     _, total = await dataset_rows(user_id, "", 0, 1)
@@ -429,6 +551,7 @@ async def new_job_page() -> None:
     is_configured, provider_name, config_errors = check_provider_config()
     admin = await current_admin_settings()
     picked_datasets: dict[str, dict[str, object]] = {}
+    picked_prior_jobs: dict[str, dict[str, object]] = {}
     max_file_size_mb = admin.max_file_size_mb
     iteration_cap = admin.max_iterations
     render_navigator(active_page="new", show_new_job=is_configured)
@@ -469,6 +592,7 @@ async def new_job_page() -> None:
                 _render_dataset_picker(uuid.UUID(user_id), picked_datasets)
             else:
                 await _render_datasets_line(uuid.UUID(user_id))
+            _render_prior_job_picker(uuid.UUID(user_id), picked_prior_jobs)
 
         ui.separator()
 
@@ -521,6 +645,7 @@ async def new_job_page() -> None:
                         use_hypotheses=use_hypotheses,
                         coinvestigate_mode=coinvestigate_mode,
                         picked_datasets=picked_datasets,
+                        picked_prior_jobs=picked_prior_jobs,
                     )
                 finally:
                     submit_button.enable()

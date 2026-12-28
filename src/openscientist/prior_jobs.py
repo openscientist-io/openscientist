@@ -20,14 +20,17 @@ import shutil
 import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Row, select
 
 from openscientist.agent.skills import PRIOR_JOB_SKILL_CATEGORY
 from openscientist.database.models import Job, JobPriorJob, Skill
+from openscientist.database.paging import count_rows
+from openscientist.database.search import contains
 from openscientist.database.session import thread_safe_admin_session, thread_safe_user_session
 from openscientist.job.types import JobStatus
 from openscientist.job_container.identity import apply_job_ownership
@@ -134,6 +137,60 @@ async def visible_prior_jobs(job_id: str, user_id: UUID) -> list[PriorJob]:
             stored,
         )
     return visible
+
+
+@dataclass(frozen=True)
+class PriorJobRow:
+    """An earlier job as the New Job picker and the job page list it."""
+
+    id: UUID
+    title: str
+    status: str
+    ended_at: datetime | None
+
+
+def _row(row: Row[tuple[UUID, str | None, str, str, datetime | None]]) -> PriorJobRow:
+    job_id, short_title, research_question, status, ended_at = row
+    return PriorJobRow(job_id, short_title or research_question, status, ended_at)
+
+
+async def picker_prior_jobs(
+    user_id: UUID, search: str, offset: int, limit: int
+) -> tuple[list[PriorJobRow], int]:
+    """One page, latest ended first, of the ended jobs RLS shows ``user_id``
+    whose title or question holds ``search``, and the total."""
+    listed = select(Job.id, Job.short_title, Job.research_question, Job.status, Job.ended_at).where(
+        Job.status.in_(ENDED_STATUSES)
+    )
+    if search:
+        listed = listed.where(
+            contains(Job.short_title, search) | contains(Job.research_question, search)
+        )
+    async with thread_safe_user_session(user_id) as session:
+        page = await session.execute(
+            listed.order_by(Job.ended_at.desc().nulls_last(), Job.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        total = await count_rows(session, listed)
+    return [_row(row) for row in page], total
+
+
+async def job_prior_job_rows(
+    user_id: UUID, job_id: UUID, offset: int, limit: int
+) -> tuple[list[PriorJobRow], int]:
+    """One page of the job's earlier jobs RLS shows ``user_id``, and the total."""
+    listed = (
+        select(Job.id, Job.short_title, Job.research_question, Job.status, Job.ended_at)
+        .join(JobPriorJob, JobPriorJob.prior_job_id == Job.id)
+        .where(JobPriorJob.job_id == job_id)
+    )
+    async with thread_safe_user_session(user_id) as session:
+        page = await session.execute(
+            listed.order_by(Job.created_at, Job.id).offset(offset).limit(limit)
+        )
+        total = await count_rows(session, listed)
+    return [_row(row) for row in page], total
 
 
 async def still_visible_prior_jobs(
