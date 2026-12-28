@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -132,6 +133,19 @@ class TestContainerManagerUnit:
         assert result["output"] == "Hello, World!"
         assert result["error"] is None
         assert client.run_exec.call_args.args[0]["pids_limit"] == 4096
+
+    def test_execute_code_mounts_the_earlier_jobs(
+        self, manager: tuple[Any, MagicMock], jobs_root: Path
+    ) -> None:
+        mgr, client = manager
+        client.run_exec.return_value = {"stdout": _result_json(), "exit_code": 0}
+        out_dir = jobs_root / JOB_ID / "out"
+        out_dir.mkdir()
+        prior = uuid4()
+
+        mgr.execute_code(code="print(1)", job_id=JOB_ID, output_dir=out_dir, prior_jobs=(prior,))
+
+        assert client.run_exec.call_args.args[0]["prior_jobs"] == [str(prior)]
 
     def test_execute_code_failure(self, manager: tuple[Any, MagicMock], jobs_root: Path) -> None:
         """A failed run passes the executor's error through."""

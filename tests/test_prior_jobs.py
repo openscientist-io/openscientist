@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -225,7 +226,8 @@ def test_a_refresh_follows_the_job_in_place(tmp_path: Path) -> None:
     export = tmp_path / ".exports" / str(prior)
     inode = export.stat().st_ino
 
-    (job_dir / "provenance" / "iteration_1" / "plot.png").unlink()
+    shutil.rmtree(job_dir / "provenance" / "iteration_1")
+    (job_dir / "data" / "counts.csv").unlink()
     (job_dir / "provenance" / "iteration_2").mkdir()
     (job_dir / "provenance" / "iteration_2" / "table.csv").write_text("a\n")
     (job_dir / "final_report.md").unlink()
@@ -235,8 +237,21 @@ def test_a_refresh_follows_the_job_in_place(tmp_path: Path) -> None:
     assert export.stat().st_ino == inode
     assert (export / "final_report.md").read_text() == "# Regenerated report"
     assert (export / "provenance" / "iteration_2" / "table.csv").read_text() == "a\n"
-    assert not (export / "provenance" / "iteration_1" / "plot.png").exists()
+    assert not (export / "provenance" / "iteration_1").exists()
+    assert not (export / "data" / "counts.csv").exists()
     assert json.loads((export / KNOWLEDGE_FILE).read_text()) == {"iteration": 2}
+
+
+def test_a_job_that_ended_before_writing_data_exports_its_report(tmp_path: Path) -> None:
+    prior = uuid4()
+    job_dir = _job_dir(tmp_path, prior)
+    shutil.rmtree(job_dir / "data")
+    shutil.rmtree(job_dir / "provenance")
+
+    export_prior_job(tmp_path, prior, {"findings": []})
+
+    export = tmp_path / ".exports" / str(prior)
+    assert sorted(path.name for path in export.iterdir()) == ["final_report.md", KNOWLEDGE_FILE]
 
 
 def test_a_file_the_kernel_refuses_to_link_is_copied(

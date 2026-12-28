@@ -8,6 +8,7 @@ from pathlib import Path
 
 from openscientist.agent.base import AgentConfig
 from openscientist.agent.claude_code_agent import ClaudeCodeAgent
+from openscientist.agent.omp_agent import OmpAgent
 from openscientist.agent.skills import RUN_SKILLS_FILE
 from tests.helpers import StubClaudeProvider
 
@@ -52,3 +53,15 @@ def test_the_dataset_skills_are_replaced_by_the_run_ones(tmp_path: Path) -> None
     (tmp_path / RUN_SKILLS_FILE).unlink()
     agent._write_run_skills(skills)
     assert [path.name for path in skills.iterdir()] == ["workflow--report-rules.md"]
+
+
+def test_a_skill_directory_of_an_earlier_job_this_run_lost_is_removed(tmp_path: Path) -> None:
+    agent = OmpAgent(AgentConfig(job_dir=tmp_path), StubClaudeProvider())
+    skills = tmp_path / ".omp" / "skills"
+    (skills / "prior-job--hidden").mkdir(parents=True)
+    (skills / "prior-job--hidden" / "SKILL.md").write_text("an earlier job this run lost")
+    (skills / "workflow--report-rules").mkdir()
+
+    agent._write_run_skills(skills)
+
+    assert [path.name for path in skills.iterdir()] == ["workflow--report-rules"]
