@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from nicegui import ui
@@ -10,7 +11,7 @@ from sqlalchemy import select
 
 from openscientist.database.models import Job
 from openscientist.database.session import get_admin_session
-from openscientist.prior_jobs import job_prior_job_rows
+from openscientist.prior_jobs import MAX_PRIOR_JOBS, job_prior_job_rows
 from openscientist.webapp_components.pages.new_job import new_job_page
 from tests.test_job_manager import _new_manager
 from tests.webapp import test_datasets_pages
@@ -62,3 +63,51 @@ async def test_new_job_submits_picked_earlier_jobs(visitors: _Visitors, tmp_path
         )
     rows, _ = await job_prior_job_rows(visitors.reader_id, job.id, 0, 10)
     assert [entry.id for entry in rows] == [prior.id]
+
+
+@pytest.mark.asyncio
+async def test_the_picker_keeps_at_most_the_limit_and_a_chip_unpicks(
+    visitors: _Visitors,
+) -> None:
+    async with get_admin_session() as session:
+        session.add(
+            Job(
+                owner_id=visitors.reader_id,
+                research_question="Which genes drive fibrosis?",
+                short_title="Fibrosis drivers",
+                status="completed",
+            )
+        )
+        await session.commit()
+    rows = [
+        {"id": str(uuid4()), "title": f"Study {index}", "status": "Completed", "ended": ""}
+        for index in range(MAX_PRIOR_JOBS + 1)
+    ]
+    with patch(
+        "openscientist.webapp_components.pages.new_job.check_provider_config",
+        return_value=(True, "Anthropic", []),
+    ):
+        async with user_simulation(root=new_job_page) as browser:
+            browser.http_client.cookies.set("session_token", visitors.reader)
+            await browser.open("/")
+            await browser.should_see("No earlier jobs picked.", retries=50)
+            browser.find(kind=ui.button, content="Add earlier jobs").click()
+            await _rows_once(browser, "prior-job-picker", lambda listed: len(listed) == 1)
+            picker = browser.find(kind=ui.table, marker="prior-job-picker")
+            picker.trigger(
+                "selection", {"added": True, "rows": rows, "keys": [row["id"] for row in rows]}
+            )
+            browser.find(kind=ui.button, content="Done").click()
+            await browser.should_see(f"A job reads at most {MAX_PRIOR_JOBS} earlier jobs")
+            await browser.should_see("No earlier jobs picked.")
+
+            picker.trigger(
+                "selection",
+                {"added": False, "rows": rows[2:], "keys": [row["id"] for row in rows[2:]]},
+            )
+            browser.find(kind=ui.button, content="Done").click()
+            await browser.should_see("2 earlier jobs picked")
+            first_chip = next(iter(browser.find(kind=ui.chip, content="Study 0").elements))
+            first_chip.set_value(False)
+            await browser.should_see("1 earlier job picked")
+            await browser.should_not_see("Study 0")
