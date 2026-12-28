@@ -285,6 +285,35 @@ def test_a_mounted_path_under_the_home_tilde_that_exists_passes(
     assert preflight.start_findings(checkout, _host()) == []
 
 
+def _profiles_file_alone(checkout: Path, path: Path) -> None:
+    """Point .env at a profiles file and clear the provider variables the example sets."""
+    for key in ("OPENSCIENTIST_PROVIDER", "ANTHROPIC_API_KEY"):
+        envfiles.set_file_value(checkout, "env", key, "")
+    envfiles.set_file_value(checkout, "env", "MODEL_PROFILES_FILE", str(path))
+
+
+def test_a_profiles_file_that_does_not_exist_is_refused(checkout: Path, free_ports: None) -> None:
+    missing = checkout / "profiles.toml"
+    _profiles_file_alone(checkout, missing)
+    [message] = _blocking(preflight.start_findings(checkout, _host()))
+    assert f"MODEL_PROFILES_FILE points to {missing}, which does not exist" in message
+    missing.write_text("")
+    assert preflight.start_findings(checkout, _host()) == []
+
+
+def test_provider_variables_next_to_a_profiles_file_are_refused(
+    checkout: Path, free_ports: None
+) -> None:
+    profiles = checkout / "profiles.toml"
+    profiles.write_text("")
+    _profiles_file_alone(checkout, profiles)
+    envfiles.set_file_value(checkout, "env", "OPENSCIENTIST_PROVIDER", "anthropic")
+    # Compose hands the web this mount as GOOGLE_APPLICATION_CREDENTIALS.
+    envfiles.set_file_value(checkout, "env", "GCP_CREDENTIALS_FILE", str(profiles))
+    [message] = _blocking(preflight.start_findings(checkout, _host()))
+    assert "must not set GCP_CREDENTIALS_FILE, OPENSCIENTIST_PROVIDER" in message
+
+
 # --- which bill the Foundry project spend limits count ------------------------
 
 _AZURE_LOGIN = {

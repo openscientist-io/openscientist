@@ -463,7 +463,7 @@ class ProviderSettings(BaseSettings):
 
 
 #: Every env variable a profile declares, which the env must not set next to a profiles file.
-_PROVIDER_VARIABLES = frozenset(
+PROVIDER_VARIABLES = frozenset(
     info.alias for info in ProviderSettings.model_fields.values() if info.alias
 )
 
@@ -515,7 +515,7 @@ def _provider_variables_set() -> list[str]:
             name
             for source in (os.environ, dotenv)
             for name, value in source.items()
-            if value and name.upper() in _PROVIDER_VARIABLES
+            if value and name.upper() in PROVIDER_VARIABLES
         }
     )
 
@@ -554,7 +554,7 @@ def _file_model_profile(path: Path, profile_id: str, table: object) -> ModelProf
         raise ValueError(
             f"{path}: profile id {profile_id!r} may hold only letters, digits, - and _"
         )
-    if unknown := sorted(table.keys() - _PROFILE_KEYS - _PROVIDER_VARIABLES):
+    if unknown := sorted(table.keys() - _PROFILE_KEYS - PROVIDER_VARIABLES):
         raise ValueError(f"{where} has unknown keys {', '.join(unknown)}")
     label = table.get("label", profile_id)
     if not isinstance(label, str) or not label:
