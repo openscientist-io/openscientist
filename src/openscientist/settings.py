@@ -39,7 +39,7 @@ DEFAULT_MODEL_PROFILE_ID = "default"
 _PROFILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 _PROFILE_KEYS = frozenset({"label", "models"})
 #: The fields naming a model for one role, the main model first.
-_MODEL_ROLE_FIELDS = (
+MODEL_ROLE_FIELDS = (
     "model",
     "anthropic_chat_model",
     "anthropic_small_fast_model",
@@ -497,7 +497,7 @@ class ModelProfile(BaseModel):
 def _env_model_profile() -> ModelProfile:
     """The one profile the provider variables in the env declare."""
     settings = ProviderSettings()
-    models = (getattr(settings, field) for field in _MODEL_ROLE_FIELDS)
+    models = (getattr(settings, field) for field in MODEL_ROLE_FIELDS)
     return ModelProfile(
         id=DEFAULT_MODEL_PROFILE_ID,
         label=DEFAULT_MODEL_PROFILE_ID,
@@ -569,7 +569,7 @@ def _file_model_profile(path: Path, profile_id: str, table: object) -> ModelProf
             raise ValueError(f"{where} declares {model} twice")
     values = {key: value for key, value in table.items() if key not in _PROFILE_KEYS}
     values.setdefault("OPENSCIENTIST_MODEL", models[0])
-    for field in _MODEL_ROLE_FIELDS:
+    for field in MODEL_ROLE_FIELDS:
         alias = ProviderSettings.model_fields[field].alias
         if alias in values and values[alias] not in models:
             raise ValueError(
