@@ -714,3 +714,133 @@ async def test_register_in_the_dialog_registers_a_present_entry_as_a_new_dataset
         await _catalog_rows(browser, lambda rows: rows[entry["name"]]["action"] == "registered")
         row = await _row_of(browser, entry["slug"])
     assert (row["version"], row["users"]) == (1, 0)
+
+
+async def _register_by_hand(entry: CatalogEntry, admin: UUID, *, key: str = "") -> None:
+    """Register ``entry``'s path name from the directory ``key``, its own by default."""
+    async with get_admin_session() as session:
+        await register_dataset(
+            session,
+            slug=entry["slug"],
+            text=DatasetText(name="Older MONDO", description="Diseases.", agent_notes=""),
+            measure={"key": key or entry["key"], "size_bytes": 1, "file_count": 1, "entries": []},
+            admin_id=admin,
+        )
+
+
+@pytest.mark.asyncio
+async def test_catalog_actions_of_an_admin_whose_rights_were_removed_are_refused(
+    admin: tuple[UUID, str], monkeypatch: pytest.MonkeyPatch, test_engine: AsyncEngine
+) -> None:
+    absent = catalog_entry("Absent")
+    present = catalog_entry("Present", state="present")
+    launcher = _catalog(monkeypatch, absent, present)
+    async with _panel(admin) as browser:
+        await _open_catalog(browser)
+        rows = await _catalog_rows(browser, lambda rows: len(rows) == 2)
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(Administrator).where(Administrator.user_id == admin[0]))
+            await db.commit()
+        table = browser.find(kind=ui.table, marker="dataset-catalog")
+        table.trigger("download", rows["Absent"])
+        table.trigger("register", rows["Present"])
+        await browser.should_see(
+            "Your admin session is no longer valid. Please refresh the page.", retries=200
+        )
+        await asyncio.sleep(0.3)
+    assert launcher.downloads == []
+    assert launcher.measures == []
+    assert await _downloads_of(absent["key"]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_launcher_that_cannot_answer_a_download_or_registration_is_reported(
+    admin: tuple[UUID, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    absent = catalog_entry("Absent")
+    present = catalog_entry("Present", state="present")
+    launcher = _catalog(monkeypatch, absent, present)
+    launcher.download_outage = LauncherUnavailableError("unavailable", "the launcher is gone")
+    launcher.measure_outage = LauncherUnavailableError("unavailable", "the launcher is gone")
+    async with _panel(admin) as browser:
+        await _open_catalog(browser)
+        rows = await _catalog_rows(browser, lambda rows: len(rows) == 2)
+        table = browser.find(kind=ui.table, marker="dataset-catalog")
+        table.trigger("download", rows["Absent"])
+        await browser.should_see(
+            "Couldn't start the download of Absent (the launcher is gone)", retries=200
+        )
+        table.trigger("register", rows["Present"])
+        await browser.should_see("Couldn't register Present (the launcher is gone)", retries=200)
+    assert await _downloads_of(absent["key"]) == []
+    assert await _live_dataset_count(present["slug"]) == 0
+
+
+async def _live_dataset_count(slug: str) -> int:
+    async with get_admin_session() as session:
+        count: int | None = await session.scalar(
+            select(func.count()).where(Dataset.slug == slug, Dataset.deleted_at.is_(None))
+        )
+    return count or 0
+
+
+@pytest.mark.asyncio
+async def test_register_says_when_the_entry_is_no_longer_downloaded(
+    admin: tuple[UUID, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry(state="present")
+    launcher = _catalog(monkeypatch, entry)
+    async with _panel(admin) as browser:
+        await _open_catalog(browser)
+        rows = await _catalog_rows(
+            browser,
+            lambda rows: entry["name"] in rows and rows[entry["name"]]["action"] == "register",
+        )
+        launcher.move(entry["key"], "absent")
+        browser.find(kind=ui.table, marker="dataset-catalog").trigger(
+            "register", rows[entry["name"]]
+        )
+        await browser.should_see(f"{entry['name']} is not downloaded", retries=200)
+    assert await _live_dataset_count(entry["slug"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_register_says_when_the_entry_was_registered_meanwhile(
+    admin: tuple[UUID, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry(state="present")
+    launcher = _catalog(monkeypatch, entry)
+    async with _panel(admin) as browser:
+        await _open_catalog(browser)
+        rows = await _catalog_rows(
+            browser,
+            lambda rows: entry["name"] in rows and rows[entry["name"]]["action"] == "register",
+        )
+        await _register_by_hand(entry, admin[0])
+        browser.find(kind=ui.table, marker="dataset-catalog").trigger(
+            "register", rows[entry["name"]]
+        )
+        await browser.should_see(f"{entry['name']} is already registered", retries=200)
+    assert launcher.measures == [entry["key"]]
+    assert await _live_dataset_count(entry["slug"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_register_adds_a_version_to_the_live_dataset_with_the_entry_path_name(
+    admin: tuple[UUID, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry(state="present")
+    _catalog(monkeypatch, entry)
+    await _register_by_hand(entry, admin[0], key=f"{entry['slug']}-2025-06-01")
+    async with _panel(admin) as browser:
+        await _open_catalog(browser)
+        rows = await _catalog_rows(
+            browser,
+            lambda rows: entry["name"] in rows and rows[entry["name"]]["action"] == "register",
+        )
+        browser.find(kind=ui.table, marker="dataset-catalog").trigger(
+            "register", rows[entry["name"]]
+        )
+        await browser.should_see("Version 2 of Older MONDO added", retries=200)
+        row = await _row_of(browser, entry["slug"])
+    assert row["version"] == 2

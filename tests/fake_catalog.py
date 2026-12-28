@@ -49,6 +49,8 @@ class FakeCatalog:
         self.free_bytes = free_bytes
         self.lifetime_seconds = 3600
         self.outage: LauncherError | None = None
+        self.download_outage: LauncherError | None = None
+        self.measure_outage: LauncherError | None = None
         self.downloads: list[str] = []
         self.measures: list[str] = []
 
@@ -83,6 +85,8 @@ class FakeCatalog:
         }
 
     def download_catalog_entry(self, key: str) -> None:
+        if self.download_outage is not None:
+            raise self.download_outage
         with self._lock:
             entry = self.entries.get(key)
             if entry is None:
@@ -98,4 +102,6 @@ class FakeCatalog:
 
     def measure_dataset(self, key: str) -> DatasetMeasureResponse:
         self.measures.append(key)
+        if self.measure_outage is not None:
+            raise self.measure_outage
         return {"key": key, "size_bytes": 431_517_230, "file_count": 12, "entries": ["oxigraph/"]}

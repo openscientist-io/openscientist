@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import dataset_downloads
@@ -32,15 +32,22 @@ from openscientist.dataset_downloads import (
     register_present_entry,
     request_download,
     resume_downloads,
+    start_watcher,
     watch_download,
 )
 from openscientist.datasets import (
     DatasetError,
     DatasetText,
     delete_dataset,
+    register_catalog_entry,
     register_dataset,
 )
-from openscientist.job_container.launcher_client import CatalogEntry, LauncherUnavailableError
+from openscientist.job_container.launcher_client import (
+    CatalogEntry,
+    DatasetMeasureResponse,
+    LauncherNotFoundError,
+    LauncherUnavailableError,
+)
 from openscientist.settings import get_settings
 from tests.fake_catalog import FakeCatalog, catalog_entry
 
@@ -512,3 +519,194 @@ async def test_a_user_session_never_reads_downloads(
             await session.execute(delete(User).where(User.id == user.id))
             await session.commit()
     assert (seen, admin_seen) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_catalog_lacks_or_an_entry_not_downloaded_is_refused(
+    admin: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    absent = catalog_entry()
+    _launcher(monkeypatch, absent)
+
+    with pytest.raises(DatasetError, match="^The catalog has no entry hg19$"):
+        await _request("hg19", admin)
+    async with get_admin_session() as session:
+        with pytest.raises(DatasetError, match="^The catalog has no entry hg19$"):
+            await register_present_entry(session, "hg19", admin)
+        with pytest.raises(DatasetError, match=f"^{absent['name']} is not downloaded$"):
+            await register_present_entry(session, absent["key"], admin)
+    assert await _rows_for("hg19") == []
+    assert await _live_dataset(absent["slug"]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_row_is_watched_once_however_often_its_watcher_starts(
+    admin: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry(state="downloading")
+    launcher = _launcher(monkeypatch, entry)
+    download_id = await _running_row(entry, admin)
+    watched: list[UUID] = []
+    watch = dataset_downloads.watch_download
+
+    async def counted(download: UUID) -> None:
+        watched.append(download)
+        await watch(download)
+
+    monkeypatch.setattr(dataset_downloads, "watch_download", counted)
+
+    start_watcher(download_id)
+    start_watcher(download_id)
+    launcher.move(entry["key"], "present")
+
+    assert (await _settled(download_id)).state == "registered"
+    assert watched == [download_id]
+
+
+@pytest.mark.asyncio
+async def test_a_watcher_leaves_a_row_another_watcher_settled(
+    admin: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry(state="downloading")
+    launcher = _launcher(monkeypatch, entry)
+    download_id = await _running_row(entry, admin)
+    watching = asyncio.create_task(watch_download(download_id))
+    await asyncio.sleep(0.1)
+    async with get_admin_session() as session:
+        await session.execute(
+            update(DatasetDownload)
+            .where(DatasetDownload.id == download_id)
+            .values(state="failed", error="settled elsewhere", finished_at=func.now())
+        )
+        await session.commit()
+
+    await asyncio.wait_for(watching, timeout=10)
+    launcher.move(entry["key"], "present")
+    await watch_download(download_id)
+
+    settled = await _download(download_id)
+    assert (settled.state, settled.error) == ("failed", "settled elsewhere")
+    assert launcher.measures == []
+    assert await _live_dataset(entry["slug"]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_catalog_stops_listing_fails_its_row(
+    admin: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = catalog_entry()
+    unlisted = catalog_entry()
+    _launcher(monkeypatch, listed)
+    download_id = await _running_row(unlisted, admin)
+
+    await watch_download(download_id)
+
+    settled = await _download(download_id)
+    assert (settled.state, settled.error) == (
+        "failed",
+        f"The catalog no longer lists {unlisted['key']}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_download_gone_from_the_source_before_its_measure_fails_its_row(
+    admin: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry(state="present")
+    launcher = _launcher(monkeypatch, entry)
+    launcher.measure_outage = LauncherNotFoundError("not_found", "no such source")
+    download_id = await _running_row(entry, admin)
+
+    await watch_download(download_id)
+
+    settled = await _download(download_id)
+    assert (settled.state, settled.error) == (
+        "failed",
+        f"{entry['key']} is no longer in the dataset source",
+    )
+    assert await _live_dataset(entry["slug"]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_measure_the_launcher_cannot_answer_is_retried_until_it_does(
+    admin: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry(state="present")
+    launcher = _launcher(monkeypatch, entry)
+    launcher.measure_outage = LauncherUnavailableError("unavailable", "the launcher is gone")
+    download_id = await _running_row(entry, admin)
+    watching = asyncio.create_task(watch_download(download_id))
+
+    deadline = time.monotonic() + 10
+    while len(launcher.measures) < 2:
+        assert time.monotonic() < deadline, "the watcher never measured twice"
+        await asyncio.sleep(0.02)
+    assert (await _download(download_id)).state == "running"
+    launcher.measure_outage = None
+    await asyncio.wait_for(watching, timeout=10)
+
+    assert (await _download(download_id)).state == "registered"
+
+
+@pytest.mark.asyncio
+async def test_an_entry_whose_text_the_registry_refuses_fails_its_row(
+    admin: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = catalog_entry("x" * 201, state="present")
+    _launcher(monkeypatch, entry)
+    download_id = await _running_row(entry, admin)
+
+    await watch_download(download_id)
+
+    settled = await _download(download_id)
+    assert (settled.state, settled.error, settled.dataset_version_id) == (
+        "failed",
+        "The name must have 1 to 200 characters",
+        None,
+    )
+    assert await _live_dataset(entry["slug"]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_dataset_registered_meanwhile_under_the_slug_refuses_the_registration(
+    admin: UUID, test_engine: AsyncEngine
+) -> None:
+    entry = catalog_entry(state="present")
+    measure: DatasetMeasureResponse = {
+        "key": entry["key"],
+        "size_bytes": 1,
+        "file_count": 1,
+        "entries": [],
+    }
+    async with AsyncSession(test_engine) as racing:
+        racing.add(
+            Dataset(
+                slug=entry["slug"],
+                name="Racing",
+                description="Registered at the same time.",
+                agent_notes="",
+                created_by=admin,
+            )
+        )
+        await racing.flush()
+
+        async def register() -> None:
+            async with get_admin_session() as session:
+                await register_catalog_entry(session, entry, measure, admin)
+
+        registering = asyncio.create_task(register())
+        deadline = time.monotonic() + 10
+        async with AsyncSession(test_engine) as observer:
+            while not await observer.scalar(
+                text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
+            ):
+                assert time.monotonic() < deadline, "the registration never waited on the slug"
+                await asyncio.sleep(0.02)
+        await racing.commit()
+
+    with pytest.raises(DatasetError, match="^Another dataset already uses this path name$"):
+        await asyncio.wait_for(registering, timeout=10)
+    dataset = await _live_dataset(entry["slug"])
+    assert dataset is not None
+    assert dataset.name == "Racing"
+    assert await _versions(dataset.id) == []
