@@ -119,9 +119,9 @@ _CATALOG_STATUS_SLOT = r"""
 
 _CATALOG_ACTIONS_SLOT = r"""
 <q-td :props="props" auto-width>
-  <q-btn v-if="props.row.action === 'download'" flat dense color="primary" icon="download"
-         :label="props.row.state === 'failed' ? 'Download again' : 'Download'"
-         @click="$parent.$emit('download', props.row)" />
+  <q-btn v-if="props.row.action === 'download'" flat dense round color="primary" icon="download"
+         @click="$parent.$emit('download', props.row)"><q-tooltip>{{
+           props.row.state === 'failed' ? 'Download again' : 'Download' }}</q-tooltip></q-btn>
   <q-btn v-if="props.row.action === 'register'" flat dense color="primary" icon="add"
          label="Register" @click="$parent.$emit('register', props.row)" />
 </q-td>
