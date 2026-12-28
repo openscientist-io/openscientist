@@ -8,7 +8,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from openscientist_launcher.config import DockerRuntime, LauncherConfig
+from openscientist_launcher.config import LauncherConfig
 from openscientist_launcher.datasets import DATASET_SLUG, MAX_DATASETS, source_path
 
 JOB_ID = re.compile(r"^[0-9a-f-]{36}$")
@@ -345,8 +345,6 @@ def _prior_jobs(body: dict[str, object], cfg: LauncherConfig, job_id: str) -> tu
         raise ValidationError("prior_jobs must be a list")
     if not raw:
         return ()
-    if not isinstance(cfg.runtime, DockerRuntime):
-        raise ValidationError("prior_jobs are mounted only by the Docker backend")
     if len(raw) > MAX_PRIOR_JOBS:
         raise ValidationError("prior_jobs exceeds the launcher's bound")
     exports = cfg.jobs_root / EXPORTS_DIR

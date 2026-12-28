@@ -8,9 +8,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from openscientist_launcher.config import KubernetesRuntime, LauncherConfig
+from openscientist_launcher.datasets import DATASETS_MOUNT
 from openscientist_launcher.templates import (
     FIREWALL_ENTRYPOINT,
     NET_ADMIN,
+    PRIOR_JOBS_MOUNT,
     RUN_HOME_MOUNT,
     agent_environment,
     agent_labels,
@@ -21,7 +23,13 @@ from openscientist_launcher.templates import (
     executor_name,
     job_mount,
 )
-from openscientist_launcher.validation import AgentLaunch, ExecRequest, job_data_dir
+from openscientist_launcher.validation import (
+    EXPORTS_DIR,
+    AgentLaunch,
+    DatasetMount,
+    ExecRequest,
+    job_data_dir,
+)
 
 #: The one container of every pod.
 CONTAINER = "run"
@@ -35,6 +43,7 @@ ENDED_PENDING_TIMEOUT = "pending_timeout"
 #: A path, which no label value can hold.
 RUN_HOME_ANNOTATION = "openscientist.run_home"
 _JOBS_VOLUME = "jobs"
+_DATASETS_VOLUME = "datasets"
 
 
 def _resources(memory_mib: int, cpu: float) -> dict[str, dict[str, str]]:
@@ -43,8 +52,38 @@ def _resources(memory_mib: int, cpu: float) -> dict[str, dict[str, str]]:
     return {"requests": quantities, "limits": dict(quantities)}
 
 
-def _claim_mount(path: str, sub_path: str, *, read_only: bool) -> dict[str, Any]:
-    return {"name": _JOBS_VOLUME, "mountPath": path, "subPath": sub_path, "readOnly": read_only}
+def _claim_mount(
+    path: str, sub_path: str, *, read_only: bool, volume: str = _JOBS_VOLUME
+) -> dict[str, Any]:
+    return {"name": volume, "mountPath": path, "subPath": sub_path, "readOnly": read_only}
+
+
+def _read_only_mounts(
+    runtime: KubernetesRuntime, datasets: tuple[DatasetMount, ...], prior_jobs: tuple[str, ...]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The volumes and mounts of a run's datasets and earlier jobs, each its own
+    read-only ``subPath`` and never the datasets root or ``.exports`` whole."""
+    mounts = [
+        _claim_mount(f"{PRIOR_JOBS_MOUNT}/{prior}", f"{EXPORTS_DIR}/{prior}", read_only=True)
+        for prior in prior_jobs
+    ]
+    if not datasets:
+        return [], mounts
+    assert runtime.datasets_claim is not None, "validation refuses datasets without a source"
+    volume = {
+        "name": _DATASETS_VOLUME,
+        "persistentVolumeClaim": {"claimName": runtime.datasets_claim, "readOnly": True},
+    }
+    mounts.extend(
+        _claim_mount(
+            f"{DATASETS_MOUNT}/{dataset.slug}",
+            dataset.key,
+            read_only=True,
+            volume=_DATASETS_VOLUME,
+        )
+        for dataset in datasets
+    )
+    return [volume], mounts
 
 
 def _memory_volumes(sizes: dict[str, str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -160,18 +199,21 @@ def agent_job(
         sub_path = launch.run_home.relative_to(cfg.jobs_root.resolve())
         mounts.append(_claim_mount(RUN_HOME_MOUNT, str(sub_path), read_only=False))
         annotations[RUN_HOME_ANNOTATION] = str(launch.run_home)
+    read_only_volumes, read_only_mounts = _read_only_mounts(
+        runtime, launch.datasets, launch.prior_jobs
+    )
     volumes, memory_mounts = _memory_volumes({"/tmp": "512Mi", "/home/agent": "512Mi"})
     container = {
         "name": CONTAINER,
         "image": cfg.agent_image,
         "envFrom": [{"secretRef": {"name": environment_secret_name}}],
-        "volumeMounts": [*mounts, *memory_mounts],
+        "volumeMounts": [*mounts, *read_only_mounts, *memory_mounts],
         "resources": _resources(launch.memory_mib, launch.cpu),
     }
     pod_spec = _pod_spec(
         runtime,
         container,
-        volumes,
+        [*read_only_volumes, *volumes],
         deadline_seconds=launch.lifetime_seconds,
         grace_seconds=AGENT_GRACE_SECONDS,
         host_aliases=host_aliases,
@@ -211,19 +253,20 @@ def executor_job(
     mounts = [_claim_mount(mount, req.job_id, read_only=False)]
     if job_data_dir(cfg.jobs_root / req.job_id) is not None:
         mounts.append(_claim_mount(f"{mount}/data", f"{req.job_id}/data", read_only=True))
+    read_only_volumes, read_only_mounts = _read_only_mounts(runtime, req.datasets, req.prior_jobs)
     volumes, memory_mounts = _memory_volumes({"/tmp": "1Gi", "/home/executor": "64Mi"})
     container = {
         "name": CONTAINER,
         "image": cfg.executor_image,
         "args": executor_command(cfg, req),
         "env": _environment(executor_firewall_environment(req)),
-        "volumeMounts": [*mounts, *memory_mounts],
+        "volumeMounts": [*mounts, *read_only_mounts, *memory_mounts],
         "resources": _resources(req.memory_mib, req.cpu),
     }
     pod_spec = _pod_spec(
         runtime,
         container,
-        volumes,
+        [*read_only_volumes, *volumes],
         deadline_seconds=req.timeout_seconds,
         # The Docker executor stops with SIGKILL.
         grace_seconds=0,

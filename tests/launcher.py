@@ -299,11 +299,11 @@ class KubernetesCluster:
                 time.sleep(1)
             api_call(self.core.delete_namespaced_pod, name, self.namespace)
 
-    def claim(self, jobs_root: Path) -> str:
-        """A claim bound to a hostPath volume of ``jobs_root``, which the
-        cluster's nodes see at the same path."""
+    def claim(self, root: Path, prefix: str = "jobs") -> str:
+        """A claim named ``<prefix>-<n>``, bound to a hostPath volume of
+        ``root``, which the cluster's nodes see at the same path."""
         number = next(self._claims)
-        claim = f"jobs-{number}"
+        claim = f"{prefix}-{number}"
         volume = f"{self.namespace}-{number}"
         api_call(
             self.core.create_persistent_volume,
@@ -314,7 +314,7 @@ class KubernetesCluster:
                     "accessModes": ["ReadWriteMany"],
                     "persistentVolumeReclaimPolicy": "Retain",
                     "storageClassName": "",
-                    "hostPath": {"path": str(jobs_root), "type": "Directory"},
+                    "hostPath": {"path": str(root), "type": "Directory"},
                     "claimRef": {"namespace": self.namespace, "name": claim},
                 },
             },
@@ -342,7 +342,7 @@ class KubernetesCluster:
             propagation_policy="Background",
         )
         api_call(self.core.delete_namespaced_persistent_volume_claim, claim, self.namespace)
-        volume = f"{self.namespace}-{claim.removeprefix('jobs-')}"
+        volume = f"{self.namespace}-{claim.rpartition('-')[2]}"
         api_call(self.core.delete_persistent_volume, volume)
 
     def launcher_env(
