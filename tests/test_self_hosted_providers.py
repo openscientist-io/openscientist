@@ -25,8 +25,8 @@ from openscientist.providers.base import (
 )
 from openscientist.providers.llamacpp import LlamaCppProvider
 from openscientist.providers.vllm import VllmProvider
+from openscientist.settings import get_settings
 
-_BASE_SETTINGS_PATH = "openscientist.providers.base.get_settings"
 _UNSET = object()
 
 
@@ -100,8 +100,7 @@ def _provider(
     spec: Spec, settings: SimpleNamespace | None = None
 ) -> Iterator[SelfHostedOpenAiWire]:
     """A constructed provider whose settings the base layer reads."""
-    with patch(_BASE_SETTINGS_PATH, return_value=settings or spec.settings()):
-        yield spec.cls()
+    yield spec.cls((settings or spec.settings()).provider)
 
 
 # --- family and identity --------------------------------------------------------
@@ -211,11 +210,8 @@ def test_validate_required_config_accepts_openscientist_model(spec: Spec) -> Non
 
 
 def test_construction_fails_without_a_model(spec: Spec) -> None:
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings(model=None)),
-        pytest.raises(ValueError, match="OPENSCIENTIST_MODEL"),
-    ):
-        spec.cls()
+    with pytest.raises(ValueError, match="OPENSCIENTIST_MODEL"):
+        spec.cls((spec.settings(model=None)).provider)
 
 
 def test_get_cost_info_reports_zero_self_hosted_spend(spec: Spec) -> None:
@@ -229,14 +225,14 @@ def test_get_cost_info_reports_zero_self_hosted_spend(spec: Spec) -> None:
 
 
 def test_get_provider_selects_the_provider(spec: Spec, monkeypatch: pytest.MonkeyPatch) -> None:
-    from openscientist.providers import get_provider
+    from openscientist.providers import provider_for
     from openscientist.settings import clear_settings_cache
 
     monkeypatch.setenv("OPENSCIENTIST_PROVIDER", spec.id)
     monkeypatch.setenv("OPENSCIENTIST_MODEL", spec.sample_model)
     clear_settings_cache()
     try:
-        assert isinstance(get_provider(), spec.cls)
+        assert isinstance(provider_for(get_settings().provider), spec.cls)
     finally:
         clear_settings_cache()
 
@@ -313,22 +309,16 @@ def test_omp_catalog_points_at_the_proxy_with_the_placeholder(
 
 
 def test_model_profile_override_wins_without_probing(spec: Spec) -> None:
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings(model_context_tokens=65536)),
-        patch.object(spec.cls, "_probe_context_tokens") as probe,
-    ):
-        profile = spec.cls().model_profile()
+    with patch.object(spec.cls, "_probe_context_tokens") as probe:
+        profile = spec.cls((spec.settings(model_context_tokens=65536)).provider).model_profile()
     assert profile.context_window_tokens == 65536
     probe.assert_not_called()
 
 
 def test_model_profile_uses_live_probe(spec: Spec, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(LLM_PROXY_URL_ENV, raising=False)
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings()),
-        patch.object(spec.cls, "_probe_context_tokens", return_value=40960) as probe,
-    ):
-        profile = spec.cls().model_profile()
+    with patch.object(spec.cls, "_probe_context_tokens", return_value=40960) as probe:
+        profile = spec.cls((spec.settings()).provider).model_profile()
     assert profile.id == spec.sample_model
     assert profile.context_window_tokens == 40960
     probe.assert_called_once_with(spec.default_base_url, spec.sample_model, None)
@@ -340,11 +330,8 @@ def test_model_profile_probes_through_the_proxy_when_air_gapped(
     """The proxied fallback probe targets the proxy with the job placeholder."""
     monkeypatch.setenv(LLM_PROXY_URL_ENV, "http://openscientist:8081")
     monkeypatch.setenv("OPENAI_API_KEY", "job-1.tok")
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings(api_key="k-secret")),
-        patch.object(spec.cls, "_probe_context_tokens", return_value=4096) as probe,
-    ):
-        spec.cls().model_profile()
+    with patch.object(spec.cls, "_probe_context_tokens", return_value=4096) as probe:
+        spec.cls((spec.settings(api_key="k-secret")).provider).model_profile()
     probe.assert_called_once_with("http://openscientist:8081", spec.sample_model, "job-1.tok")
 
 
@@ -353,11 +340,10 @@ def test_model_profile_probe_failure_logs_warning_and_defaults(
 ) -> None:
     monkeypatch.delenv(LLM_PROXY_URL_ENV, raising=False)
     with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings()),
         patch.object(spec.cls, "_probe_context_tokens", return_value=None),
         caplog.at_level(logging.WARNING, logger=spec.module),
     ):
-        profile = spec.cls().model_profile()
+        profile = spec.cls((spec.settings()).provider).model_profile()
     assert profile.context_window_tokens == models._DEFAULT_CONTEXT_TOKENS
     # The warning names the server so an operator knows which one failed to answer.
     assert any(
@@ -371,21 +357,15 @@ def test_model_profile_probe_failure_logs_warning_and_defaults(
 
 def test_probe_context_window_hits_the_direct_server(spec: Spec) -> None:
     """App-side resolution must hit the real server directly, not the proxy."""
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings(api_key="k-secret")),
-        patch.object(spec.cls, "_probe_context_tokens", return_value=8192) as probe,
-    ):
-        window = spec.cls().probe_context_window()
+    with patch.object(spec.cls, "_probe_context_tokens", return_value=8192) as probe:
+        window = spec.cls((spec.settings(api_key="k-secret")).provider).probe_context_window()
     assert window == 8192
     probe.assert_called_once_with(spec.default_base_url, spec.sample_model, "k-secret")
 
 
 def test_prelaunch_env_injects_the_probed_window(spec: Spec) -> None:
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings()),
-        patch.object(spec.cls, "_probe_context_tokens", return_value=40960),
-    ):
-        env = spec.cls().prelaunch_model_context_env()
+    with patch.object(spec.cls, "_probe_context_tokens", return_value=40960):
+        env = spec.cls((spec.settings()).provider).prelaunch_model_context_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "40960"}
 
 
@@ -393,19 +373,15 @@ def test_prelaunch_env_forwards_the_operator_pin(spec: Spec) -> None:
     """The pin is set in this process, but the container resolves the window on
     its own side, so returning nothing left it probing and silently taking the
     8192 fallback, the outcome pinning exists to prevent. Still no probe here."""
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings(model_context_tokens=1234)),
-        patch.object(spec.cls, "_probe_context_tokens") as probe,
-    ):
-        env = spec.cls().prelaunch_model_context_env()
+    with patch.object(spec.cls, "_probe_context_tokens") as probe:
+        env = spec.cls(
+            (spec.settings(model_context_tokens=1234)).provider
+        ).prelaunch_model_context_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "1234"}
     probe.assert_not_called()
 
 
 def test_prelaunch_env_is_empty_when_the_probe_fails(spec: Spec) -> None:
-    with (
-        patch(_BASE_SETTINGS_PATH, return_value=spec.settings()),
-        patch.object(spec.cls, "_probe_context_tokens", return_value=None),
-    ):
-        env = spec.cls().prelaunch_model_context_env()
+    with patch.object(spec.cls, "_probe_context_tokens", return_value=None):
+        env = spec.cls((spec.settings()).provider).prelaunch_model_context_env()
     assert env == {}

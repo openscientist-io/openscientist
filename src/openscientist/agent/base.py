@@ -374,8 +374,8 @@ class AbstractAgent[P: Provider](abc.ABC):
         return f"{base_system_prompt}\n\n{cls.chat_doc()}"
 
     @classmethod
-    def chat_model_override(cls) -> str | None:
-        """Per-run model override for in-page chat. Default: no override."""
+    def chat_model_override(cls, provider: Provider) -> str | None:
+        """Per-run model override for in-page chat on ``provider``. Default: no override."""
         return None
 
     #: The name of the harness home inside the job directory, or None. A

@@ -23,7 +23,7 @@ from openscientist.providers.pricing import (
     _LITELLM_PRICING_URL,
     estimate_cost_usd,
 )
-from openscientist.settings import get_settings
+from openscientist.settings import ProviderSettings
 
 _ENTRY = {
     "input_cost_per_token": 5e-6,
@@ -143,19 +143,16 @@ def test_fallback_pricing_carries_its_own_cache_rates() -> None:
     "provider_id",
     [p for p in provider_ids() if issubclass(provider_class(p), ClaudeCompatible)],
 )
-def test_every_provider_default_model_has_an_offline_price(
-    provider_id: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_every_provider_default_model_has_an_offline_price(provider_id: str) -> None:
     """A default that falls out of the table is priced at $0 whenever litellm cannot
     be reached, and a model missing from litellm is usually a retired one. Sonnet 4
     stayed the Anthropic default for months after its retirement."""
-    monkeypatch.delenv("OPENSCIENTIST_MODEL", raising=False)
-    get_settings.cache_clear()
     cls = provider_class(provider_id)
     # Built without __init__, which validates credentials this test does not need.
-    default = cls.__new__(cls).claude_model_name()  # type: ignore[attr-defined]
+    provider = cls.__new__(cls)
+    provider.settings = ProviderSettings.model_construct()
+    default = provider.claude_model_name()  # type: ignore[attr-defined]
     assert normalize_model_name(default) in _FALLBACK_PRICING, default
-    get_settings.cache_clear()
 
 
 @pytest.mark.network

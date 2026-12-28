@@ -94,7 +94,7 @@ def test_every_backend_resolves_to_its_agent() -> None:
 def test_every_provider_resolves_to_a_concrete_agent() -> None:
     concrete = _concrete_agent_classes()
     for provider_id in provider_ids():
-        agent_cls = agent_class_for_provider_id(provider_id)
+        agent_cls = agent_class_for_provider_id(provider_id, "auto")
         assert agent_cls in concrete, provider_id
 
 

@@ -12,7 +12,7 @@ from google.auth.credentials import Credentials
 
 from openscientist.providers.base import AirgapEgress
 from openscientist.providers.vertex import GoogleAdcSigning, VertexProvider, adc_signing_for
-from openscientist.settings import clear_settings_cache
+from openscientist.settings import clear_settings_cache, get_settings
 
 
 def _utcnow_naive() -> datetime:
@@ -162,7 +162,7 @@ class TestVertexUpstream:
             },
         ):
             clear_settings_cache()
-            upstream = VertexProvider().llm_upstream()
+            upstream = VertexProvider(get_settings().provider).llm_upstream()
         assert upstream is not None
         assert upstream.base_url == "https://us-east5-aiplatform.googleapis.com/v1"
         assert isinstance(upstream.signing, GoogleAdcSigning)
@@ -183,20 +183,20 @@ class TestVertexUpstream:
             },
         ):
             clear_settings_cache()
-            return VertexProvider()
+            return VertexProvider(get_settings().provider)
 
     def test_llm_upstream_is_none_without_credentials(self, tmp_path: Path) -> None:
         provider = self._valid_provider(tmp_path)
         settings = _mock_settings(str(tmp_path / "sa.json"))
         settings.provider.google_application_credentials = None
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            assert provider.llm_upstream() is None
+        provider.settings = (settings).provider
+        assert provider.llm_upstream() is None
 
     def test_llm_upstream_is_none_without_a_region(self, tmp_path: Path) -> None:
         provider = self._valid_provider(tmp_path)
         settings = _mock_settings(str(tmp_path / "sa.json"), region=None)
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            assert provider.llm_upstream() is None
+        provider.settings = (settings).provider
+        assert provider.llm_upstream() is None
 
 
 class TestVertexProviderValidation:
@@ -216,7 +216,7 @@ class TestVertexProviderValidation:
             },
         ):
             clear_settings_cache()
-            provider = VertexProvider()
+            provider = VertexProvider(get_settings().provider)
             assert "vertex" in provider.display_name.lower()
 
     def test_airgap_egress_is_the_proxy(self, tmp_path):
@@ -233,7 +233,7 @@ class TestVertexProviderValidation:
             },
         ):
             clear_settings_cache()
-            posture = VertexProvider().airgap_egress()
+            posture = VertexProvider(get_settings().provider).airgap_egress()
         # An air-gapped Vertex job reaches only the proxy, which signs.
         assert posture.mode is AirgapEgress.PROXY
 
@@ -250,7 +250,7 @@ class TestVertexProviderValidation:
         ):
             clear_settings_cache()
             with pytest.raises(ValueError, match="not found"):
-                VertexProvider()
+                VertexProvider(get_settings().provider)
 
     def test_missing_project_id_raises(self):
         from unittest.mock import MagicMock
@@ -265,11 +265,10 @@ class TestVertexProviderValidation:
         mock_settings.provider.vertex_region_claude_4_5_haiku = None
 
         with (
-            patch("openscientist.providers.vertex.get_settings", return_value=mock_settings),
             patch("os.path.exists", return_value=True),
             pytest.raises(ValueError, match="ANTHROPIC_VERTEX_PROJECT_ID"),
         ):
-            VertexProvider()
+            VertexProvider((mock_settings).provider)
 
     def test_missing_credentials_raises(self):
         from unittest.mock import MagicMock
@@ -283,14 +282,8 @@ class TestVertexProviderValidation:
         mock_settings.provider.vertex_region_claude_4_5_sonnet = None
         mock_settings.provider.vertex_region_claude_4_5_haiku = None
 
-        with (
-            patch("openscientist.providers.vertex.get_settings", return_value=mock_settings),
-            pytest.raises(
-                ValueError,
-                match="GOOGLE_APPLICATION_CREDENTIALS",
-            ),
-        ):
-            VertexProvider()
+        with pytest.raises(ValueError, match="GOOGLE_APPLICATION_CREDENTIALS"):
+            VertexProvider((mock_settings).provider)
 
     def test_credentials_file_not_found_raises(self):
         with patch.dict(
@@ -305,7 +298,7 @@ class TestVertexProviderValidation:
         ):
             clear_settings_cache()
             with pytest.raises(ValueError, match="not found"):
-                VertexProvider()
+                VertexProvider(get_settings().provider)
 
     def test_optional_warnings_missing_model(self):
         from unittest.mock import MagicMock
@@ -319,12 +312,9 @@ class TestVertexProviderValidation:
         mock_settings.provider.vertex_region_claude_4_5_sonnet = None
         mock_settings.provider.vertex_region_claude_4_5_haiku = None
 
-        with (
-            patch("openscientist.providers.vertex.get_settings", return_value=mock_settings),
-            patch("os.path.exists", return_value=True),
-        ):
+        with patch("os.path.exists", return_value=True):
             # Should not raise — optional warnings don't prevent init
-            provider = VertexProvider()
+            provider = VertexProvider((mock_settings).provider)
             assert provider.display_name == "Vertex AI"
 
 
@@ -345,7 +335,7 @@ class TestVertexSetupEnvironment:
             },
         ):
             clear_settings_cache()
-            provider = VertexProvider()
+            provider = VertexProvider(get_settings().provider)
             provider.setup_environment()  # should just log, not raise
 
     def test_setup_clears_conflicting_vars(self, tmp_path):
@@ -364,7 +354,7 @@ class TestVertexSetupEnvironment:
             },
         ):
             clear_settings_cache()
-            provider = VertexProvider()
+            provider = VertexProvider(get_settings().provider)
             provider.setup_environment()
             assert "CLAUDE_CODE_USE_BEDROCK" not in os.environ
             assert "ANTHROPIC_API_KEY" not in os.environ
@@ -401,13 +391,11 @@ class TestVertexClaudeCompatible:
 
     def test_id_is_vertex(self, tmp_path: Path) -> None:
         settings = _mock_settings(self._creds_file(tmp_path))
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            assert VertexProvider().id == "vertex"
+        assert VertexProvider((settings).provider).id == "vertex"
 
     def test_display_name_is_vertex_ai(self, tmp_path: Path) -> None:
         settings = _mock_settings(self._creds_file(tmp_path))
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            assert VertexProvider().display_name == "Vertex AI"
+        assert VertexProvider((settings).provider).display_name == "Vertex AI"
 
     def test_is_claude_compatible_and_provider(self, tmp_path: Path) -> None:
         from openscientist.providers.base import (
@@ -417,8 +405,7 @@ class TestVertexClaudeCompatible:
         )
 
         settings = _mock_settings(self._creds_file(tmp_path))
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            provider = VertexProvider()
+        provider = VertexProvider((settings).provider)
         assert isinstance(provider, Provider)
         assert isinstance(provider, ClaudeCompatible)
         assert not isinstance(provider, CodexCompatible)
@@ -439,8 +426,7 @@ class TestVertexClaudeCompatible:
     def test_claude_sdk_env_full_config(self, tmp_path: Path) -> None:
         creds = self._creds_file(tmp_path)
         settings = _mock_settings(creds)
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            env = VertexProvider().claude_sdk_env()
+        env = VertexProvider((settings).provider).claude_sdk_env()
         assert env == {
             "CLAUDE_CODE_USE_VERTEX": "1",
             "ANTHROPIC_VERTEX_PROJECT_ID": "proj-123",
@@ -456,8 +442,7 @@ class TestVertexClaudeCompatible:
     def test_claude_sdk_env_omits_unset_optional_regions(self, tmp_path: Path) -> None:
         creds = self._creds_file(tmp_path)
         settings = _mock_settings(creds, sonnet=None, haiku=None)
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            env = VertexProvider().claude_sdk_env()
+        env = VertexProvider((settings).provider).claude_sdk_env()
         assert env["CLAUDE_CODE_USE_VERTEX"] == "1"
         assert "VERTEX_REGION_CLAUDE_4_5_SONNET" not in env
         assert "VERTEX_REGION_CLAUDE_4_5_HAIKU" not in env
@@ -469,8 +454,7 @@ class TestVertexClaudeCompatible:
     ) -> None:
         settings = _mock_settings(self._creds_file(tmp_path), region=region)
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "job-placeholder")
-        with patch("openscientist.providers.vertex.get_settings", return_value=settings):
-            env = VertexProvider().harness_env(proxy="http://web:8080/llm/v1")
+        env = VertexProvider((settings).provider).harness_env(proxy="http://web:8080/llm/v1")
         assert env == {
             "GOOGLE_CLOUD_ACCESS_TOKEN": "job-placeholder",
             "GOOGLE_CLOUD_PROJECT": "proj-123",
@@ -479,11 +463,7 @@ class TestVertexClaudeCompatible:
 
     def test_claude_model_name_uses_configured_model(self, tmp_path: Path) -> None:
         settings = _mock_settings(self._creds_file(tmp_path), model="claude-custom")
-        with (
-            patch("openscientist.providers.vertex.get_settings", return_value=settings),
-            patch("openscientist.providers.base.get_settings", return_value=settings),
-        ):
-            assert VertexProvider().claude_model_name() == "claude-custom"
+        assert VertexProvider((settings).provider).claude_model_name() == "claude-custom"
 
 
 class TestVertexContainerContext:
@@ -522,7 +502,7 @@ class TestVertexHarness:
             },
         ):
             clear_settings_cache()
-            return VertexProvider()
+            return VertexProvider(get_settings().provider)
 
     def test_the_harness_carries_the_run_placeholder(self, tmp_path: Path, monkeypatch) -> None:
         provider = self._provider(tmp_path)
@@ -561,7 +541,9 @@ class TestVertexOmpCatalog:
             },
         ):
             clear_settings_cache()
-            catalog = VertexProvider().omp_model_catalog(context_window=128000)
+            catalog = VertexProvider(get_settings().provider).omp_model_catalog(
+                context_window=128000
+            )
         assert catalog is not None
         entry = catalog["providers"]["google-vertex"]
         assert entry["baseUrl"] == (
@@ -597,7 +579,10 @@ class TestVertexOmpCatalog:
             },
         ):
             clear_settings_cache()
-            assert VertexProvider().omp_model_catalog(context_window=128000) is None
+            assert (
+                VertexProvider(get_settings().provider).omp_model_catalog(context_window=128000)
+                is None
+            )
 
 
 class TestVertexCostInfo:
@@ -610,11 +595,10 @@ class TestVertexCostInfo:
         bq_client = MagicMock()
         bq_client.query.side_effect = RuntimeError("billing export table not found")
         with (
-            patch("openscientist.providers.vertex.get_settings", return_value=settings),
             patch("google.oauth2.service_account.Credentials.from_service_account_file"),
             patch("google.cloud.bigquery.Client", return_value=bq_client),
         ):
-            info = VertexProvider().get_cost_info(lookback_hours=6)
+            info = VertexProvider((settings).provider).get_cost_info(lookback_hours=6)
 
         assert info.month_spend_usd is None
         assert info.recent_spend_usd is None

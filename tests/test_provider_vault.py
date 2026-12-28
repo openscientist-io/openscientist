@@ -515,20 +515,20 @@ class TestUnwritableVault:
         monkeypatch.setenv("OPENSCIENTIST_PROVIDER", provider_id)
         monkeypatch.setenv("OMP_AUTH_HOST_PATH", str(vault_dir))
         from openscientist.providers import provider_class
-        from openscientist.settings import clear_settings_cache
+        from openscientist.settings import clear_settings_cache, get_settings
 
         clear_settings_cache()
         try:
             vault_dir.chmod(0o500)
             with caplog.at_level(logging.WARNING):
-                provider_class(provider_id)()
+                provider_class(provider_id)(get_settings().provider)
             assert "the omp vault dir" in caplog.text
             assert "not writable by the web" in caplog.text
             caplog.clear()
             vault_dir.chmod(0o755)
             (vault_dir / "agent.db").chmod(0o444)
             with caplog.at_level(logging.WARNING):
-                provider_class(provider_id)()
+                provider_class(provider_id)(get_settings().provider)
             assert "agent.db" in caplog.text
             assert "not writable by the web" in caplog.text
         finally:

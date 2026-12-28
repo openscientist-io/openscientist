@@ -20,7 +20,7 @@ from openscientist.providers.base import (
     env_from_pairs,
     month_start,
 )
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 from ._env_cleanup import VERTEX_PROVIDER_ENV_VARS, clear_empty_env_vars
 
@@ -130,9 +130,6 @@ class BedrockProvider(ClaudeCompatible):
             "inference-profile ARN)",
         )
 
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
-
     @classmethod
     def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
         errors = []
@@ -198,12 +195,12 @@ class BedrockProvider(ClaudeCompatible):
 
     def claude_sdk_env(self) -> dict[str, str]:
         """Bedrock routing env for the claude-agent-sdk CLI (its container env)."""
-        return type(self).container_env(get_settings().provider)
+        return type(self).container_env(self.settings)
 
     def llm_upstream(self) -> LlmUpstream | None:
         """The proxy's Bedrock upstream: the web signs (SigV4) or injects the
         bearer, and the request goes to the region's bedrock-runtime host."""
-        p = get_settings().provider
+        p = self.settings
         if not p.aws_region:
             return None
         if p.aws_bearer_token_bedrock:
@@ -219,7 +216,7 @@ class BedrockProvider(ClaudeCompatible):
 
         Claude Code sends the placeholder as a bearer, and the proxy signs it
         with the web's AWS credential (SigV4) or injects the real bearer."""
-        p = get_settings().provider
+        p = self.settings
         if not p.aws_region:
             return {}
         if p.aws_bearer_token_bedrock:
@@ -258,12 +255,11 @@ class BedrockProvider(ClaudeCompatible):
 
     def _validate_optional_config(self) -> list[str]:
         warnings = []
-        settings = get_settings()
 
-        if not settings.provider.model:
+        if not self.settings.model:
             warnings.append("OPENSCIENTIST_MODEL not set (will use us.anthropic.claude-sonnet-5-5)")
 
-        if not settings.provider.anthropic_small_fast_model:
+        if not self.settings.anthropic_small_fast_model:
             warnings.append(
                 "ANTHROPIC_SMALL_FAST_MODEL not set (will use us.anthropic.claude-haiku-4-5-20251001-v1:0)"
             )
@@ -299,8 +295,7 @@ class BedrockProvider(ClaudeCompatible):
         try:
             import boto3  # type: ignore[import-untyped]
 
-            settings = get_settings()
-            ce_client = boto3.client("ce", region_name=settings.provider.aws_region or "us-east-1")
+            ce_client = boto3.client("ce", region_name=self.settings.aws_region or "us-east-1")
 
             # Cost Explorer takes dates and leaves the End day out
             end_date = now.strftime("%Y-%m-%d")
@@ -338,7 +333,6 @@ class BedrockProvider(ClaudeCompatible):
             recent_spend = None
             data_lag_note = f"Cost data unavailable: {e}"
 
-        settings = get_settings()
         return CostInfo(
             provider_name="AWS Bedrock",
             month_spend_usd=month_spend,
@@ -346,5 +340,5 @@ class BedrockProvider(ClaudeCompatible):
             recent_period_hours=lookback_hours,
             last_updated=now,
             data_lag_note=data_lag_note,
-            metadata={"region": settings.provider.aws_region},
+            metadata={"region": self.settings.aws_region},
         )

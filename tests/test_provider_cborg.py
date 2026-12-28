@@ -9,7 +9,7 @@ import requests
 
 from openscientist.providers.base import AirgapEgress
 from openscientist.providers.cborg import CborgProvider
-from openscientist.settings import clear_settings_cache
+from openscientist.settings import clear_settings_cache, get_settings
 
 
 class TestCborgProviderValidation:
@@ -25,7 +25,7 @@ class TestCborgProviderValidation:
             },
         ):
             clear_settings_cache()
-            provider = CborgProvider()
+            provider = CborgProvider(get_settings().provider)
             assert provider.display_name == "CBORG"
 
     def test_missing_token_raises(self):
@@ -34,14 +34,8 @@ class TestCborgProviderValidation:
         mock_settings.provider.anthropic_auth_token = None
         mock_settings.provider.anthropic_base_url = "https://api.cborg.lbl.gov"
         mock_settings.provider.model = "claude-sonnet-4-6"
-        with (
-            patch("openscientist.providers.cborg.get_settings", return_value=mock_settings),
-            pytest.raises(
-                ValueError,
-                match="ANTHROPIC_AUTH_TOKEN",
-            ),
-        ):
-            CborgProvider()
+        with pytest.raises(ValueError, match="ANTHROPIC_AUTH_TOKEN"):
+            CborgProvider((mock_settings).provider)
 
     def test_missing_base_url_raises(self):
         # Mock get_settings so .env file values don't leak in
@@ -49,14 +43,8 @@ class TestCborgProviderValidation:
         mock_settings.provider.anthropic_auth_token = "tok"
         mock_settings.provider.anthropic_base_url = None
         mock_settings.provider.model = "claude-sonnet-4-6"
-        with (
-            patch("openscientist.providers.cborg.get_settings", return_value=mock_settings),
-            pytest.raises(
-                ValueError,
-                match="ANTHROPIC_BASE_URL",
-            ),
-        ):
-            CborgProvider()
+        with pytest.raises(ValueError, match="ANTHROPIC_BASE_URL"):
+            CborgProvider((mock_settings).provider)
 
 
 class TestCborgSetupEnvironment:
@@ -72,7 +60,7 @@ class TestCborgSetupEnvironment:
             },
         ):
             clear_settings_cache()
-            provider = CborgProvider()
+            provider = CborgProvider(get_settings().provider)
             provider.setup_environment()  # should just log
 
 
@@ -107,7 +95,7 @@ class TestCborgGetCostInfo:
 
             mock_get.side_effect = [key_resp, month_response, activity_resp]
 
-            provider = CborgProvider()
+            provider = CborgProvider(get_settings().provider)
             cost = provider.get_cost_info(lookback_hours=24)
 
             assert cost.provider_name == "CBORG"
@@ -141,7 +129,7 @@ class TestCborgGetCostInfo:
 
             mock_get.side_effect = [key_resp, activity_resp]
 
-            provider = CborgProvider()
+            provider = CborgProvider(get_settings().provider)
             cost = provider.get_cost_info()
 
             assert cost.month_spend_usd is None
@@ -171,7 +159,7 @@ class TestCborgGetCostInfo:
 
             mock_get.side_effect = [key_resp, activity_resp, activity_resp]
 
-            provider = CborgProvider()
+            provider = CborgProvider(get_settings().provider)
             cost = provider.get_cost_info()
 
             assert cost.budget_limit_usd is None
@@ -195,12 +183,10 @@ class TestCborgClaudeCompatible:
     """Tests for the ClaudeCompatible family methods."""
 
     def test_id_is_cborg(self) -> None:
-        with patch("openscientist.providers.cborg.get_settings", return_value=_mock_settings()):
-            assert CborgProvider().id == "cborg"
+        assert CborgProvider((_mock_settings()).provider).id == "cborg"
 
     def test_display_name_is_cborg(self) -> None:
-        with patch("openscientist.providers.cborg.get_settings", return_value=_mock_settings()):
-            assert CborgProvider().display_name == "CBORG"
+        assert CborgProvider((_mock_settings()).provider).display_name == "CBORG"
 
     def test_is_claude_compatible_and_provider(self) -> None:
         from openscientist.providers.base import (
@@ -209,8 +195,7 @@ class TestCborgClaudeCompatible:
             Provider,
         )
 
-        with patch("openscientist.providers.cborg.get_settings", return_value=_mock_settings()):
-            provider = CborgProvider()
+        provider = CborgProvider((_mock_settings()).provider)
         assert isinstance(provider, Provider)
         assert isinstance(provider, ClaudeCompatible)
         assert not isinstance(provider, CodexCompatible)
@@ -228,31 +213,22 @@ class TestCborgClaudeCompatible:
 
     def test_claude_sdk_env_returns_token_and_base_url(self) -> None:
         settings = _mock_settings(token="tok-123", base_url="https://api.cborg.lbl.gov")
-        with patch("openscientist.providers.cborg.get_settings", return_value=settings):
-            provider = CborgProvider()
-            assert provider.claude_sdk_env() == {
-                "ANTHROPIC_AUTH_TOKEN": "tok-123",
-                "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
-            }
+        provider = CborgProvider((settings).provider)
+        assert provider.claude_sdk_env() == {
+            "ANTHROPIC_AUTH_TOKEN": "tok-123",
+            "ANTHROPIC_BASE_URL": "https://api.cborg.lbl.gov",
+        }
 
     def test_claude_sdk_env_omits_unset_keys(self) -> None:
         # Construct valid, then re-point settings so base_url is unset.
-        with patch("openscientist.providers.cborg.get_settings", return_value=_mock_settings()):
-            provider = CborgProvider()
-        with patch(
-            "openscientist.providers.cborg.get_settings",
-            return_value=_mock_settings(token="only-token", base_url=None),
-        ):
-            env = provider.claude_sdk_env()
+        provider = CborgProvider((_mock_settings()).provider)
+        provider.settings = (_mock_settings(token="only-token", base_url=None)).provider
+        env = provider.claude_sdk_env()
         assert env == {"ANTHROPIC_AUTH_TOKEN": "only-token"}
 
     def test_claude_model_name_uses_configured_model(self) -> None:
         settings = _mock_settings(model="claude-custom-model")
-        with (
-            patch("openscientist.providers.cborg.get_settings", return_value=settings),
-            patch("openscientist.providers.base.get_settings", return_value=settings),
-        ):
-            assert CborgProvider().claude_model_name() == "claude-custom-model"
+        assert CborgProvider((settings).provider).claude_model_name() == "claude-custom-model"
 
 
 def test_airgap_posture_is_unsupported_without_credentials() -> None:

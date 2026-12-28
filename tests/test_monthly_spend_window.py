@@ -22,7 +22,7 @@ from openscientist.providers.base import month_start
 from openscientist.providers.bedrock import BedrockProvider
 from openscientist.providers.cborg import CborgProvider
 from openscientist.providers.vertex import VertexProvider
-from openscientist.settings import clear_settings_cache
+from openscientist.settings import clear_settings_cache, get_settings
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 
 PRICED_MODEL = "claude-sonnet-4-6"
@@ -88,7 +88,7 @@ async def test_last_months_spend_does_not_count_toward_this_months_limit(
     await _cost(test_engine, job_id, 100.0, this_month - timedelta(hours=1))
     await _cost(test_engine, job_id, 3.0, this_month + timedelta(minutes=1))
 
-    with patch.object(budget, "get_provider", return_value=_no_billing()):
+    with patch.object(budget, "provider_for", return_value=_no_billing()):
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=month_before + 50.0)
         allowed = await budget.check_budget(provider_id="anthropic")
         await set_admin_settings_row(test_engine, max_project_spend_month_usd=month_before + 2.0)
@@ -149,7 +149,7 @@ def test_bedrock_bills_from_the_start_of_the_month(
         patch("openscientist.providers.bedrock.datetime", _FrozenDatetime),
         patch("boto3.client", return_value=client),
     ):
-        info = BedrockProvider().get_cost_info(lookback_hours=24)
+        info = BedrockProvider(get_settings().provider).get_cost_info(lookback_hours=24)
     clear_settings_cache()
 
     assert info.month_spend_usd == month_spend
@@ -179,7 +179,7 @@ def test_cborg_counts_the_month_from_daily_activity_since_the_first(
         return response
 
     with patch("openscientist.providers.cborg.requests.get", side_effect=get):
-        info = CborgProvider().get_cost_info(lookback_hours=24)
+        info = CborgProvider(get_settings().provider).get_cost_info(lookback_hours=24)
     clear_settings_cache()
 
     assert info.month_spend_usd == 5.5
@@ -202,11 +202,10 @@ def test_vertex_sums_the_billing_export_from_the_start_of_the_month(tmp_path: Pa
         SimpleNamespace(month_cost=12.0, recent_cost=2.0)
     ]
     with (
-        patch("openscientist.providers.vertex.get_settings", return_value=settings),
         patch("google.oauth2.service_account.Credentials.from_service_account_file"),
         patch("google.cloud.bigquery.Client", return_value=bq_client),
     ):
-        info = VertexProvider().get_cost_info(lookback_hours=6)
+        info = VertexProvider((settings).provider).get_cost_info(lookback_hours=6)
 
     month_query = bq_client.query.call_args_list[0].args[0]
     expected = month_start(info.last_updated).isoformat()

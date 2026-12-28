@@ -116,7 +116,7 @@ async def test_a_launch_reads_the_rows_limits_timeout_and_airgap(
     _provider.prelaunch_routing_error.return_value = None
     with (
         patch("openscientist.job_container.runner.get_settings", return_value=_launcher_settings()),
-        patch("openscientist.job_container.runner.get_provider", return_value=_provider),
+        patch("openscientist.job_container.runner.provider_for", return_value=_provider),
         patch("openscientist.job_container.runner.open_agent_login", return_value=_LOGIN) as opened,
         patch(
             "openscientist.agent.factory.agent_class_for_provider_id",
@@ -347,7 +347,7 @@ async def test_a_budget_check_honours_the_rows_limits(
     )
     provider = SimpleNamespace(id="stub", get_cost_info=lambda lookback_hours=24: cost)
 
-    with patch("openscientist.budget.get_provider", return_value=provider):
+    with patch("openscientist.budget.provider_for", return_value=provider):
         await set_admin_settings_row(
             test_engine,
             max_project_spend_month_usd=500.0,

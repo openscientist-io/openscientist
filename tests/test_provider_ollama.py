@@ -10,6 +10,7 @@ import pytest
 from openscientist.agent.factory import agent_class_for_provider_id
 from openscientist.agent.omp_agent import OmpAgent
 from openscientist.providers.ollama import OllamaProvider
+from openscientist.settings import get_settings
 
 
 def _settings(
@@ -38,60 +39,48 @@ def _resp(payload: dict) -> object:
 
 
 def test_omp_drives_ollama_and_codex_refuses_it() -> None:
-    with patch("openscientist.agent.factory._resolve_harness", return_value="auto"):
-        assert agent_class_for_provider_id("ollama") is OmpAgent
-    with (
-        patch("openscientist.agent.factory._resolve_harness", return_value="codex"),
-        pytest.raises(ValueError, match="requires an OpenAI-compatible"),
-    ):
-        agent_class_for_provider_id("ollama")
+    assert agent_class_for_provider_id("ollama", "auto") is OmpAgent
+    with pytest.raises(ValueError, match="requires an OpenAI-compatible"):
+        agent_class_for_provider_id("ollama", "codex")
 
 
 def test_identity() -> None:
-    with patch("openscientist.providers.ollama.get_settings", return_value=_settings()):
-        p = OllamaProvider()
-        assert p.id == "ollama"
-        assert p.display_name == "Ollama (local)"
+    p = OllamaProvider((_settings()).provider)
+    assert p.id == "ollama"
+    assert p.display_name == "Ollama (local)"
 
 
 def test_model_name_falls_back_to_the_provider_default() -> None:
-    with patch(
-        "openscientist.providers.ollama.get_settings",
-        return_value=_settings(model=None),
-    ):
-        assert OllamaProvider().effective_model_name() == "gpt-oss:20b"
+    assert OllamaProvider((_settings(model=None)).provider).effective_model_name() == "gpt-oss:20b"
 
 
 def test_model_override_wins() -> None:
-    with patch(
-        "openscientist.providers.ollama.get_settings",
-        return_value=_settings(model="qwen2.5-coder:32b"),
-    ):
-        assert OllamaProvider().effective_model_name() == "qwen2.5-coder:32b"
+    assert (
+        OllamaProvider((_settings(model="qwen2.5-coder:32b")).provider).effective_model_name()
+        == "qwen2.5-coder:32b"
+    )
 
 
 def test_validate_required_config_is_empty() -> None:
     """Local and keyless: nothing the operator must supply for construction."""
-    with patch("openscientist.providers.ollama.get_settings", return_value=_settings()):
-        assert OllamaProvider().validate_required_config() == []
+    assert OllamaProvider((_settings()).provider).validate_required_config() == []
 
 
 def test_get_cost_info_reports_zero_local_spend() -> None:
-    with patch("openscientist.providers.ollama.get_settings", return_value=_settings()):
-        info = OllamaProvider().get_cost_info()
+    info = OllamaProvider((_settings()).provider).get_cost_info()
     assert info.month_spend_usd == 0.0
     assert info.recent_spend_usd == 0.0
 
 
 def test_get_provider_selects_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
     """`provider_id="ollama"` resolves to OllamaProvider via the factory."""
-    from openscientist.providers import get_provider
+    from openscientist.providers import provider_for
     from openscientist.settings import clear_settings_cache
 
     monkeypatch.setenv("OPENSCIENTIST_PROVIDER", "ollama")
     clear_settings_cache()
     try:
-        assert isinstance(get_provider(), OllamaProvider)
+        assert isinstance(provider_for(get_settings().provider), OllamaProvider)
     finally:
         clear_settings_cache()
 
@@ -155,26 +144,17 @@ def test_probe_returns_none_on_connection_error() -> None:
 
 
 def test_model_profile_override_wins_without_probing() -> None:
-    with (
-        patch(
-            "openscientist.providers.ollama.get_settings",
-            return_value=_settings(model_context_tokens=65536),
-        ),
-        patch("openscientist.providers.ollama._probe_ollama_context_tokens") as probe,
-    ):
-        profile = OllamaProvider().model_profile()
+    with patch("openscientist.providers.ollama._probe_ollama_context_tokens") as probe:
+        profile = OllamaProvider((_settings(model_context_tokens=65536)).provider).model_profile()
     assert profile.context_window_tokens == 65536
     probe.assert_not_called()
 
 
 def test_model_profile_uses_live_probe() -> None:
-    with (
-        patch("openscientist.providers.ollama.get_settings", return_value=_settings()),
-        patch(
-            "openscientist.providers.ollama._probe_ollama_context_tokens", return_value=131072
-        ) as probe,
-    ):
-        profile = OllamaProvider().model_profile()
+    with patch(
+        "openscientist.providers.ollama._probe_ollama_context_tokens", return_value=131072
+    ) as probe:
+        profile = OllamaProvider((_settings()).provider).model_profile()
     assert profile.id == "gpt-oss:20b"
     assert profile.context_window_tokens == 131072
     probe.assert_called_once_with("http://localhost:11434/v1", "gpt-oss:20b")
@@ -186,11 +166,10 @@ def test_model_profile_probe_failure_logs_warning_and_defaults(caplog) -> None:
     from openscientist import models
 
     with (
-        patch("openscientist.providers.ollama.get_settings", return_value=_settings()),
         patch("openscientist.providers.ollama._probe_ollama_context_tokens", return_value=None),
         caplog.at_level(logging.WARNING, logger="openscientist.providers.ollama"),
     ):
-        profile = OllamaProvider().model_profile()
+        profile = OllamaProvider((_settings()).provider).model_profile()
     assert profile.context_window_tokens == models._DEFAULT_CONTEXT_TOKENS
     assert any("Could not probe" in r.message for r in caplog.records)
 
@@ -202,11 +181,8 @@ def test_probe_context_window_hits_the_direct_server() -> None:
     """App-side resolution probes ollama_base_url directly, not through the proxy."""
     from openscientist.providers import ollama as ollama_mod
 
-    with (
-        patch("openscientist.providers.ollama.get_settings", return_value=_settings()),
-        patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=8192) as probe,
-    ):
-        window = OllamaProvider().probe_context_window()
+    with patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=8192) as probe:
+        window = OllamaProvider((_settings()).provider).probe_context_window()
     assert window == 8192
     probe.assert_called_once_with("http://localhost:11434/v1", "gpt-oss:20b")
 
@@ -215,12 +191,8 @@ def test_prelaunch_env_injects_the_probed_window() -> None:
     from openscientist.providers import ollama as ollama_mod
 
     s = _settings()
-    with (
-        patch("openscientist.providers.ollama.get_settings", return_value=s),
-        patch("openscientist.providers.base.get_settings", return_value=s),
-        patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=40960),
-    ):
-        env = OllamaProvider().prelaunch_model_context_env()
+    with patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=40960):
+        env = OllamaProvider((s).provider).prelaunch_model_context_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "40960"}
 
 
@@ -228,11 +200,8 @@ def test_prelaunch_env_forwards_the_operator_pin() -> None:
     from openscientist.providers import ollama as ollama_mod
 
     s = _settings(model_context_tokens=1234)
-    with (
-        patch("openscientist.providers.base.get_settings", return_value=s),
-        patch.object(ollama_mod, "_probe_ollama_context_tokens") as probe,
-    ):
-        env = OllamaProvider().prelaunch_model_context_env()
+    with patch.object(ollama_mod, "_probe_ollama_context_tokens") as probe:
+        env = OllamaProvider((s).provider).prelaunch_model_context_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "1234"}
     probe.assert_not_called()
 
@@ -241,10 +210,6 @@ def test_prelaunch_env_is_empty_when_the_probe_fails() -> None:
     from openscientist.providers import ollama as ollama_mod
 
     s = _settings()
-    with (
-        patch("openscientist.providers.ollama.get_settings", return_value=s),
-        patch("openscientist.providers.base.get_settings", return_value=s),
-        patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=None),
-    ):
-        env = OllamaProvider().prelaunch_model_context_env()
+    with patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=None):
+        env = OllamaProvider((s).provider).prelaunch_model_context_env()
     assert env == {}

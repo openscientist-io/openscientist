@@ -629,7 +629,7 @@ class TestJobManagerCreationSafety:
         budget_mod._billed = None
         budget_mod._billed_at = 0.0
         with (
-            patch("openscientist.budget.get_provider", return_value=provider),
+            patch("openscientist.budget.provider_for", return_value=provider),
             patch("openscientist.job_manager.get_settings") as mock_settings,
         ):
             mock_settings.return_value.provider = SimpleNamespace(
@@ -668,7 +668,7 @@ class TestJobManagerCreationSafety:
             job_dir=tmp_path,
         )
         with (
-            patch("openscientist.job_manager.get_provider", return_value=default_provider),
+            patch("openscientist.job_manager.provider_for", return_value=default_provider),
             patch("openscientist.job_manager.get_settings", return_value=settings),
             pytest.raises(BudgetExceededError, match="no-such-model-12345"),
         ):
@@ -831,7 +831,7 @@ class TestJobManagerSummary:
                 new_callable=AsyncMock,
                 return_value=(0, 0),
             ),
-            patch("openscientist.job_manager.get_provider", return_value=fake_provider),
+            patch("openscientist.job_manager.provider_for", return_value=fake_provider),
         ):
             summary = await manager.get_job_summary()
 
@@ -948,21 +948,21 @@ class TestEffectiveModel:
         from openscientist.job_manager import _effective_model
         from tests.helpers import StubCodexProvider
 
-        with patch("openscientist.job_manager.get_provider", return_value=StubCodexProvider()):
+        with patch("openscientist.job_manager.provider_for", return_value=StubCodexProvider()):
             assert _effective_model(self._settings()) == "stub-codex-model"
 
     def test_claude_provider_model_resolved_when_unset(self) -> None:
         from openscientist.job_manager import _effective_model
         from tests.helpers import StubClaudeProvider
 
-        with patch("openscientist.job_manager.get_provider", return_value=StubClaudeProvider()):
+        with patch("openscientist.job_manager.provider_for", return_value=StubClaudeProvider()):
             assert _effective_model(self._settings()) is not None
 
     def test_returns_none_when_provider_unavailable(self) -> None:
         from openscientist.job_manager import _effective_model
 
         with patch(
-            "openscientist.job_manager.get_provider", side_effect=ValueError("misconfigured")
+            "openscientist.job_manager.provider_for", side_effect=ValueError("misconfigured")
         ):
             assert _effective_model(self._settings()) is None
 
@@ -1041,7 +1041,7 @@ class TestQueuedJobBudgetHold:
         budget_mod._billed = None
         budget_mod._billed_at = 0.0
         with (
-            patch("openscientist.budget.get_provider", return_value=provider),
+            patch("openscientist.budget.provider_for", return_value=provider),
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock) as send,
             patch.object(manager, "_run_job"),
         ):
@@ -1159,7 +1159,7 @@ class TestQueuedJobBudgetHold:
         budget_mod._billed = None
         budget_mod._billed_at = 0.0
         with (
-            patch("openscientist.budget.get_provider", return_value=provider),
+            patch("openscientist.budget.provider_for", return_value=provider),
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock),
         ):
             async with self._committed(test_engine) as session:
@@ -1194,7 +1194,7 @@ class TestQueuedJobBudgetHold:
         budget_mod._billed = None
         budget_mod._billed_at = 0.0
         with (
-            patch("openscientist.budget.get_provider", return_value=provider),
+            patch("openscientist.budget.provider_for", return_value=provider),
             patch("openscientist.ntfy.send_notification", new_callable=AsyncMock),
             patch.object(manager, "_run_job"),
         ):

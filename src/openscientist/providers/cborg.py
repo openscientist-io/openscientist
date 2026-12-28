@@ -19,7 +19,7 @@ from openscientist.providers.base import (
     _listing_live_check,
     month_start,
 )
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 from ._anthropic_common import ANTHROPIC_CREDENTIAL_ENV_KEYS, anthropic_container_env
 
@@ -41,9 +41,6 @@ class CborgProvider(ClaudeCompatible):
     credential_env_keys = ANTHROPIC_CREDENTIAL_ENV_KEYS
 
     model_format_description = "an Anthropic model name on CBORG (expected to start with 'claude-')"
-
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
 
     @classmethod
     def required_config_errors(cls, provider: ProviderSettings) -> list[str]:
@@ -77,12 +74,11 @@ class CborgProvider(ClaudeCompatible):
 
     def claude_sdk_env(self) -> dict[str, str]:
         """Auth env vars the claude-agent-sdk CLI must see."""
-        settings = get_settings()
         env: dict[str, str] = {}
-        if settings.provider.anthropic_auth_token:
-            env["ANTHROPIC_AUTH_TOKEN"] = settings.provider.anthropic_auth_token
-        if settings.provider.anthropic_base_url:
-            env["ANTHROPIC_BASE_URL"] = settings.provider.anthropic_base_url
+        if self.settings.anthropic_auth_token:
+            env["ANTHROPIC_AUTH_TOKEN"] = self.settings.anthropic_auth_token
+        if self.settings.anthropic_base_url:
+            env["ANTHROPIC_BASE_URL"] = self.settings.anthropic_base_url
         return env
 
     @classmethod
@@ -90,7 +86,7 @@ class CborgProvider(ClaudeCompatible):
         return anthropic_container_env(provider)
 
     def llm_upstream(self) -> LlmUpstream | None:
-        s = get_settings().provider
+        s = self.settings
         if s.anthropic_base_url and s.anthropic_auth_token:
             base = s.anthropic_base_url.rstrip("/")
             return LlmUpstream(
@@ -99,7 +95,7 @@ class CborgProvider(ClaudeCompatible):
         return None
 
     def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
-        s = get_settings().provider
+        s = self.settings
         if s.anthropic_base_url and s.anthropic_auth_token:
             return {"ANTHROPIC_BASE_URL": proxy_base_url, "ANTHROPIC_AUTH_TOKEN": placeholder}
         return {}
@@ -122,7 +118,7 @@ class CborgProvider(ClaudeCompatible):
         Anthropic's OAuth beta header, which a gateway has no reason to accept,
         and proxied the proxy takes either header anyway.
         """
-        s = get_settings().provider
+        s = self.settings
         base = proxy or s.anthropic_base_url
         env = {}
         if base:
@@ -144,8 +140,7 @@ class CborgProvider(ClaudeCompatible):
 
     def get_cost_info(self, lookback_hours: int = 24) -> CostInfo:
         """Get CBORG cost information."""
-        settings = get_settings()
-        token = settings.provider.anthropic_auth_token
+        token = self.settings.anthropic_auth_token
         if not token:
             raise ValueError("ANTHROPIC_AUTH_TOKEN not set")
 

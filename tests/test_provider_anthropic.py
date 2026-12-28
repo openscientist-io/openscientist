@@ -17,42 +17,33 @@ class TestAnthropicProviderValidation:
         mock_settings.provider.claude_code_oauth_token = None
         mock_settings.provider.omp_auth_host_path = None
         mock_settings.provider.model = "claude-sonnet-4-6"
-        with (
-            patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings),
-            pytest.raises(
-                ValueError,
-                match="ANTHROPIC_API_KEY",
-            ),
-        ):
-            AnthropicProvider()
+        with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+            AnthropicProvider((mock_settings).provider)
 
     def test_api_key_present_no_error(self):
         mock_settings = MagicMock()
         mock_settings.provider.anthropic_api_key = "sk-ant-test-key"
         mock_settings.provider.claude_code_oauth_token = None
         mock_settings.provider.model = "claude-sonnet-4-6"
-        with patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings):
-            provider = AnthropicProvider()
-            assert provider.display_name == "Anthropic"
+        provider = AnthropicProvider((mock_settings).provider)
+        assert provider.display_name == "Anthropic"
 
     def test_oauth_present_no_error(self):
         mock_settings = MagicMock()
         mock_settings.provider.anthropic_api_key = None
         mock_settings.provider.claude_code_oauth_token = "oauth-token"
         mock_settings.provider.model = "claude-sonnet-4-6"
-        with patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings):
-            provider = AnthropicProvider()
-            assert provider.display_name == "Anthropic"
+        provider = AnthropicProvider((mock_settings).provider)
+        assert provider.display_name == "Anthropic"
 
     def test_optional_no_model_warns(self):
         mock_settings = MagicMock()
         mock_settings.provider.anthropic_api_key = "key"
         mock_settings.provider.claude_code_oauth_token = None
         mock_settings.provider.model = None
-        with patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings):
-            provider = AnthropicProvider()
-            # Provider should still initialize (warnings don't prevent init)
-            assert provider.display_name == "Anthropic"
+        provider = AnthropicProvider((mock_settings).provider)
+        # Provider should still initialize (warnings don't prevent init)
+        assert provider.display_name == "Anthropic"
 
 
 class TestAnthropicSetupEnvironment:
@@ -64,18 +55,15 @@ class TestAnthropicSetupEnvironment:
         mock_settings.provider.claude_code_oauth_token = None
         mock_settings.provider.model = "model"
 
-        with (
-            patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings),
-            patch.dict(
-                os.environ,
-                {
-                    "CLAUDE_CODE_USE_VERTEX": "1",
-                    "CLAUDE_CODE_USE_BEDROCK": "1",
-                    "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
-                },
-            ),
+        with patch.dict(
+            os.environ,
+            {
+                "CLAUDE_CODE_USE_VERTEX": "1",
+                "CLAUDE_CODE_USE_BEDROCK": "1",
+                "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
+            },
         ):
-            provider = AnthropicProvider()
+            provider = AnthropicProvider((mock_settings).provider)
             provider.setup_environment()
 
             # Conflicting vars should be removed
@@ -89,11 +77,8 @@ class TestAnthropicSetupEnvironment:
         mock_settings.provider.claude_code_oauth_token = "my-oauth-token"
         mock_settings.provider.model = "model"
 
-        with (
-            patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings),
-            patch.dict(os.environ, {}, clear=False),
-        ):
-            provider = AnthropicProvider()
+        with patch.dict(os.environ, {}, clear=False):
+            provider = AnthropicProvider((mock_settings).provider)
             provider.setup_environment()
 
             assert os.environ["CLAUDE_CODE_OAUTH_TOKEN"] == "my-oauth-token"
@@ -118,12 +103,10 @@ class TestAnthropicClaudeCompatible:
     """Tests for the ClaudeCompatible family methods added in the migration."""
 
     def test_id_is_anthropic(self) -> None:
-        with patch("openscientist.providers.anthropic.get_settings", return_value=_mock_settings()):
-            assert AnthropicProvider().id == "anthropic"
+        assert AnthropicProvider((_mock_settings()).provider).id == "anthropic"
 
     def test_display_name_is_anthropic(self) -> None:
-        with patch("openscientist.providers.anthropic.get_settings", return_value=_mock_settings()):
-            assert AnthropicProvider().display_name == "Anthropic"
+        assert AnthropicProvider((_mock_settings()).provider).display_name == "Anthropic"
 
     def test_is_claude_compatible_and_provider(self) -> None:
         from openscientist.providers.base import (
@@ -132,8 +115,7 @@ class TestAnthropicClaudeCompatible:
             Provider,
         )
 
-        with patch("openscientist.providers.anthropic.get_settings", return_value=_mock_settings()):
-            provider = AnthropicProvider()
+        provider = AnthropicProvider((_mock_settings()).provider)
         assert isinstance(provider, Provider)
         assert isinstance(provider, ClaudeCompatible)
         assert not isinstance(provider, CodexCompatible)
@@ -150,41 +132,28 @@ class TestAnthropicClaudeCompatible:
 
     def test_claude_sdk_env_api_key_mode(self) -> None:
         settings = _mock_settings(api_key="sk-ant-xyz", oauth=None)
-        with patch("openscientist.providers.anthropic.get_settings", return_value=settings):
-            provider = AnthropicProvider()
-            assert provider.claude_sdk_env() == {"ANTHROPIC_API_KEY": "sk-ant-xyz"}
+        provider = AnthropicProvider((settings).provider)
+        assert provider.claude_sdk_env() == {"ANTHROPIC_API_KEY": "sk-ant-xyz"}
 
     def test_claude_sdk_env_oauth_mode(self) -> None:
         settings = _mock_settings(api_key=None, oauth="oauth-abc")
-        with patch("openscientist.providers.anthropic.get_settings", return_value=settings):
-            provider = AnthropicProvider()
-            assert provider.claude_sdk_env() == {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-abc"}
+        provider = AnthropicProvider((settings).provider)
+        assert provider.claude_sdk_env() == {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-abc"}
 
     def test_api_key_and_oauth_token_together_are_refused(self) -> None:
         settings = _mock_settings(api_key="sk-ant-both", oauth="oauth-both")
-        with (
-            patch("openscientist.providers.anthropic.get_settings", return_value=settings),
-            pytest.raises(ValueError, match="ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN"),
-        ):
-            AnthropicProvider()
+        with pytest.raises(ValueError, match="ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN"):
+            AnthropicProvider((settings).provider)
 
     def test_claude_sdk_env_empty_when_neither_set(self) -> None:
         # Construct with a valid config, then re-point settings to unset both.
-        with patch("openscientist.providers.anthropic.get_settings", return_value=_mock_settings()):
-            provider = AnthropicProvider()
-        with patch(
-            "openscientist.providers.anthropic.get_settings",
-            return_value=_mock_settings(api_key=None, oauth=None),
-        ):
-            assert provider.claude_sdk_env() == {}
+        provider = AnthropicProvider((_mock_settings()).provider)
+        provider.settings = (_mock_settings(api_key=None, oauth=None)).provider
+        assert provider.claude_sdk_env() == {}
 
     def test_claude_model_name_uses_configured_model(self) -> None:
         settings = _mock_settings(model="claude-custom-model")
-        with (
-            patch("openscientist.providers.anthropic.get_settings", return_value=settings),
-            patch("openscientist.providers.base.get_settings", return_value=settings),
-        ):
-            assert AnthropicProvider().claude_model_name() == "claude-custom-model"
+        assert AnthropicProvider((settings).provider).claude_model_name() == "claude-custom-model"
 
 
 class TestAnthropicGetCostInfo:
@@ -196,9 +165,8 @@ class TestAnthropicGetCostInfo:
         mock_settings.provider.claude_code_oauth_token = None
         mock_settings.provider.model = "model"
 
-        with patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings):
-            provider = AnthropicProvider()
-            cost = provider.get_cost_info()
+        provider = AnthropicProvider((mock_settings).provider)
+        cost = provider.get_cost_info()
 
         assert cost.provider_name == "Anthropic"
         assert cost.month_spend_usd is None
@@ -211,9 +179,8 @@ class TestAnthropicGetCostInfo:
         mock_settings.provider.claude_code_oauth_token = None
         mock_settings.provider.model = "model"
 
-        with patch("openscientist.providers.anthropic.get_settings", return_value=mock_settings):
-            provider = AnthropicProvider()
-            cost = provider.get_cost_info(lookback_hours=48)
+        provider = AnthropicProvider((mock_settings).provider)
+        cost = provider.get_cost_info(lookback_hours=48)
 
         assert cost.recent_period_hours == 48
 

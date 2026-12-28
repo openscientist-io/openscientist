@@ -105,7 +105,10 @@ def get_version_metadata() -> dict[str, str]:
     # The resolved harness driving the job, never the literal "auto". A
     # failure here also aborts agent build, so the keys stay unrecorded.
     try:
-        harness = agent_class_for_provider_id(get_settings().provider.provider_id).backend
+        provider_settings = get_settings().provider
+        harness = agent_class_for_provider_id(
+            provider_settings.provider_id, provider_settings.harness
+        ).backend
     except Exception:
         return metadata
     metadata["agent_harness"] = harness.value

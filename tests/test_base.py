@@ -10,6 +10,7 @@ from openscientist.providers.base import (
     CostInfo,
     Provider,
 )
+from tests.helpers import inert_provider_settings
 
 
 def _stub_cost_info(provider_name: str, lookback_hours: int = 24) -> CostInfo:
@@ -110,17 +111,17 @@ class _StubHybrid(ClaudeCompatible, CodexCompatible):
 
 def test_provider_cannot_be_instantiated() -> None:
     with pytest.raises(TypeError):
-        Provider()  # type: ignore[abstract]
+        Provider(inert_provider_settings())  # type: ignore[abstract]
 
 
 def test_claude_compatible_cannot_be_instantiated() -> None:
     with pytest.raises(TypeError):
-        ClaudeCompatible()  # type: ignore[abstract]
+        ClaudeCompatible(inert_provider_settings())  # type: ignore[abstract]
 
 
 def test_codex_compatible_cannot_be_instantiated() -> None:
     with pytest.raises(TypeError):
-        CodexCompatible()  # type: ignore[abstract]
+        CodexCompatible(inert_provider_settings())  # type: ignore[abstract]
 
 
 def test_incomplete_claude_subclass_cannot_instantiate() -> None:
@@ -146,7 +147,7 @@ def test_incomplete_claude_subclass_cannot_instantiate() -> None:
         # claude_sdk_env intentionally omitted
 
     with pytest.raises(TypeError):
-        _Incomplete()  # type: ignore[abstract]
+        _Incomplete(inert_provider_settings())  # type: ignore[abstract]
 
 
 def test_construction_raises_on_required_config_errors() -> None:
@@ -157,11 +158,11 @@ def test_construction_raises_on_required_config_errors() -> None:
             return ["missing OPENAI_API_KEY"]
 
     with pytest.raises(ValueError, match="missing OPENAI_API_KEY"):
-        _Misconfigured()
+        _Misconfigured(inert_provider_settings())
 
 
 def test_complete_claude_provider_instantiates_and_returns_values() -> None:
-    provider = _StubClaude()
+    provider = _StubClaude(inert_provider_settings())
     assert provider.id == "stub-claude"
     assert provider.display_name == "Stub Claude"
     assert provider.validate_required_config() == []
@@ -170,7 +171,7 @@ def test_complete_claude_provider_instantiates_and_returns_values() -> None:
 
 
 def test_complete_codex_provider_instantiates_and_returns_values() -> None:
-    provider = _StubCodex()
+    provider = _StubCodex(inert_provider_settings())
     assert provider.id == "stub-codex"
     assert provider.display_name == "Stub Codex"
     assert provider.validate_required_config() == []
@@ -180,8 +181,8 @@ def test_complete_codex_provider_instantiates_and_returns_values() -> None:
 
 
 def test_family_isinstance_relationships() -> None:
-    claude = _StubClaude()
-    codex = _StubCodex()
+    claude = _StubClaude(inert_provider_settings())
+    codex = _StubCodex(inert_provider_settings())
 
     assert isinstance(claude, Provider)
     assert isinstance(claude, ClaudeCompatible)
@@ -193,7 +194,7 @@ def test_family_isinstance_relationships() -> None:
 
 
 def test_multi_family_provider_satisfies_both() -> None:
-    hybrid = _StubHybrid()
+    hybrid = _StubHybrid(inert_provider_settings())
     assert isinstance(hybrid, Provider)
     assert isinstance(hybrid, ClaudeCompatible)
     assert isinstance(hybrid, CodexCompatible)

@@ -35,7 +35,7 @@ from openscientist.agent.base import (
 )
 from openscientist.agent.mcp_specs import StdioMcpServerSpec
 from openscientist.exec_broker_client import tool_call_limit_seconds
-from openscientist.providers.base import ClaudeCompatible
+from openscientist.providers.base import ClaudeCompatible, Provider
 from openscientist.transcript import CLAUDE, TranscriptEntry
 
 if TYPE_CHECKING:
@@ -203,13 +203,10 @@ class ClaudeCodeAgent(AbstractAgent[ClaudeCompatible]):
         self._provider.setup_environment()
 
     @classmethod
-    def chat_model_override(cls) -> str | None:
+    def chat_model_override(cls, provider: Provider) -> str | None:
         # ANTHROPIC_CHAT_MODEL escape hatch, routing chat to a different model
         # than discovery (e.g. when the discovery model rejects chat prompts).
-        from openscientist.settings import get_settings
-
-        provider_settings = get_settings().provider
-        return provider_settings.anthropic_chat_model or provider_settings.model
+        return provider.settings.anthropic_chat_model or provider.settings.model
 
     @staticmethod
     async def _allow_all_tools(

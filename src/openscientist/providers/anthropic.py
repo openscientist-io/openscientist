@@ -4,7 +4,7 @@ import logging
 import os
 from pathlib import Path
 
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 from ._anthropic_common import ANTHROPIC_CREDENTIAL_ENV_KEYS, anthropic_container_env
 from ._env_cleanup import VERTEX_PROVIDER_ENV_VARS
@@ -37,12 +37,9 @@ class AnthropicProvider(ClaudeCompatible):
     display_name = "Anthropic"
     credential_env_keys = ANTHROPIC_CREDENTIAL_ENV_KEYS
 
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
-
     def _validate_optional_config(self) -> list[str]:
         warnings = super()._validate_optional_config()
-        p = get_settings().provider
+        p = self.settings
         # The vault signs the LLM only when it is the active auth source.
         if p.omp_auth_host_path and not p.anthropic_api_key and not p.claude_code_oauth_token:
             warnings.extend(vault_writability_warnings(Path(p.omp_auth_host_path).expanduser()))
@@ -98,11 +95,10 @@ class AnthropicProvider(ClaudeCompatible):
 
     def claude_sdk_env(self) -> dict[str, str]:
         """Auth env vars the claude-agent-sdk CLI must see."""
-        settings = get_settings()
-        if settings.provider.claude_code_oauth_token and not settings.provider.anthropic_api_key:
-            return {"CLAUDE_CODE_OAUTH_TOKEN": settings.provider.claude_code_oauth_token}
-        if settings.provider.anthropic_api_key:
-            return {"ANTHROPIC_API_KEY": settings.provider.anthropic_api_key}
+        if self.settings.claude_code_oauth_token and not self.settings.anthropic_api_key:
+            return {"CLAUDE_CODE_OAUTH_TOKEN": self.settings.claude_code_oauth_token}
+        if self.settings.anthropic_api_key:
+            return {"ANTHROPIC_API_KEY": self.settings.anthropic_api_key}
         return {}
 
     @classmethod
@@ -110,7 +106,7 @@ class AnthropicProvider(ClaudeCompatible):
         return anthropic_container_env(provider)
 
     def llm_upstream(self) -> LlmUpstream | None:
-        p = get_settings().provider
+        p = self.settings
         if p.anthropic_api_key:
             return LlmUpstream(
                 "https://api.anthropic.com",
@@ -126,7 +122,7 @@ class AnthropicProvider(ClaudeCompatible):
         return None
 
     def proxy_env_overrides(self, *, proxy_base_url: str, placeholder: str) -> dict[str, str]:
-        p = get_settings().provider
+        p = self.settings
         if p.anthropic_api_key:
             return {"ANTHROPIC_BASE_URL": proxy_base_url, "ANTHROPIC_API_KEY": placeholder}
         if p.claude_code_oauth_token or p.omp_auth_host_path:
@@ -155,7 +151,7 @@ class AnthropicProvider(ClaudeCompatible):
         are published under Claude Code's ``CLAUDE_CODE_OAUTH_TOKEN``, so omp
         sees no credential on the OAuth path without this copy.
         """
-        p = get_settings().provider
+        p = self.settings
         env = {}
         if proxy:
             env["ANTHROPIC_BASE_URL"] = proxy
@@ -173,12 +169,9 @@ class AnthropicProvider(ClaudeCompatible):
     def setup_environment(self) -> None:
         super().setup_environment()
 
-        settings = get_settings()
         # The Claude Code CLI expects the OAuth token in CLAUDE_CODE_OAUTH_TOKEN
-        if settings.provider.claude_code_oauth_token and not settings.provider.anthropic_api_key:
-            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = (
-                settings.provider.claude_code_oauth_token
-            )  # env-ok
+        if self.settings.claude_code_oauth_token and not self.settings.anthropic_api_key:
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = self.settings.claude_code_oauth_token  # env-ok
             auth_method = "OAuth token (CLAUDE_CODE_OAUTH_TOKEN)"
         else:
             auth_method = "API key (ANTHROPIC_API_KEY)"

@@ -71,7 +71,7 @@ def _chat_runner_writing(response):
     runner.run_chat_turn.side_effect = _run
     with (
         patch("openscientist.job_container.runner.JobContainerRunner", return_value=runner),
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
     ):
         yield
 
@@ -83,7 +83,7 @@ def _chat_runner_failing(exc):
     runner.run_chat_turn.side_effect = exc
     with (
         patch("openscientist.job_container.runner.JobContainerRunner", return_value=runner),
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
     ):
         yield
 
@@ -102,7 +102,7 @@ def _chat_runner_writing_sparse(apparent: int):
     runner.run_chat_turn.side_effect = _run
     with (
         patch("openscientist.job_container.runner.JobContainerRunner", return_value=runner),
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
     ):
         yield
 
@@ -135,7 +135,7 @@ def _chat_launcher():
     with (
         patch.object(runner, "_start_agent_container", side_effect=launch),
         patch("openscientist.job_container.runner.JobContainerRunner", return_value=runner),
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
     ):
         try:
             yield client, started, release
@@ -481,7 +481,7 @@ async def test_build_chat_request_carries_the_recent_history(
     _ = test_user
     await _insert_numbered_messages(db_session, test_job, 30)
 
-    with patch("openscientist.providers.get_provider", return_value=_ChatProvider()):
+    with patch("openscientist.providers.provider_for", return_value=_ChatProvider()):
         request = await _build_chat_request(db_session, test_job.id, "What next?")
 
     prompt = request["prompt"]
@@ -917,7 +917,7 @@ async def test_build_chat_request_keeps_system_prompt_small(
     large_ks.data["findings"] = [{"content": "x" * 50000}]
 
     with (
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
         patch(
             "openscientist.job_chat.KnowledgeState.load_from_database",
             AsyncMock(return_value=large_ks),
@@ -946,7 +946,7 @@ async def test_build_chat_request_codex_folds_guidance(
     _ = test_user
     from tests.helpers import StubCodexProvider
 
-    with patch("openscientist.providers.get_provider", return_value=StubCodexProvider()):
+    with patch("openscientist.providers.provider_for", return_value=StubCodexProvider()):
         request = await _build_chat_request(db_session, test_job.id, "hi")
 
     system_prompt = request["system_prompt"]
@@ -971,7 +971,7 @@ async def test_run_chat_turn_async_writes_reply(temp_jobs_dir: Path):
         outcome=TurnOutcome.COMPLETED, output="reply", tool_calls=0, transcript=[]
     )
     with (
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
         patch("openscientist.agent.factory.build_agent", _build_agent_recorder(captured, result)),
     ):
         status = await run_chat_turn_async(job_dir, "t1", "00000000-0000-0000-0000-000000000001")
@@ -1024,7 +1024,7 @@ async def test_no_chat_turn_file_is_downloadable_while_the_turn_runs(temp_jobs_d
         return agent
 
     with (
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
         patch("openscientist.agent.factory.build_agent", build_with_inspection),
     ):
         status = await run_chat_turn_async(job_dir, "t1", "00000000-0000-0000-0000-000000000001")
@@ -1056,10 +1056,8 @@ async def test_chat_harness_receives_writing_style(
     job_dir = tmp_path / str(test_job.id)
     job_dir.mkdir()
     provider = StubCodexProvider() if harness == "codex" else _ChatProvider()
-    with (
-        patch("openscientist.providers.get_provider", return_value=provider),
-        patch("openscientist.agent.factory._resolve_harness", return_value=harness),
-    ):
+    provider.settings.harness = harness
+    with patch("openscientist.providers.provider_for", return_value=provider):
         request = await _build_chat_request(db_session, test_job.id, "What did the analysis find?")
         prompt = request["prompt"]
         assert prompt is not None
@@ -1142,7 +1140,7 @@ async def test_run_chat_turn_async_records_error(temp_jobs_dir: Path):
         outcome=TurnOutcome.FAILED, output="", tool_calls=0, transcript=[], error="boom"
     )
     with (
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
         patch("openscientist.agent.factory.build_agent", _build_agent_recorder(captured, result)),
     ):
         status = await run_chat_turn_async(job_dir, "t1", "00000000-0000-0000-0000-000000000001")
@@ -1195,7 +1193,7 @@ async def test_overlapping_jobs_each_get_their_own_reply(
     runner.run_chat_turn.side_effect = _container
     with (
         patch("openscientist.job_container.runner.JobContainerRunner", return_value=runner),
-        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.providers.provider_for", return_value=_ChatProvider()),
         patch("openscientist.job_chat._build_chat_request", _request),
         patch("openscientist.agent.factory.build_agent", _build_agent_answering),
     ):

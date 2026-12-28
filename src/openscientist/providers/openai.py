@@ -48,7 +48,7 @@ from openscientist.providers.chatgpt import (
     refresh_chatgpt_tokens,
 )
 from openscientist.providers.vault import vault_llm_upstream, vault_writability_warnings
-from openscientist.settings import ProviderSettings, get_settings
+from openscientist.settings import ProviderSettings
 
 logger = logging.getLogger(__name__)
 
@@ -311,12 +311,9 @@ class OpenAIDirectProvider(CodexCompatible):
     def container_env(cls, provider: ProviderSettings) -> dict[str, str]:
         return env_from_pairs([("OPENAI_API_KEY", provider.openai_api_key)])
 
-    def validate_required_config(self) -> list[str]:
-        return self.config_errors(get_settings().provider)
-
     def _validate_optional_config(self) -> list[str]:
         warnings = super()._validate_optional_config()
-        p = get_settings().provider
+        p = self.settings
         # The vault signs the LLM only when it is the active auth source.
         if p.omp_auth_host_path and not p.openai_api_key and not p.codex_auth_host_path:
             warnings.extend(vault_writability_warnings(Path(p.omp_auth_host_path).expanduser()))
@@ -378,13 +375,13 @@ class OpenAIDirectProvider(CodexCompatible):
         )
 
     def llm_upstream(self) -> LlmUpstream | None:
-        p = get_settings().provider
+        p = self.settings
         key = p.openai_api_key
         if key:
             return LlmUpstream(
                 _OPENAI_BASE_URL, StaticHeadersSigning({"authorization": f"Bearer {key}"})
             )
-        auth_path = get_settings().provider.codex_auth_host_path
+        auth_path = self.settings.codex_auth_host_path
         if auth_path:
             return LlmUpstream(_CHATGPT_CODEX_BASE_URL, chatgpt_signing_for(auth_path))
         if p.omp_auth_host_path:
@@ -393,7 +390,7 @@ class OpenAIDirectProvider(CodexCompatible):
 
     def harness_routing_error(self) -> str | None:
         # The pinned omp binary pins the codex backend to chatgpt.com and ignores base-URL settings.
-        p = get_settings().provider
+        p = self.settings
         if not (p.codex_auth_host_path or p.omp_auth_host_path):
             return None
         if p.harness != "omp":
@@ -435,7 +432,7 @@ class OpenAIDirectProvider(CodexCompatible):
     def codex_model_name(self) -> str | None:
         # No forced default. codex uses its account or config default unless the
         # operator sets OPENSCIENTIST_MODEL (some accounts reject explicit ids).
-        return get_settings().provider.model
+        return self.settings.model
 
     def codex_model_provider_id(self) -> str:
         return "openai"
