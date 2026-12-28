@@ -18,6 +18,7 @@ import os
 import secrets
 import shutil
 import stat
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -229,6 +230,17 @@ async def export_run_prior_jobs(
 def remove_export(jobs_root: Path, job_id: str) -> None:
     """Delete a job's export, which later runs then no longer mount."""
     shutil.rmtree(jobs_root / EXPORTS_DIR / job_id, ignore_errors=True)
+    (jobs_root / EXPORTS_DIR / f".{job_id}.lock").unlink(missing_ok=True)
+
+
+#: ``lockf`` locks belong to the process, so threads of the web also take these.
+_EXPORT_LOCKS: dict[UUID, threading.Lock] = {}
+_EXPORT_LOCKS_GUARD = threading.Lock()
+
+
+def _export_lock(prior_id: UUID) -> threading.Lock:
+    with _EXPORT_LOCKS_GUARD:
+        return _EXPORT_LOCKS.setdefault(prior_id, threading.Lock())
 
 
 def export_prior_job(jobs_root: Path, prior_id: UUID, knowledge: dict[str, Any]) -> None:
@@ -239,29 +251,34 @@ def export_prior_job(jobs_root: Path, prior_id: UUID, knowledge: dict[str, Any])
     directory a running job mounts is never replaced. Raises
     ``FileNotFoundError`` when the job directory is gone.
     """
-    source_fd = os.open(jobs_root / str(prior_id), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        target = _directory(_directory(jobs_root / EXPORTS_DIR) / str(prior_id))
-        target_fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except BaseException:
-        os.close(source_fd)
-        raise
-    try:
-        fcntl.flock(target_fd, fcntl.LOCK_EX)
-        kept = {KNOWLEDGE_FILE}
+    with _export_lock(prior_id):
+        source_fd = os.open(jobs_root / str(prior_id), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            _export_file(source_fd, REPORT_FILE, target, REPORT_FILE, kept)
-            for directory in EXPORTED_DIRECTORIES:
-                _export_tree(source_fd, directory, target, kept)
+            exports = _directory(jobs_root / EXPORTS_DIR)
+            # Opened for writing, as an NFS client takes the lock as a byte-range lock.
+            lock_fd = os.open(
+                exports / f".{prior_id}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+            )
+            try:
+                fcntl.lockf(lock_fd, fcntl.LOCK_EX)
+                _export_locked(source_fd, _directory(exports / str(prior_id)), knowledge)
+            finally:
+                os.close(lock_fd)
         finally:
             os.close(source_fd)
-        staging = target / f".{KNOWLEDGE_FILE}.{secrets.token_hex(4)}"
-        staging.write_text(json.dumps(knowledge, indent=2, default=str), encoding="utf-8")
-        staging.chmod(_EXPORT_FILE_MODE)
-        staging.replace(target / KNOWLEDGE_FILE)
-        _remove_unkept(target, kept)
-    finally:
-        os.close(target_fd)
+
+
+def _export_locked(source_fd: int, target: Path, knowledge: dict[str, Any]) -> None:
+    """Fill ``target`` from the job directory ``source_fd``."""
+    kept = {KNOWLEDGE_FILE}
+    _export_file(source_fd, REPORT_FILE, target, REPORT_FILE, kept)
+    for directory in EXPORTED_DIRECTORIES:
+        _export_tree(source_fd, directory, target, kept)
+    staging = target / f".{KNOWLEDGE_FILE}.{secrets.token_hex(4)}"
+    staging.write_text(json.dumps(knowledge, indent=2, default=str), encoding="utf-8")
+    staging.chmod(_EXPORT_FILE_MODE)
+    staging.replace(target / KNOWLEDGE_FILE)
+    _remove_unkept(target, kept)
 
 
 def _directory(path: Path) -> Path:
@@ -316,11 +333,12 @@ def _export_file(dir_fd: int, name: str, target: Path, relative: str, kept: set[
     staging = destination.with_name(f".{destination.name}.{secrets.token_hex(4)}")
     try:
         os.link(name, staging, src_dir_fd=dir_fd, follow_symlinks=False)
-    except PermissionError:
-        if not _copy(dir_fd, name, staging, source):
-            return
     except FileNotFoundError:
         return
+    except OSError:
+        # Refused by fs.protected_hardlinks, or a share without hard links.
+        if not _copy(dir_fd, name, staging, source):
+            return
     staging.replace(destination)
     kept.add(relative)
 

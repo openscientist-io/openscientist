@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import os
 import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -266,15 +269,23 @@ def test_a_job_that_failed_before_writing_anything_exports_its_knowledge(tmp_pat
     assert [path.name for path in export.iterdir()] == [KNOWLEDGE_FILE]
 
 
-def test_a_file_the_kernel_refuses_to_link_is_copied(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        PermissionError(errno.EPERM, "protected_hardlinks or no hard links on the filesystem"),
+        OSError(errno.EOPNOTSUPP, "no hard links on the share"),
+        OSError(errno.EXDEV, "another filesystem"),
+    ],
+    ids=["eperm", "eopnotsupp", "exdev"],
+)
+def test_a_file_the_filesystem_refuses_to_link_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: OSError
 ) -> None:
-    """``fs.protected_hardlinks`` refuses a link to a file the web may read but not write."""
     prior = uuid4()
     job_dir = _job_dir(tmp_path, prior)
 
     def refuse(*args: object, **kwargs: object) -> None:
-        raise PermissionError("protected_hardlinks")
+        raise refusal
 
     monkeypatch.setattr(os, "link", refuse)
     export_prior_job(tmp_path, prior, {})
@@ -284,6 +295,32 @@ def test_a_file_the_kernel_refuses_to_link_is_copied(
     assert not copied.samefile(job_dir / "data" / "counts.csv")
 
 
+def test_an_export_locks_where_exclusive_locks_need_a_writable_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The NFS client takes ``flock`` as a byte-range lock, which refuses an
+    exclusive lock on a file not opened for writing (``flock(2)``)."""
+    prior = uuid4()
+    _job_dir(tmp_path, prior)
+    locked: list[int] = []
+
+    def nfs_lock(real: Any) -> Any:
+        def lock(fd: int, operation: int, *args: Any) -> Any:
+            if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            locked.append(fd)
+            return real(fd, operation, *args)
+
+        return lock
+
+    monkeypatch.setattr(fcntl, "flock", nfs_lock(fcntl.flock))
+    monkeypatch.setattr(fcntl, "lockf", nfs_lock(fcntl.lockf))
+    export_prior_job(tmp_path, prior, {"findings": []})
+
+    assert locked
+    assert (tmp_path / ".exports" / str(prior) / KNOWLEDGE_FILE).is_file()
+
+
 def test_a_deleted_job_has_no_export(tmp_path: Path) -> None:
     prior = uuid4()
     _job_dir(tmp_path, prior)
@@ -291,7 +328,7 @@ def test_a_deleted_job_has_no_export(tmp_path: Path) -> None:
 
     remove_export(tmp_path, str(prior))
 
-    assert not (tmp_path / ".exports" / str(prior)).exists()
+    assert sorted(path.name for path in (tmp_path / ".exports").iterdir()) == []
     with pytest.raises(FileNotFoundError):
         export_prior_job(tmp_path, uuid4(), {})
 
