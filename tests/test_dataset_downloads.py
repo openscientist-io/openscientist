@@ -284,12 +284,12 @@ async def test_the_watcher_fails_the_row_once_its_deadline_passes(
     launcher.outage = LauncherUnavailableError("unavailable", "the launcher is gone")
     download_id = await _running_row(entry, admin, watch_for=timedelta(seconds=0.3))
 
-    started = time.monotonic()
     await watch_download(download_id)
 
-    assert time.monotonic() - started >= 0.25
     settled = await _download(download_id)
     assert (settled.state, settled.error) == ("failed", DEADLINE_ERROR)
+    assert settled.finished_at is not None
+    assert settled.finished_at >= settled.watch_until
 
 
 @pytest.mark.asyncio
