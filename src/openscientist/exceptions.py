@@ -51,6 +51,14 @@ class IterationLimitError(OpenScientistError, ValueError):
     ValueError, so the API returns it like any other create-job refusal."""
 
 
+class ModelProfileUnavailableError(OpenScientistError, ValueError):
+    """Raised when a job's model profile is absent from the registry, refusing
+    its start, chat turn or report regeneration."""
+
+    def __init__(self, profile_id: str) -> None:
+        super().__init__(f"Model profile {profile_id} is not available")
+
+
 # ── Provider errors ───────────────────────────────────────────────────
 
 
