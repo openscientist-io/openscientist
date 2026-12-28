@@ -179,8 +179,6 @@ class JobContainerRunner:
         # Air-gapped mode routes the tools subprocess to the local PubMed corpus.
         if airgapped:
             env["OPENSCIENTIST_AIRGAPPED"] = "1"
-        if settings.phenix.phenix_host_path:
-            env["PHENIX_PATH"] = "/opt/phenix"
         return env
 
     @staticmethod
@@ -391,7 +389,6 @@ class JobContainerRunner:
             "lifetime_seconds": lifetime_seconds,
             "env": env,
             "db_login": login_role,
-            "phenix": bool(settings.phenix.phenix_host_path),
             "memory_mib": admin.agent_memory_mib,
             "cpu": admin.agent_cpu,
             "pids_limit": cs.agent_pids_limit,

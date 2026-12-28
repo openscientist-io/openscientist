@@ -23,6 +23,7 @@ from openscientist_launcher.kubernetes_templates import (
     environment_secret,
     executor_job,
 )
+from openscientist_launcher.templates import agent_environment
 from openscientist_launcher.validation import validate_agent_request, validate_exec_request
 
 JOB_ID = "11111111-2222-3333-4444-555555555555"
@@ -118,6 +119,17 @@ def _sources(jobs_root: Path) -> Path:
 
 
 _DATASETS = [{"key": "atlas-v1", "slug": "atlas"}, {"key": "cohort-2026", "slug": "cohort"}]
+_SOURCE_CLAIMS = [("DATASETS_ROOT", "DATASETS_CLAIM"), ("TOOLS_ROOT", "TOOLS_CLAIM")]
+
+
+def _tools(jobs_root: Path) -> Path:
+    """A tools root beside ``jobs_root`` holding two tools, a file and a symlinked directory."""
+    root = jobs_root.parent / "tools"
+    for name in ("phenix", "rosetta"):
+        (root / name).mkdir(parents=True)
+    (root / "README").write_text("not a tool", encoding="utf-8")
+    (root / "linked").symlink_to(root / "phenix")
+    return root
 
 
 class TestConfiguration:
@@ -159,35 +171,34 @@ class TestConfiguration:
         _cfg, runtime = _config(jobs_root, JOBS_CLAIM="jobs.openscientist")
         assert runtime.claim == "jobs.openscientist"
 
-    def test_phenix_is_never_mounted(self, jobs_root: Path) -> None:
-        cfg, _runtime = _config(jobs_root, PHENIX_HOST_PATH="/srv/phenix")
-        assert cfg.phenix_host_path is None
+    @pytest.mark.parametrize(("root", "claim"), _SOURCE_CLAIMS, ids=["datasets", "tools"])
+    def test_a_source_names_its_claim(self, jobs_root: Path, root: str, claim: str) -> None:
+        cfg, runtime = _config(jobs_root, **{root: "/srv/source", claim: "source"})
+        assert getattr(cfg, root.lower()) == Path("/srv/source")
+        assert getattr(runtime, claim.lower()) == "source"
 
-    def test_a_dataset_source_names_its_claim(self, jobs_root: Path) -> None:
-        cfg, runtime = _config(jobs_root, DATASETS_ROOT="/srv/datasets", DATASETS_CLAIM="datasets")
-        assert cfg.datasets_root == Path("/srv/datasets")
-        assert runtime.datasets_claim == "datasets"
-
+    @pytest.mark.parametrize(("root", "claim"), _SOURCE_CLAIMS, ids=["datasets", "tools"])
     @pytest.mark.parametrize(
-        "overrides",
-        [{"DATASETS_ROOT": "/srv/datasets"}, {"DATASETS_CLAIM": "datasets"}],
-        ids=["root-without-claim", "claim-without-root"],
+        "given", ["root", "claim"], ids=["root-without-claim", "claim-without-root"]
     )
-    def test_a_dataset_source_needs_both_its_root_and_its_claim(
-        self, jobs_root: Path, overrides: dict[str, str]
+    def test_a_source_needs_both_its_root_and_its_claim(
+        self, jobs_root: Path, root: str, claim: str, given: str
     ) -> None:
-        """The launcher lists sources through its root and pods mount the claim,
-        so either alone would start runs without the datasets they were given."""
-        with pytest.raises(ConfigError, match="DATASETS_ROOT and DATASETS_CLAIM"):
+        """The launcher lists a source through its root and pods mount the claim,
+        so either alone would start runs without what they were given."""
+        overrides = {root: "/srv/source"} if given == "root" else {claim: "source"}
+        with pytest.raises(ConfigError, match=f"{root} and {claim}"):
             _config(jobs_root, **overrides)
 
-    def test_a_dataset_claim_is_a_claim_name(self, jobs_root: Path) -> None:
-        with pytest.raises(ConfigError, match="DATASETS_CLAIM"):
-            _config(jobs_root, DATASETS_ROOT="/srv/datasets", DATASETS_CLAIM="Datasets/")
+    @pytest.mark.parametrize(("root", "claim"), _SOURCE_CLAIMS, ids=["datasets", "tools"])
+    def test_a_source_claim_is_a_claim_name(self, jobs_root: Path, root: str, claim: str) -> None:
+        with pytest.raises(ConfigError, match=claim):
+            _config(jobs_root, **{root: "/srv/source", claim: "Source/"})
 
-    def test_docker_refuses_a_dataset_claim(self, jobs_root: Path) -> None:
-        env = _env(jobs_root, LAUNCHER_BACKEND="docker", DATASETS_CLAIM="datasets")
-        with pytest.raises(ConfigError, match="DATASETS_CLAIM"):
+    @pytest.mark.parametrize("claim", [claim for _, claim in _SOURCE_CLAIMS])
+    def test_docker_refuses_a_source_claim(self, jobs_root: Path, claim: str) -> None:
+        env = _env(jobs_root, LAUNCHER_BACKEND="docker", **{claim: "source"})
+        with pytest.raises(ConfigError, match=claim):
             LauncherConfig.from_env(env)
 
 
@@ -312,6 +323,28 @@ class TestReadOnlyMounts:
         sub_paths = [sub_path for _, sub_path, _ in _claim_mounts(pod)]
         assert ".exports" not in sub_paths
         assert "" not in [sub_path for _, sub_path, _ in _claim_mounts(pod, "datasets")]
+
+    @pytest.mark.parametrize("agent", [True, False], ids=["agent", "executor"])
+    def test_each_tool_is_its_own_read_only_sub_path(self, jobs_root: Path, agent: bool) -> None:
+        cfg, runtime = _config(jobs_root, TOOLS_ROOT=str(_tools(jobs_root)), TOOLS_CLAIM="tools")
+        if agent:
+            launch = validate_agent_request(_agent_body(), cfg)
+            job = agent_job(
+                cfg, runtime, launch, host_aliases={}, environment_secret_name="run-environment"
+            )
+            assert agent_environment(launch)["OPENSCIENTIST_TOOLS"] == "phenix,rosetta"
+        else:
+            (jobs_root / JOB_ID / "out").mkdir()
+            job = executor_job(cfg, runtime, validate_exec_request(_exec_body(jobs_root), cfg))
+        pod = job["spec"]["template"]["spec"]
+        assert _claim_mounts(pod, "tools") == [
+            ("/opt/phenix", "phenix", True),
+            ("/opt/rosetta", "rosetta", True),
+        ]
+        assert {
+            "name": "tools",
+            "persistentVolumeClaim": {"claimName": "tools", "readOnly": True},
+        } in pod["volumes"]
 
     def test_a_run_without_datasets_carries_no_dataset_volume(self, jobs_root: Path) -> None:
         root = _sources(jobs_root)

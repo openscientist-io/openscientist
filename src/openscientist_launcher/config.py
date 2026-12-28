@@ -18,6 +18,8 @@ _DNS_SUBDOMAIN = re.compile(
 )
 #: A label value, which every Job carries the instance id as.
 _LABEL_VALUE = re.compile(r"^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
+#: Each read-only source root the launcher mounts, and the claim holding it on Kubernetes.
+_SOURCE_CLAIMS = {"DATASETS_ROOT": "DATASETS_CLAIM", "TOOLS_ROOT": "TOOLS_CLAIM"}
 
 
 class ConfigError(Exception):
@@ -77,26 +79,30 @@ class DockerRuntime:
     """The settings only the Docker backend reads."""
 
     network: str | None
-    phenix_host_path: str | None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "DockerRuntime":
-        return cls(
-            network=env.get("LAUNCHER_NETWORK") or None,
-            phenix_host_path=env.get("PHENIX_HOST_PATH") or None,
-        )
+        return cls(network=env.get("LAUNCHER_NETWORK") or None)
+
+
+def _claim(env: Mapping[str, str], key: str) -> str | None:
+    if not env.get(key):
+        return None
+    return _matching(env, key, _DNS_SUBDOMAIN, "a Kubernetes claim name")
 
 
 @dataclass(frozen=True)
 class KubernetesRuntime:
     """The settings only the Kubernetes backend reads. The claim holds the jobs
-    root, which the launcher mounts at ``JOBS_ROOT``, and the datasets claim the
-    dataset source, which it mounts at ``DATASETS_ROOT``."""
+    root, which the launcher mounts at ``JOBS_ROOT``, the datasets claim the
+    dataset source, which it mounts at ``DATASETS_ROOT``, and the tools claim
+    the tools, which it mounts at ``TOOLS_ROOT``."""
 
     namespace: str
     claim: str
     pending_timeout_seconds: int
     datasets_claim: str | None = None
+    tools_claim: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "KubernetesRuntime":
@@ -107,17 +113,15 @@ class KubernetesRuntime:
             if reference_digest(_require(env, key)) is None:
                 raise ConfigError(f"{key} must be a reference by digest, repo@sha256:...")
         _matching(env, "LAUNCHER_INSTANCE_ID", _LABEL_VALUE, "a Kubernetes label value")
-        if bool(env.get("DATASETS_ROOT")) != bool(env.get("DATASETS_CLAIM")):
-            raise ConfigError("DATASETS_ROOT and DATASETS_CLAIM are set together or not at all")
+        for root, claim in _SOURCE_CLAIMS.items():
+            if bool(env.get(root)) != bool(env.get(claim)):
+                raise ConfigError(f"{root} and {claim} are set together or not at all")
         return cls(
             namespace=_matching(env, "JOBS_NAMESPACE", _DNS_LABEL, "a Kubernetes namespace name"),
             claim=_matching(env, "JOBS_CLAIM", _DNS_SUBDOMAIN, "a Kubernetes claim name"),
             pending_timeout_seconds=pending_timeout_seconds,
-            datasets_claim=(
-                _matching(env, "DATASETS_CLAIM", _DNS_SUBDOMAIN, "a Kubernetes claim name")
-                if env.get("DATASETS_CLAIM")
-                else None
-            ),
+            datasets_claim=_claim(env, "DATASETS_CLAIM"),
+            tools_claim=_claim(env, "TOOLS_CLAIM"),
         )
 
 
@@ -152,11 +156,7 @@ class LauncherConfig:
     agent_max_pids: int = 4096
     executor_max_pids: int = 4096
     datasets_root: Path | None = None
-
-    @property
-    def phenix_host_path(self) -> str | None:
-        """Phenix is a host path, so only the Docker runtime can mount it."""
-        return self.runtime.phenix_host_path if isinstance(self.runtime, DockerRuntime) else None
+    tools_root: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "LauncherConfig":
@@ -188,8 +188,10 @@ class LauncherConfig:
         runtime = _RUNTIMES.get(backend)
         if runtime is None:
             raise ConfigError(f"LAUNCHER_BACKEND must be one of {', '.join(sorted(_RUNTIMES))}")
-        if runtime is DockerRuntime and env.get("DATASETS_CLAIM"):
-            raise ConfigError("DATASETS_CLAIM is read only by the Kubernetes backend")
+        if runtime is DockerRuntime:
+            for claim in _SOURCE_CLAIMS.values():
+                if env.get(claim):
+                    raise ConfigError(f"{claim} is read only by the Kubernetes backend")
         return cls(
             runtime=runtime.from_env(env),
             jobs_root=Path(_require(env, "JOBS_ROOT")),
@@ -212,4 +214,5 @@ class LauncherConfig:
             max_egress_entries=max_egress_entries,
             jobs_free_space_reserve_mib=reserve_mib,
             datasets_root=Path(env["DATASETS_ROOT"]) if env.get("DATASETS_ROOT") else None,
+            tools_root=Path(env["TOOLS_ROOT"]) if env.get("TOOLS_ROOT") else None,
         )

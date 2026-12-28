@@ -71,7 +71,6 @@ def _launcher_settings() -> SimpleNamespace:
         database=SimpleNamespace(
             effective_database_url="postgresql+asyncpg://web:web-pw@postgres:5432/db"
         ),
-        phenix=SimpleNamespace(phenix_host_path=None),
         secret_key="master-key",
     )
 

@@ -135,7 +135,6 @@ def _settings(*, omp: Path | None = None, codex: Path | None = None, provider_id
             get_container_env_vars=dict,
         ),
         database=SimpleNamespace(effective_database_url="postgresql+asyncpg://w:p@db:5432/db"),
-        phenix=SimpleNamespace(phenix_host_path=None),
         secret_key="master-key",
         airgap=SimpleNamespace(enabled=False),
     )

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from openscientist_launcher.config import LauncherConfig
-from openscientist_launcher.datasets import DATASET_SLUG, MAX_DATASETS, source_path
+from openscientist_launcher.datasets import DATASET_SLUG, MAX_DATASETS, source_keys, source_path
 
 JOB_ID = re.compile(r"^[0-9a-f-]{36}$")
 LOGIN_ROLE = re.compile(r"^agent_[0-9a-f]{32}$")
@@ -74,7 +74,6 @@ AGENT_ENV_ALLOWLIST: frozenset[str] = frozenset(
         "OPENSCIENTIST_PROVIDER",
         "OPENSCIENTIST_RUN_MODE",
         "OPENSCIENTIST_SECRET_KEY",
-        "PHENIX_PATH",
         "VERTEX_REGION_CLAUDE_4_5_HAIKU",
         "VERTEX_REGION_CLAUDE_4_5_SONNET",
         "VLLM_API_KEY",
@@ -118,7 +117,6 @@ class AgentLaunch:
     env: dict[str, str]
     db_login: str | None
     run_home: Path | None
-    phenix: bool
     memory_mib: int
     cpu: float
     airgapped: bool
@@ -126,6 +124,7 @@ class AgentLaunch:
     pids_limit: int
     datasets: tuple[DatasetMount, ...]
     prior_jobs: tuple[str, ...]
+    tools: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -147,6 +146,7 @@ class ExecRequest:
     pids_limit: int
     datasets: tuple[DatasetMount, ...]
     prior_jobs: tuple[str, ...]
+    tools: tuple[str, ...]
 
 
 def _as_mapping(body: object, key: str) -> dict[str, object]:
@@ -364,6 +364,16 @@ def _prior_jobs(body: dict[str, object], cfg: LauncherConfig, job_id: str) -> tu
     return tuple(raw)
 
 
+def _tools(cfg: LauncherConfig) -> tuple[str, ...]:
+    """Every tool the launcher offers, each a plain directory under the tools root."""
+    if cfg.tools_root is None:
+        return ()
+    try:
+        return tuple(source_keys(cfg.tools_root))
+    except OSError as exc:
+        raise ValidationError("the tools root cannot be read") from exc
+
+
 def _run_home(body: dict[str, object], cfg: LauncherConfig) -> Path | None:
     raw = body.get("run_home")
     if raw is None:
@@ -389,7 +399,6 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
             "env",
             "db_login",
             "run_home",
-            "phenix",
             "memory_mib",
             "cpu",
             "pids_limit",
@@ -433,10 +442,6 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
     if db_login is not None and not LOGIN_ROLE.match(db_login):
         raise ValidationError("db_login is not a database login role")
 
-    phenix = _as_bool(body, "phenix")
-    if phenix and not cfg.phenix_host_path:
-        raise ValidationError("phenix is not configured on the launcher")
-
     memory_mib = _as_int(body, "memory_mib")
     if memory_mib > cfg.agent_max_memory_mib:
         raise ValidationError("memory_mib exceeds the launcher's bound")
@@ -464,7 +469,6 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
         env=env,
         db_login=db_login,
         run_home=_run_home(body, cfg),
-        phenix=phenix,
         memory_mib=memory_mib,
         cpu=cpu,
         pids_limit=_pids_limit(body, maximum=cfg.agent_max_pids),
@@ -472,6 +476,7 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
         egress_allow=egress_allow,
         datasets=_datasets(body, cfg),
         prior_jobs=_prior_jobs(body, cfg, job_id),
+        tools=_tools(cfg),
     )
 
 
@@ -574,4 +579,5 @@ def validate_exec_request(body: object, cfg: LauncherConfig) -> ExecRequest:
         data_files=tuple(data_files),
         datasets=_datasets(body, cfg),
         prior_jobs=_prior_jobs(body, cfg, job_id),
+        tools=_tools(cfg),
     )

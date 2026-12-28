@@ -116,7 +116,8 @@ services:
       LAUNCHER_INSTANCE_ID: ${LAUNCHER_INSTANCE_ID:?run uv run openscientist to generate the launcher's marker label in .env}
       LAUNCHER_NETWORK: ${OPENSCIENTIST_AGENT_NETWORK:-}
       LAUNCHER_AGENT_PLATFORM: ${OPENSCIENTIST_AGENT_PLATFORM:-}
-      PHENIX_HOST_PATH: ${PHENIX_HOST_PATH:-}
+      # Each directory here is a tool every run sees read-only at /opt/<name>.
+      TOOLS_ROOT: ${OPENSCIENTIST_TOOLS_DIR:-${OPENSCIENTIST_HOST_PROJECT_DIR:?run uv run openscientist to set OPENSCIENTIST_HOST_PROJECT_DIR in .env}/software}
       AGENT_MAX_MEMORY_MIB: ${LAUNCHER_AGENT_MAX_MEMORY_MIB:-16384}
       AGENT_MAX_CPU: ${LAUNCHER_AGENT_MAX_CPU:-8}
       AGENT_MAX_PIDS: ${LAUNCHER_AGENT_MAX_PIDS:-4096}
@@ -142,6 +143,12 @@ services:
       - type: bind
         source: ${OPENSCIENTIST_HOST_PROJECT_DIR:?run uv run openscientist to set OPENSCIENTIST_HOST_PROJECT_DIR in .env}/datasets
         target: ${OPENSCIENTIST_HOST_PROJECT_DIR}/datasets
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${OPENSCIENTIST_TOOLS_DIR:-${OPENSCIENTIST_HOST_PROJECT_DIR:?run uv run openscientist to set OPENSCIENTIST_HOST_PROJECT_DIR in .env}/software}
+        target: ${OPENSCIENTIST_TOOLS_DIR:-${OPENSCIENTIST_HOST_PROJECT_DIR:?run uv run openscientist to set OPENSCIENTIST_HOST_PROJECT_DIR in .env}/software}
         read_only: true
         bind:
           create_host_path: false
@@ -188,12 +195,6 @@ services:
       # Passed through so dev mode can refuse a non-loopback publish.
       OPENSCIENTIST_BIND_ADDRESS: ${OPENSCIENTIST_BIND_ADDRESS:-127.0.0.1}
 
-      # Phenix: PHENIX_HOST_PATH points to a Linux x86_64 Phenix directory on the
-      # host.  It is mounted read-only at /opt/phenix; PHENIX_PATH is the
-      # container-internal path used by phenix_setup.py and agent tools.
-      PHENIX_PATH: ${PHENIX_HOST_PATH:+/opt/phenix}
-      PHENIX_HOST_PATH: ${PHENIX_HOST_PATH:-}
-
       # Vertex AI: GCP_CREDENTIALS_FILE is the service account JSON on the host,
       # mounted read-only below. The web signs the Vertex calls with it.
       GOOGLE_APPLICATION_CREDENTIALS: ${GCP_CREDENTIALS_FILE:+/app/gcp-credentials.json}
@@ -236,9 +237,6 @@ services:
       # Mount the omp credential vault dir if using the omp harness (set OMP_AUTH_DIR in .env).
       # Writable: the web refreshes the vault's credentials and writes them back.
       - ${OMP_AUTH_DIR:-/dev/null}:/app/omp-auth
-
-      # Mount Linux Phenix installation if available (set PHENIX_HOST_PATH in .env)
-      - ${PHENIX_HOST_PATH:-/dev/null}:/opt/phenix:ro
 
       # Mount built-in skills directory
       - ./skills:/app/skills:ro

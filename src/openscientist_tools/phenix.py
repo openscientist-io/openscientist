@@ -18,7 +18,7 @@ from typing import Any
 
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.phenix_setup import setup_phenix_env
-from openscientist.settings import phenix_installation_ok
+from openscientist.settings import TOOLS_ENV, offered_tool_path, phenix_installation_ok
 from openscientist_tools.job_paths import OutsideJobDirError, resolve_job_file
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
@@ -108,7 +108,7 @@ async def _run_phenix_tool_impl(
     """Execute a Phenix command-line tool."""
     phenix_env = setup_phenix_env()
     if not phenix_env:
-        return "❌ Error: PHENIX_PATH not configured."
+        return "❌ Error: Phenix is not mounted in this run."
 
     resolved_files, err = _resolve_phenix_file_paths(input_files)
     if err:
@@ -128,7 +128,7 @@ async def _run_phenix_tool_impl(
     except subprocess.TimeoutExpired:
         return f"❌ Error: {tool_name} timed out after 5 minutes"
     except FileNotFoundError:
-        return f"❌ Error: Tool '{tool_name}' not found. Check PHENIX_PATH."
+        return f"❌ Error: Tool '{tool_name}' not found in the Phenix install."
     except (OSError, subprocess.SubprocessError) as e:
         return f"❌ Error running {tool_name}: {e}"
 
@@ -313,11 +313,9 @@ def parse_alphafold_confidence(alphafold_pdb: str, pae_json: str | None = None) 
 
 
 def _phenix_installed() -> bool:
-    """Probe PHENIX_PATH directly, since `get_settings()` fails at import without `DATABASE_URL`."""
-    phenix_path = os.environ.get("PHENIX_PATH")
-    if not phenix_path:
-        return False
-    return phenix_installation_ok(phenix_path)
+    """Read the launcher's tool list directly, since `get_settings()` fails at import without `DATABASE_URL`."""
+    phenix_path = offered_tool_path(os.environ.get(TOOLS_ENV, ""), "phenix")
+    return phenix_path is not None and phenix_installation_ok(phenix_path)
 
 
 if _phenix_installed():

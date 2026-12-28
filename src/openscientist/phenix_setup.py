@@ -11,44 +11,6 @@ class PhenixConfigError(ValueError):
     """Raised when Phenix configuration is invalid."""
 
 
-def validate_phenix_path(phenix_path: str) -> list[str]:
-    """
-    Validate PHENIX_PATH configuration.
-
-    Prefer using `get_settings().phenix` in code paths that already use
-    centralized settings validation at startup.
-
-    Args:
-        phenix_path: The path to validate.
-
-    Returns:
-        List of error messages (empty if valid).
-    """
-    errors = []
-
-    if not phenix_path.startswith("/"):
-        errors.append(
-            f"PHENIX_PATH must be an absolute path (starting with '/'), "
-            f"got: '{phenix_path}'\n"
-            f"  Example: PHENIX_PATH=/opt/phenix-2.0-5936"
-        )
-        return errors
-
-    if ".." in phenix_path:
-        errors.append(f"PHENIX_PATH must not contain path traversal (..): '{phenix_path}'")
-
-    if not os.path.exists(phenix_path):
-        errors.append(
-            f"PHENIX_PATH directory does not exist: '{phenix_path}'\n"
-            f"  Please verify the path is correct and the directory exists.\n"
-            f"  If using Docker, ensure PHENIX_PATH in .env points to your host installation."
-        )
-    elif not os.path.isdir(phenix_path):
-        errors.append(f"PHENIX_PATH must be a directory, not a file: '{phenix_path}'")
-
-    return errors
-
-
 def setup_phenix_env(*, raise_on_error: bool = False) -> dict[str, Any] | None:
     """
     Build an environment dict for invoking Phenix 2.x tools.
@@ -58,29 +20,21 @@ def setup_phenix_env(*, raise_on_error: bool = False) -> dict[str, Any] | None:
     ``PHENIX`` / ``PHENIX_PREFIX`` (required by tools like ``phenix.list``).
 
     Args:
-        raise_on_error: If True, raise PhenixConfigError on invalid config.
-                       If False (default), print warnings and return None.
+        raise_on_error: If True, raise PhenixConfigError when the launcher
+                       mounted Phenix but it is no Phenix 2.x install.
+                       If False (default), print a warning and return None.
 
     Returns:
-        dict: Environment variables with Phenix paths, or None if not
-        configured/invalid.
+        dict: Environment variables with Phenix paths, or None when the
+        launcher did not mount Phenix or the install is invalid.
 
     Raises:
-        PhenixConfigError: If raise_on_error=True and configuration is invalid.
+        PhenixConfigError: If raise_on_error=True and the install is invalid.
     """
     phenix_path = get_settings().phenix.phenix_path
-    if not phenix_path:
+    if phenix_path is None:
         return None
 
-    errors = validate_phenix_path(phenix_path)
-    if errors:
-        error_msg = "PHENIX_PATH configuration error:\n" + "\n".join(f"  - {e}" for e in errors)
-        if raise_on_error:
-            raise PhenixConfigError(error_msg)
-        print(f"Warning: {error_msg}", file=sys.stderr)
-        return None
-
-    bin_dir = os.path.join(phenix_path, "bin")
     if not phenix_installation_ok(phenix_path):
         msg = (
             f"Phenix installation at {phenix_path} is missing bin/phenix.about. "
@@ -91,6 +45,7 @@ def setup_phenix_env(*, raise_on_error: bool = False) -> dict[str, Any] | None:
         print(f"Warning: {msg}", file=sys.stderr)
         return None
 
+    bin_dir = os.path.join(phenix_path, "bin")
     phenix_env = os.environ.copy()  # env-ok
     existing_path = phenix_env.get("PATH", "")
     phenix_env["PATH"] = f"{bin_dir}:{existing_path}" if existing_path else bin_dir

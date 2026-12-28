@@ -14,6 +14,7 @@ from openscientist_launcher.templates import (
     NET_ADMIN,
     PRIOR_JOBS_MOUNT,
     RUN_HOME_MOUNT,
+    TOOLS_MOUNT,
     agent_environment,
     agent_labels,
     agent_name,
@@ -44,6 +45,7 @@ ENDED_PENDING_TIMEOUT = "pending_timeout"
 RUN_HOME_ANNOTATION = "openscientist.run_home"
 _JOBS_VOLUME = "jobs"
 _DATASETS_VOLUME = "datasets"
+_TOOLS_VOLUME = "tools"
 
 
 def _resources(memory_mib: int, cpu: float) -> dict[str, dict[str, str]]:
@@ -58,32 +60,43 @@ def _claim_mount(
     return {"name": volume, "mountPath": path, "subPath": sub_path, "readOnly": read_only}
 
 
+def _read_only_claim(name: str, claim: str | None) -> dict[str, Any]:
+    assert claim is not None, "validation mounts nothing from a claim the launcher lacks"
+    return {"name": name, "persistentVolumeClaim": {"claimName": claim, "readOnly": True}}
+
+
 def _read_only_mounts(
-    runtime: KubernetesRuntime, datasets: tuple[DatasetMount, ...], prior_jobs: tuple[str, ...]
+    runtime: KubernetesRuntime,
+    datasets: tuple[DatasetMount, ...],
+    prior_jobs: tuple[str, ...],
+    tools: tuple[str, ...],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The volumes and mounts of a run's datasets and earlier jobs, each its own
-    read-only ``subPath`` and never the datasets root or ``.exports`` whole."""
+    """The volumes and mounts of a run's datasets, earlier jobs and tools, each
+    its own read-only ``subPath`` and never the datasets root, ``.exports`` or
+    the tools root whole."""
+    volumes = []
     mounts = [
         _claim_mount(f"{PRIOR_JOBS_MOUNT}/{prior}", f"{EXPORTS_DIR}/{prior}", read_only=True)
         for prior in prior_jobs
     ]
-    if not datasets:
-        return [], mounts
-    assert runtime.datasets_claim is not None, "validation refuses datasets without a source"
-    volume = {
-        "name": _DATASETS_VOLUME,
-        "persistentVolumeClaim": {"claimName": runtime.datasets_claim, "readOnly": True},
-    }
-    mounts.extend(
-        _claim_mount(
-            f"{DATASETS_MOUNT}/{dataset.slug}",
-            dataset.key,
-            read_only=True,
-            volume=_DATASETS_VOLUME,
+    if datasets:
+        volumes.append(_read_only_claim(_DATASETS_VOLUME, runtime.datasets_claim))
+        mounts.extend(
+            _claim_mount(
+                f"{DATASETS_MOUNT}/{dataset.slug}",
+                dataset.key,
+                read_only=True,
+                volume=_DATASETS_VOLUME,
+            )
+            for dataset in datasets
         )
-        for dataset in datasets
-    )
-    return [volume], mounts
+    if tools:
+        volumes.append(_read_only_claim(_TOOLS_VOLUME, runtime.tools_claim))
+        mounts.extend(
+            _claim_mount(f"{TOOLS_MOUNT}/{tool}", tool, read_only=True, volume=_TOOLS_VOLUME)
+            for tool in tools
+        )
+    return volumes, mounts
 
 
 def _memory_volumes(sizes: dict[str, str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -200,7 +213,7 @@ def agent_job(
         mounts.append(_claim_mount(RUN_HOME_MOUNT, str(sub_path), read_only=False))
         annotations[RUN_HOME_ANNOTATION] = str(launch.run_home)
     read_only_volumes, read_only_mounts = _read_only_mounts(
-        runtime, launch.datasets, launch.prior_jobs
+        runtime, launch.datasets, launch.prior_jobs, launch.tools
     )
     volumes, memory_mounts = _memory_volumes({"/tmp": "512Mi", "/home/agent": "512Mi"})
     container = {
@@ -253,7 +266,9 @@ def executor_job(
     mounts = [_claim_mount(mount, req.job_id, read_only=False)]
     if job_data_dir(cfg.jobs_root / req.job_id) is not None:
         mounts.append(_claim_mount(f"{mount}/data", f"{req.job_id}/data", read_only=True))
-    read_only_volumes, read_only_mounts = _read_only_mounts(runtime, req.datasets, req.prior_jobs)
+    read_only_volumes, read_only_mounts = _read_only_mounts(
+        runtime, req.datasets, req.prior_jobs, req.tools
+    )
     volumes, memory_mounts = _memory_volumes({"/tmp": "1Gi", "/home/executor": "64Mi"})
     container = {
         "name": CONTAINER,

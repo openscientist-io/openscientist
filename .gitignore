@@ -55,6 +55,7 @@ logs/*.log
 jobs/*/
 jobs_backup*/
 datasets/
+software/
 
 # NiceGUI
 .nicegui/

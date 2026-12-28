@@ -19,7 +19,7 @@ from sqlalchemy import delete
 from openscientist.database import async_session_local
 from openscientist.database.models.job import Job
 from openscientist.knowledge_state import KnowledgeState
-from openscientist.settings import phenix_installation_ok
+from openscientist.settings import TOOLS_ENV, TOOLS_MOUNT, phenix_installation_ok
 from openscientist_tools import phenix as phenix_module
 from openscientist_tools.phenix import (
     compare_structures,
@@ -29,18 +29,9 @@ from openscientist_tools.phenix import (
 from openscientist_tools.state import STATE
 from tests.stored_log import last_logged_entry
 
-
-def _phenix_available_in_test_env() -> bool:
-    """Check whether PHENIX_PATH is set and points at a real install."""
-    phenix_path = os.environ.get("PHENIX_PATH")
-    if not phenix_path:
-        return False
-    return phenix_installation_ok(phenix_path)
-
-
 PHENIX_REQUIRED = pytest.mark.skipif(
-    not _phenix_available_in_test_env(),
-    reason="PHENIX_PATH not set or Phenix not installed at that path",
+    not phenix_installation_ok(f"{TOOLS_MOUNT}/phenix"),
+    reason=f"Phenix not installed at {TOOLS_MOUNT}/phenix",
 )
 
 
@@ -101,8 +92,7 @@ async def _spawned_for_job(
         env = server_env(tmp_path, OPENSCIENTIST_JOB_ID=str(job_id))
         env["DATABASE_URL"] = test_database_url
         env["OPENSCIENTIST_SECRET_KEY"] = os.environ["OPENSCIENTIST_SECRET_KEY"]
-        if os.environ.get("PHENIX_PATH"):
-            env["PHENIX_PATH"] = os.environ["PHENIX_PATH"]
+        env[TOOLS_ENV] = "phenix"
         if env_overrides:
             for key, value in env_overrides.items():
                 if value == "":
@@ -560,7 +550,7 @@ async def test_phenix_tools_absent_when_phenix_unavailable(
         tmp_path,
         test_database_url,
         job_id,
-        env_overrides={"PHENIX_PATH": ""},
+        env_overrides={TOOLS_ENV: ""},
     ) as mcp:
         tools = await mcp.list_tools()
         names = {t.name for t in tools.tools}

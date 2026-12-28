@@ -28,7 +28,7 @@ LOGIN_ROLE = "agent_" + "a" * 32
 
 def _config(jobs_root: Path, **overrides: object) -> LauncherConfig:
     cfg = LauncherConfig(
-        runtime=DockerRuntime(network="bridge", phenix_host_path=None),
+        runtime=DockerRuntime(network="bridge"),
         jobs_root=jobs_root,
         agent_image="agent:latest",
         executor_image="executor:latest",
@@ -238,11 +238,6 @@ class TestAgentRequestValidation:
         cfg = _config(jobs)
         launch = validate_agent_request(_agent_request(run_home={"path": str(home)}), cfg)
         assert launch.run_home == home
-
-    def test_phenix_flag_without_configured_path_refused(self, tmp_path: Path) -> None:
-        cfg = _config(_jobs(tmp_path))
-        with pytest.raises(ValidationError):
-            validate_agent_request(_agent_request(phenix=True), cfg)
 
     @pytest.mark.parametrize("airgapped", [False, True])
     def test_egress_required_in_every_mode(self, tmp_path: Path, airgapped: bool) -> None:
@@ -524,19 +519,12 @@ class TestAgentTemplate:
 
     def test_operator_mounts(self, tmp_path: Path) -> None:
         jobs = _jobs(tmp_path)
-        cfg = _config(jobs, runtime=DockerRuntime(network="bridge", phenix_host_path="/srv/phenix"))
+        cfg = _config(jobs)
         home = jobs / ".run-homes" / LOGIN_ROLE
         home.mkdir(parents=True)
-        launch = validate_agent_request(
-            _agent_request(
-                phenix=True,
-                run_home={"path": str(home)},
-            ),
-            cfg,
-        )
+        launch = validate_agent_request(_agent_request(run_home={"path": str(home)}), cfg)
         kwargs = agent_run_kwargs(cfg, launch, network="bridge")
         binds = _binds(kwargs)
-        assert binds["/srv/phenix"] == ("/opt/phenix", True)
         assert binds[str(home)] == ("/agent/run-home", False)
         assert kwargs["environment"]["OPENSCIENTIST_RUN_HOME"] == "/agent/run-home"
         assert kwargs["labels"]["openscientist.run_home"] == str(home)
@@ -745,6 +733,41 @@ def _dataset_source(tmp_path: Path) -> Path:
     (root / "cohort-2026").mkdir()
     (root / "notes.txt").write_text("not a source", encoding="utf-8")
     return root
+
+
+class TestToolMounts:
+    @pytest.mark.parametrize("agent", [True, False])
+    def test_each_tool_is_its_own_read_only_mount(self, tmp_path: Path, agent: bool) -> None:
+        jobs = _jobs(tmp_path)
+        root = tmp_path / "tools"
+        (root / "phenix").mkdir(parents=True)
+        (root / "README").write_text("not a tool", encoding="utf-8")
+        (root / "linked").symlink_to(root / "phenix")
+        cfg = _config(jobs, tools_root=root)
+        if agent:
+            launch = validate_agent_request(_agent_request(), cfg)
+            kwargs = agent_run_kwargs(cfg, launch, network="bridge")
+            assert kwargs["environment"]["OPENSCIENTIST_TOOLS"] == "phenix"
+        else:
+            req = validate_exec_request(_executor_body(jobs), cfg)
+            kwargs = executor_run_kwargs(cfg, req, network="bridge")
+        binds = _binds(kwargs)
+        assert {
+            source: target for source, target in binds.items() if target[0].startswith("/opt/")
+        } == {str(root / "phenix"): ("/opt/phenix", True)}
+
+    def test_a_run_without_tools_lists_none(self, tmp_path: Path) -> None:
+        (tmp_path / "tools").mkdir()
+        cfg = _config(_jobs(tmp_path), tools_root=tmp_path / "tools")
+        kwargs = agent_run_kwargs(
+            cfg, validate_agent_request(_agent_request(), cfg), network="bridge"
+        )
+        assert "OPENSCIENTIST_TOOLS" not in kwargs["environment"]
+
+    def test_an_unreadable_tools_root_refuses_the_launch(self, tmp_path: Path) -> None:
+        cfg = _config(_jobs(tmp_path), tools_root=tmp_path / "no-tools-here")
+        with pytest.raises(ValidationError, match="tools root"):
+            validate_agent_request(_agent_request(), cfg)
 
 
 class TestDatasetMounts:

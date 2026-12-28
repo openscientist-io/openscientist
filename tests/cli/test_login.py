@@ -54,7 +54,7 @@ def test_login_refuses_no_method_until_one_is_set(checkout: Path):
         "true",
         "",
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
     result = runner.invoke(cli_app.app, ["setup"], input="\n".join(lines) + "\n")
     assert result.exit_code == 0
@@ -62,7 +62,7 @@ def test_login_refuses_no_method_until_one_is_set(checkout: Path):
     # what got saved, and the run consumed both passes through to the tail.
     assert env_value(checkout, ".env", "OPENSCIENTIST_DEV_MODE") == "true"
     assert env_value(checkout, ".env", "OPENSCIENTIST_AIRGAPPED") == "False"
-    assert env_value(checkout, ".env", "PHENIX_HOST_PATH") == ""
+    assert env_value(checkout, ".env", "OPENSCIENTIST_TOOLS_DIR") == ""
 
 
 def test_login_shows_the_callback_url_for_each_provider(checkout: Path):
@@ -78,7 +78,7 @@ def test_login_shows_the_callback_url_for_each_provider(checkout: Path):
         *_NO_OIDC,
         "",  # BOOTSTRAP_ADMIN_EMAILS
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
     result = runner.invoke(cli_app.app, ["setup"], input="\n".join(lines) + "\n")
     assert result.exit_code == 0
@@ -112,7 +112,7 @@ def test_login_refuses_an_unpaired_oauth_client(checkout: Path):
         "",
         "",
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
     result = runner.invoke(cli_app.app, ["setup"], input="\n".join(lines) + "\n")
     assert result.exit_code == 0
@@ -138,7 +138,7 @@ def test_login_does_not_offer_dev_mode_for_a_public_base_url(checkout: Path):
         *_NO_OIDC,
         "",  # BOOTSTRAP_ADMIN_EMAILS
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
     result = runner.invoke(cli_app.app, ["setup"], input="\n".join(lines) + "\n")
     assert result.exit_code == 0
@@ -201,7 +201,7 @@ def test_login_saves_a_keycloak_only_login(checkout: Path):
         "Keycloak",  # OIDC_DISPLAY_NAME
         "",  # BOOTSTRAP_ADMIN_EMAILS
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
     result = runner.invoke(cli_app.app, ["setup"], input="\n".join(lines) + "\n")
     assert result.exit_code == 0, result.output

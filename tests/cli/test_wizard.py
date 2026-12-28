@@ -37,7 +37,7 @@ def test_setup_writes_env_files(checkout: Path):
     # The PR 3 steps land their answers.
     assert env_value(checkout, ".env", "OPENSCIENTIST_DEV_MODE") == "true"
     assert env_value(checkout, ".env", "OPENSCIENTIST_AIRGAPPED") == "False"
-    assert env_value(checkout, ".env", "PHENIX_HOST_PATH") == ""
+    assert env_value(checkout, ".env", "OPENSCIENTIST_TOOLS_DIR") == ""
     # The secrets are generated but never shown.
     for key in envfiles.GENERATED_SECRETS:
         value = envfiles.file_values(checkout, envfiles.GENERATED_SECRETS[key]).get(key, "")
@@ -120,7 +120,7 @@ def test_setup_from_answers_writes_app_url(checkout: Path):
             "bootstrap_admin_emails": "",
         },
         "airgap": {"enabled": ""},
-        "phenix": {"host_path": ""},
+        "tools": {"dir": ""},
     }
     path = checkout / "answers.toml"
     answers_io.write_answers(path, tables)

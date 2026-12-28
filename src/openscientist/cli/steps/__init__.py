@@ -6,8 +6,8 @@ from openscientist.cli.steps.airgap import AirgapStep
 from openscientist.cli.steps.concurrency import ConcurrencyStep
 from openscientist.cli.steps.harness import HarnessStep
 from openscientist.cli.steps.login import LoginStep
-from openscientist.cli.steps.phenix import PhenixStep
 from openscientist.cli.steps.provider import ProviderStep
+from openscientist.cli.steps.tools import ToolsStep
 
 STEPS: tuple[Step, ...] = (
     ProviderStep(),
@@ -16,7 +16,7 @@ STEPS: tuple[Step, ...] = (
     ConcurrencyStep(),
     LoginStep(),
     AirgapStep(),
-    PhenixStep(),
+    ToolsStep(),
 )
 
 __all__ = [
@@ -26,7 +26,7 @@ __all__ = [
     "ConcurrencyStep",
     "HarnessStep",
     "LoginStep",
-    "PhenixStep",
     "ProviderStep",
     "Step",
+    "ToolsStep",
 ]

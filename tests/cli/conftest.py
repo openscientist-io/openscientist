@@ -84,7 +84,7 @@ def wizard_tail(dev_mode: str = "true", bind_address: str = "") -> list[str]:
     """The answers to every step after the provider's own questions.
 
     Address, harness and concurrency at their defaults, no OAuth client, the dev
-    mock login on, air-gapped off, no Phenix.
+    mock login on, air-gapped off, no tools directory.
     """
     return [
         "",  # OPENSCIENTIST_BASE_URL
@@ -106,7 +106,7 @@ def wizard_tail(dev_mode: str = "true", bind_address: str = "") -> list[str]:
         dev_mode,  # OPENSCIENTIST_DEV_MODE
         "",  # BOOTSTRAP_ADMIN_EMAILS
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
 
 
