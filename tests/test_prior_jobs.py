@@ -222,12 +222,14 @@ def test_a_refresh_follows_the_job_in_place(tmp_path: Path) -> None:
     its contents and never replaces it."""
     prior = uuid4()
     job_dir = _job_dir(tmp_path, prior)
+    (job_dir / "data" / "draft.csv").write_text("gene\n")
     export_prior_job(tmp_path, prior, {"iteration": 1})
     export = tmp_path / ".exports" / str(prior)
     inode = export.stat().st_ino
+    counts = (export / "data" / "counts.csv").stat().st_ino
 
     shutil.rmtree(job_dir / "provenance" / "iteration_1")
-    (job_dir / "data" / "counts.csv").unlink()
+    (job_dir / "data" / "draft.csv").unlink()
     (job_dir / "provenance" / "iteration_2").mkdir()
     (job_dir / "provenance" / "iteration_2" / "table.csv").write_text("a\n")
     (job_dir / "final_report.md").unlink()
@@ -238,20 +240,22 @@ def test_a_refresh_follows_the_job_in_place(tmp_path: Path) -> None:
     assert (export / "final_report.md").read_text() == "# Regenerated report"
     assert (export / "provenance" / "iteration_2" / "table.csv").read_text() == "a\n"
     assert not (export / "provenance" / "iteration_1").exists()
-    assert not (export / "data" / "counts.csv").exists()
+    assert not (export / "data" / "draft.csv").exists()
+    assert (export / "data" / "counts.csv").stat().st_ino == counts
     assert json.loads((export / KNOWLEDGE_FILE).read_text()) == {"iteration": 2}
 
 
-def test_a_job_that_ended_before_writing_data_exports_its_report(tmp_path: Path) -> None:
+def test_a_job_that_failed_before_writing_anything_exports_its_knowledge(tmp_path: Path) -> None:
     prior = uuid4()
     job_dir = _job_dir(tmp_path, prior)
     shutil.rmtree(job_dir / "data")
     shutil.rmtree(job_dir / "provenance")
+    (job_dir / "final_report.md").unlink()
 
     export_prior_job(tmp_path, prior, {"findings": []})
 
     export = tmp_path / ".exports" / str(prior)
-    assert sorted(path.name for path in export.iterdir()) == ["final_report.md", KNOWLEDGE_FILE]
+    assert [path.name for path in export.iterdir()] == [KNOWLEDGE_FILE]
 
 
 def test_a_file_the_kernel_refuses_to_link_is_copied(
