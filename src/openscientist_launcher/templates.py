@@ -15,6 +15,7 @@ from docker.types import LogConfig, Mount, Ulimit
 from openscientist_launcher.config import LauncherConfig
 from openscientist_launcher.datasets import DATASETS_MOUNT
 from openscientist_launcher.validation import (
+    EXPORTS_DIR,
     AgentLaunch,
     DatasetMount,
     ExecRequest,
@@ -27,6 +28,10 @@ AGENT_APP_DIR = "/agent"
 RUN_HOME_MOUNT = "/agent/run-home"
 #: The env that names the run home's mount to the harness.
 RUN_HOME_ENV = "OPENSCIENTIST_RUN_HOME"
+#: Where containers see the earlier jobs, each at ``<mount>/<job_id>``.
+PRIOR_JOBS_MOUNT = "/agent/prior-jobs"
+#: The env that lists the mounted earlier jobs to the harness.
+PRIOR_JOBS_ENV = "OPENSCIENTIST_PRIOR_JOBS"
 PHENIX_PATH = "/opt/phenix"
 MARKER_LABEL = "openscientist.launcher"
 FIREWALL_ENTRYPOINT = ["/agent-firewall-entrypoint.sh"]
@@ -64,6 +69,18 @@ def _dataset_binds(cfg: LauncherConfig, datasets: tuple[DatasetMount, ...]) -> l
     ]
 
 
+def _prior_job_binds(cfg: LauncherConfig, prior_jobs: tuple[str, ...]) -> list[Mount]:
+    """One read-only mount per earlier job, of its export and never its job directory."""
+    return [
+        _bind(
+            str(cfg.jobs_root / EXPORTS_DIR / prior),
+            f"{PRIOR_JOBS_MOUNT}/{prior}",
+            read_only=True,
+        )
+        for prior in prior_jobs
+    ]
+
+
 def _labels(cfg: LauncherConfig, job_id: str, container_type: str) -> dict[str, str]:
     return {
         "openscientist.job_id": job_id,
@@ -97,6 +114,8 @@ def agent_environment(launch: AgentLaunch) -> dict[str, str]:
     env[FIREWALL_MODE_ENV] = FIREWALL_MODE_AIRGAP if launch.airgapped else FIREWALL_MODE_RESTRICT
     if launch.run_home is not None:
         env[RUN_HOME_ENV] = RUN_HOME_MOUNT
+    if launch.prior_jobs:
+        env[PRIOR_JOBS_ENV] = ",".join(launch.prior_jobs)
     return env
 
 
@@ -167,6 +186,7 @@ def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) 
     data_dir = job_data_dir(cfg.jobs_root / launch.job_id, required=True)
     mounts.append(_bind(str(data_dir), f"{mount}/data", read_only=True))
     mounts.extend(_dataset_binds(cfg, launch.datasets))
+    mounts.extend(_prior_job_binds(cfg, launch.prior_jobs))
     if launch.phenix and cfg.phenix_host_path:
         phenix = Path(cfg.phenix_host_path).expanduser().resolve()
         mounts.append(_bind(str(phenix), PHENIX_PATH, read_only=True))
@@ -220,6 +240,7 @@ def executor_run_kwargs(cfg: LauncherConfig, req: ExecRequest, *, network: str) 
     if data_dir is not None:
         mounts.append(_bind(str(data_dir), f"{mount}/data", read_only=True))
     mounts.extend(_dataset_binds(cfg, req.datasets))
+    mounts.extend(_prior_job_binds(cfg, req.prior_jobs))
 
     kwargs: dict[str, Any] = {
         "image": cfg.executor_image,

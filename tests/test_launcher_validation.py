@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from openscientist_launcher.config import DockerRuntime, LauncherConfig
+from openscientist_launcher.config import DockerRuntime, KubernetesRuntime, LauncherConfig
 from openscientist_launcher.docker_backend import _airgap_hosts
 from openscientist_launcher.host_paths import jobs_root_problem
 from openscientist_launcher.templates import agent_run_kwargs, executor_run_kwargs
@@ -804,3 +804,94 @@ class TestDatasetMounts:
         with pytest.raises(ValidationError, match="not configured"):
             validate_agent_request(_agent_request(datasets=datasets), cfg)
         assert validate_agent_request(_agent_request(datasets=[]), cfg).datasets == ()
+
+
+PRIOR_ID = "99999999-8888-7777-6666-555555555555"
+OTHER_PRIOR_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def _exports(jobs: Path) -> Path:
+    exports = jobs / ".exports"
+    (exports / PRIOR_ID).mkdir(parents=True)
+    (exports / OTHER_PRIOR_ID).mkdir()
+    (jobs / PRIOR_ID).mkdir()
+    return exports
+
+
+class TestPriorJobMounts:
+    @pytest.mark.parametrize("agent", [True, False])
+    def test_each_prior_job_mounts_its_export_read_only(self, tmp_path: Path, agent: bool) -> None:
+        jobs = _jobs(tmp_path)
+        exports = _exports(jobs)
+        cfg = _config(jobs)
+        prior_jobs = [PRIOR_ID, OTHER_PRIOR_ID]
+        if agent:
+            launch = validate_agent_request(_agent_request(prior_jobs=prior_jobs), cfg)
+            kwargs = agent_run_kwargs(cfg, launch, network="bridge")
+            assert kwargs["environment"]["OPENSCIENTIST_PRIOR_JOBS"] == ",".join(prior_jobs)
+        else:
+            body = {**_executor_body(jobs), "prior_jobs": prior_jobs}
+            kwargs = executor_run_kwargs(cfg, validate_exec_request(body, cfg), network="bridge")
+        binds = _binds(kwargs)
+        assert binds[str(exports / PRIOR_ID)] == (f"/agent/prior-jobs/{PRIOR_ID}", True)
+        assert binds[str(exports / OTHER_PRIOR_ID)] == (f"/agent/prior-jobs/{OTHER_PRIOR_ID}", True)
+        assert str(jobs / PRIOR_ID) not in binds
+        assert str(exports) not in binds
+
+    def test_no_prior_jobs_sets_no_env(self, tmp_path: Path) -> None:
+        cfg = _config(_jobs(tmp_path))
+        launch = validate_agent_request(_agent_request(prior_jobs=[]), cfg)
+        assert launch.prior_jobs == ()
+        kwargs = agent_run_kwargs(cfg, launch, network="bridge")
+        assert "OPENSCIENTIST_PRIOR_JOBS" not in kwargs["environment"]
+
+    @pytest.mark.parametrize(
+        ("prior_jobs", "message"),
+        [
+            ([JOB_ID], "names the job itself"),
+            ([PRIOR_ID, PRIOR_ID], "is repeated"),
+            (["../" + PRIOR_ID[3:]], "not a job id"),
+            ([".exports"], "not a job id"),
+            ([1], "not a job id"),
+            (["00000000-0000-0000-0000-000000000000"], "has no export"),
+            ([f"{index:08d}-0000-0000-0000-000000000000" for index in range(21)], "bound"),
+            (PRIOR_ID, "must be a list"),
+        ],
+    )
+    @pytest.mark.parametrize("agent", [True, False])
+    def test_a_bad_prior_job_is_refused(
+        self, tmp_path: Path, agent: bool, prior_jobs: object, message: str
+    ) -> None:
+        jobs = _jobs(tmp_path)
+        _exports(jobs)
+        cfg = _config(jobs)
+        with pytest.raises(ValidationError, match=message):
+            if agent:
+                validate_agent_request(_agent_request(prior_jobs=prior_jobs), cfg)
+            else:
+                validate_exec_request({**_executor_body(jobs), "prior_jobs": prior_jobs}, cfg)
+
+    def test_prior_jobs_need_the_docker_backend(self, tmp_path: Path) -> None:
+        jobs = _jobs(tmp_path)
+        _exports(jobs)
+        runtime = KubernetesRuntime(namespace="jobs", claim="jobs", pending_timeout_seconds=60)
+        cfg = _config(jobs, runtime=runtime)
+        with pytest.raises(ValidationError, match="only by the Docker backend"):
+            validate_agent_request(_agent_request(prior_jobs=[PRIOR_ID]), cfg)
+        assert validate_agent_request(_agent_request(prior_jobs=[]), cfg).prior_jobs == ()
+
+    def test_a_symlinked_export_is_refused(self, tmp_path: Path) -> None:
+        jobs = _jobs(tmp_path)
+        exports = jobs / ".exports"
+        exports.mkdir()
+        (exports / PRIOR_ID).symlink_to(jobs / JOB_ID)
+        with pytest.raises(ValidationError, match="has no export"):
+            validate_agent_request(_agent_request(prior_jobs=[PRIOR_ID]), _config(jobs))
+
+    def test_a_symlinked_exports_directory_is_refused(self, tmp_path: Path) -> None:
+        jobs = _jobs(tmp_path)
+        elsewhere = tmp_path / "elsewhere"
+        (elsewhere / PRIOR_ID).mkdir(parents=True)
+        (jobs / ".exports").symlink_to(elsewhere)
+        with pytest.raises(ValidationError, match="no exports directory"):
+            validate_agent_request(_agent_request(prior_jobs=[PRIOR_ID]), _config(jobs))
