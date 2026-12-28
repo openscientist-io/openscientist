@@ -90,10 +90,10 @@ def upgrade() -> None:
         $$
         """
     )
+    # No column list, which would tie the trigger to is_public and block that column's own downgrade.
     op.execute(
         """
-        CREATE TRIGGER jobs_guard_datasets
-            BEFORE UPDATE OF dataset_access, is_public ON jobs
+        CREATE TRIGGER jobs_guard_datasets BEFORE UPDATE ON jobs
             FOR EACH ROW EXECUTE FUNCTION jobs_guard_datasets()
         """
     )
