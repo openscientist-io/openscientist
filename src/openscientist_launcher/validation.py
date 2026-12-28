@@ -8,12 +8,17 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from openscientist_launcher.config import LauncherConfig
+from openscientist_launcher.config import DockerRuntime, LauncherConfig
 from openscientist_launcher.datasets import DATASET_SLUG, MAX_DATASETS, source_path
 
 JOB_ID = re.compile(r"^[0-9a-f-]{36}$")
 LOGIN_ROLE = re.compile(r"^agent_[0-9a-f]{32}$")
 EGRESS_ENTRY = re.compile(r"^[A-Za-z0-9.-]+:\d{1,5}$")
+#: The directory under the jobs root holding each earlier job's export, which
+#: the web writes and no container mounts writable.
+EXPORTS_DIR = ".exports"
+#: How many earlier jobs one container mounts at most.
+MAX_PRIOR_JOBS = 20
 
 #: The only environment keys the agent template passes through. The provider
 #: keys are the union every provider can emit into a job container; the rest
@@ -120,6 +125,7 @@ class AgentLaunch:
     egress_allow: tuple[str, ...]
     pids_limit: int
     datasets: tuple[DatasetMount, ...]
+    prior_jobs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -140,6 +146,7 @@ class ExecRequest:
     data_files: tuple[dict[str, object], ...]
     pids_limit: int
     datasets: tuple[DatasetMount, ...]
+    prior_jobs: tuple[str, ...]
 
 
 def _as_mapping(body: object, key: str) -> dict[str, object]:
@@ -321,6 +328,44 @@ def _datasets(body: dict[str, object], cfg: LauncherConfig) -> tuple[DatasetMoun
     return tuple(mounts)
 
 
+def _real_directory(path: Path) -> bool:
+    """Whether ``path`` is a real directory, as the daemon follows a symlinked bind source."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _prior_jobs(body: dict[str, object], cfg: LauncherConfig, job_id: str) -> tuple[str, ...]:
+    """The earlier jobs the request names, each by the id of its export."""
+    raw = body.get("prior_jobs")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValidationError("prior_jobs must be a list")
+    if not raw:
+        return ()
+    if not isinstance(cfg.runtime, DockerRuntime):
+        raise ValidationError("prior_jobs are mounted only by the Docker backend")
+    if len(raw) > MAX_PRIOR_JOBS:
+        raise ValidationError("prior_jobs exceeds the launcher's bound")
+    exports = cfg.jobs_root / EXPORTS_DIR
+    if not _real_directory(exports):
+        raise ValidationError("the jobs root holds no exports directory")
+    seen: set[str] = set()
+    for prior in raw:
+        if not isinstance(prior, str) or not JOB_ID.match(prior):
+            raise ValidationError("a prior_jobs entry is not a job id")
+        if prior == job_id:
+            raise ValidationError("a prior_jobs entry names the job itself")
+        if prior in seen:
+            raise ValidationError("a prior_jobs entry is repeated")
+        if not _real_directory(exports / prior):
+            raise ValidationError("a prior_jobs entry has no export")
+        seen.add(prior)
+    return tuple(raw)
+
+
 def _run_home(body: dict[str, object], cfg: LauncherConfig) -> Path | None:
     raw = body.get("run_home")
     if raw is None:
@@ -353,6 +398,7 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
             "airgapped",
             "egress_allow",
             "datasets",
+            "prior_jobs",
         ),
     )
     if unknown:
@@ -427,6 +473,7 @@ def validate_agent_request(body: object, cfg: LauncherConfig) -> AgentLaunch:
         airgapped=airgapped,
         egress_allow=egress_allow,
         datasets=_datasets(body, cfg),
+        prior_jobs=_prior_jobs(body, cfg, job_id),
     )
 
 
@@ -445,6 +492,7 @@ def validate_exec_request(body: object, cfg: LauncherConfig) -> ExecRequest:
             "egress_allow",
             "input",
             "datasets",
+            "prior_jobs",
         ),
     )
     if unknown:
@@ -527,4 +575,5 @@ def validate_exec_request(body: object, cfg: LauncherConfig) -> ExecRequest:
         iteration=iteration,
         data_files=tuple(data_files),
         datasets=_datasets(body, cfg),
+        prior_jobs=_prior_jobs(body, cfg, job_id),
     )
