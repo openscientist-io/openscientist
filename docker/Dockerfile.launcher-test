@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN groupadd --gid 1001 jobs && \
     useradd --uid 1001 --gid 1001 --create-home agent && \
     useradd --create-home executor && \
-    printf 'import time\nwhile True:\n    time.sleep(600)\n' > /agent-entrypoint.py
+    printf 'import time\nprint("agent stand-in started", flush=True)\nwhile True:\n    time.sleep(600)\n' > /agent-entrypoint.py
 
 COPY docker/agent-firewall-entrypoint.sh /agent-firewall-entrypoint.sh
 RUN chmod +x /agent-firewall-entrypoint.sh

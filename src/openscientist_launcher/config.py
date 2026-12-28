@@ -9,6 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DIGEST_REFERENCE = re.compile(r"^[^@\s]+@(sha256:[0-9a-f]{64})$")
+#: A DNS-1123 label, the shape of a namespace.
+_DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+#: A DNS-1123 subdomain, the shape of a claim name.
+_DNS_SUBDOMAIN = re.compile(
+    r"^(?=.{1,253}$)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+)
+#: A label value, which every Job carries the instance id as.
+_LABEL_VALUE = re.compile(r"^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
 
 
 class ConfigError(Exception):
@@ -50,6 +59,19 @@ def _digests(env: Mapping[str, str], key: str) -> frozenset[str]:
     return frozenset(entries)
 
 
+def _matching(env: Mapping[str, str], key: str, pattern: re.Pattern[str], shape: str) -> str:
+    value = _require(env, key)
+    if not pattern.fullmatch(value):
+        raise ConfigError(f"{key} is not {shape}")
+    return value
+
+
+def reference_digest(image: str) -> str | None:
+    """The digest an image reference pins, as in ``repo@sha256:...``, or None."""
+    match = _DIGEST_REFERENCE.fullmatch(image)
+    return match.group(1) if match else None
+
+
 @dataclass(frozen=True)
 class DockerRuntime:
     """The settings only the Docker backend reads."""
@@ -65,8 +87,34 @@ class DockerRuntime:
         )
 
 
-_RUNTIMES: dict[str, type[DockerRuntime]] = {
+@dataclass(frozen=True)
+class KubernetesRuntime:
+    """The settings only the Kubernetes backend reads. The claim holds the jobs
+    root, which the launcher mounts at ``JOBS_ROOT``."""
+
+    namespace: str
+    claim: str
+    pending_timeout_seconds: int
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "KubernetesRuntime":
+        pending_timeout_seconds = _int(env, "JOBS_PENDING_TIMEOUT_SECONDS")
+        if pending_timeout_seconds <= 0:
+            raise ConfigError("JOBS_PENDING_TIMEOUT_SECONDS must be positive")
+        for key in ("AGENT_IMAGE", "EXECUTOR_IMAGE"):
+            if reference_digest(_require(env, key)) is None:
+                raise ConfigError(f"{key} must be a reference by digest, repo@sha256:...")
+        _matching(env, "LAUNCHER_INSTANCE_ID", _LABEL_VALUE, "a Kubernetes label value")
+        return cls(
+            namespace=_matching(env, "JOBS_NAMESPACE", _DNS_LABEL, "a Kubernetes namespace name"),
+            claim=_matching(env, "JOBS_CLAIM", _DNS_SUBDOMAIN, "a Kubernetes claim name"),
+            pending_timeout_seconds=pending_timeout_seconds,
+        )
+
+
+_RUNTIMES: dict[str, type[DockerRuntime] | type[KubernetesRuntime]] = {
     "docker": DockerRuntime,
+    "kubernetes": KubernetesRuntime,
 }
 
 
@@ -74,7 +122,7 @@ _RUNTIMES: dict[str, type[DockerRuntime]] = {
 class LauncherConfig:
     """Every bound the launcher enforces comes from here, never from a request."""
 
-    runtime: DockerRuntime
+    runtime: DockerRuntime | KubernetesRuntime
     jobs_root: Path
     agent_image: str
     executor_image: str
@@ -97,7 +145,8 @@ class LauncherConfig:
 
     @property
     def phenix_host_path(self) -> str | None:
-        return self.runtime.phenix_host_path
+        """Phenix is a host path, so only the Docker runtime can mount it."""
+        return self.runtime.phenix_host_path if isinstance(self.runtime, DockerRuntime) else None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "LauncherConfig":

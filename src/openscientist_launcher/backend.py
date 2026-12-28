@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol, TypedDict
 
-from openscientist_launcher.config import LauncherConfig
+from openscientist_launcher.config import KubernetesRuntime, LauncherConfig
 from openscientist_launcher.validation import AgentLaunch, ExecRequest
 
 LONG_CALL_THREADS = 64
@@ -92,6 +92,10 @@ class Backend(Protocol):
 
 def make_backend(cfg: LauncherConfig) -> Backend:
     """The backend ``LAUNCHER_BACKEND`` names."""
+    if isinstance(cfg.runtime, KubernetesRuntime):
+        from openscientist_launcher.kubernetes_backend import KubernetesBackend
+
+        return KubernetesBackend(cfg, cfg.runtime)
     from openscientist_launcher.docker_backend import DockerBackend
 
     return DockerBackend(cfg, cfg.runtime)
