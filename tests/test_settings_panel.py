@@ -352,6 +352,7 @@ def _panel_ui_mock() -> MagicMock:
     mock = MagicMock()
     for name in ("card", "column", "row", "element"):
         setattr(mock, name, _make_element)
+    mock.radio.return_value.value = "all_granted"
     return mock
 
 
@@ -390,6 +391,7 @@ def test_every_setting_column_has_a_form_field() -> None:
         settings_panel._AIRGAP[0],
         settings_panel._COST_VISIBILITY[0],
         settings_panel._AUTO_APPROVE[0],
+        settings_panel._DATASET_ACCESS[0],
     }
     assert form == columns
 

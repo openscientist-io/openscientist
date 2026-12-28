@@ -112,7 +112,7 @@ async def set_user_priority_status(
 @ui.page("/admin")
 @require_auth
 @require_admin
-async def admin_page() -> None:
+async def admin_page(tab: str = "Users") -> None:
     """Admin page for managing orphaned jobs and user assignments."""
     # Before the page is sent, so the links go into the first HTML the
     # browser receives and the settings icons render without a flash.
@@ -141,7 +141,8 @@ async def admin_page() -> None:
             usage_tab = ui.tab("Usage", icon="insights")
             settings_tab = ui.tab("Settings", icon="tune")
 
-        with ui.tab_panels(tabs, value=users_tab).classes("w-full"):
+        names = {candidate.props["name"] for candidate in tabs.default_slot.children}
+        with ui.tab_panels(tabs, value=tab if tab in names else "Users").classes("w-full"):
             # Orphaned Jobs Panel (deferred, filled below)
             orphaned_panel = ui.tab_panel(orphaned_tab)
 

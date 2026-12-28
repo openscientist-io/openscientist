@@ -11,6 +11,7 @@ from uuid import UUID
 from nicegui import background_tasks, ui
 from nicegui.events import GenericEventArguments
 
+from openscientist.admin_settings import current_admin_settings
 from openscientist.datasets import (
     DatasetError,
     DatasetText,
@@ -42,6 +43,7 @@ from openscientist.webapp_components.components.paged_table import (
     TablePage,
     list_page,
 )
+from openscientist.webapp_components.pages.settings_panel import DATASET_ACCESS_LABELS
 from openscientist.webapp_components.utils.permissions import (
     admin_access,
     admin_actor,
@@ -563,10 +565,16 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
             await candidates.reload()
             await on_changed()
 
-        def _confirm_revoke(user_id: UUID, who: str) -> None:
+        async def _confirm_revoke(user_id: UUID, who: str) -> None:
+            current = await current_admin_settings()
             with ui.dialog() as confirm, ui.card().classes("w-[520px]"):
                 ui.label("Remove Access").classes("text-h6")
                 ui.label(f"Remove {who}'s access to {name}?")
+                if current.dataset_access == "picked":
+                    ui.label(
+                        f"Jobs shared with {who} that use this dataset are hidden from them "
+                        "until they get access again."
+                    ).classes("text-sm text-gray-600 mt-2")
 
                 async def revoke() -> None:
                     access = await admin_access()
@@ -632,6 +640,10 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
 
 async def render_datasets_panel() -> None:
     """Render the admin's Datasets tab."""
+    current = await current_admin_settings()
+    with ui.row().classes("w-full items-center gap-2 text-sm text-gray-600 mb-2"):
+        ui.label(DATASET_ACCESS_LABELS[current.dataset_access])
+        ui.link("Change it in Settings", "/admin?tab=Settings").classes("text-cyan-700")
     with ui.row().classes("w-full items-center justify-between gap-4 mb-2"):
         ui.label(
             "Copy dataset directories into the dataset source outside OpenScientist, "

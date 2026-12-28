@@ -16,15 +16,22 @@ from openscientist.auth import (
     is_current_user_admin,
     require_auth,
 )
-from openscientist.datasets import dataset_rows
+from openscientist.datasets import (
+    DatasetError,
+    UnavailableDatasetsError,
+    dataset_rows,
+    picker_datasets,
+)
 from openscientist.exceptions import BudgetExceededError, IterationLimitError
 from openscientist.providers import check_provider_config
+from openscientist.sizes import format_size
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
 from openscientist.webapp_components.components.banners import (
     render_config_error_banner,
     render_pending_approval_notice,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
+from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.pages.datasets_list import granted_datasets_table
 from openscientist.webapp_components.utils.permissions import revalidate_session
 from openscientist.webapp_components.utils.session import (
@@ -79,6 +86,7 @@ async def _submit_job(
     max_iterations: ui.number,
     use_hypotheses: ui.switch,
     coinvestigate_mode: ui.switch,
+    picked_datasets: dict[str, dict[str, object]] | None = None,
 ) -> None:
     """Validate input and create a new discovery job."""
     user_info = await revalidate_session()
@@ -111,10 +119,19 @@ async def _submit_job(
             auto_start=True,
             investigation_mode=mode,
             owner_id=current_user_id,
+            picked_datasets=[uuid.UUID(identifier) for identifier in (picked_datasets or {})],
         )
         ui.notify(f"Job {job_id} created and started!", type="positive")
         clear_uploaded_files(session_id)
         ui.navigate.to(f"/job/{job_id}")
+    except UnavailableDatasetsError as refusal:
+        names = [
+            str((picked_datasets or {}).get(str(identifier), {}).get("name", "A picked dataset"))
+            for identifier in refusal.dataset_ids
+        ]
+        ui.notify(f"You no longer have access to {', '.join(sorted(names))}", type="negative")
+    except DatasetError as refusal:
+        ui.notify(str(refusal), type="negative")
     except (BudgetExceededError, IterationLimitError) as exc:
         logger.warning("Job creation refused by an admin limit: %s", exc)
         message = str(exc)
@@ -208,6 +225,167 @@ class _JobUpload(ui.upload):
         return super().reset()
 
 
+def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, object]]) -> None:
+    with ui.column().classes("w-full gap-1"):
+        ui.label("Datasets").classes("text-subtitle2 font-bold")
+        with ui.row().classes("items-center gap-2"):
+            count = ui.label().classes("text-sm text-gray-600")
+            add_button = ui.button("Add datasets", icon="add").props(
+                "outline dense no-caps color=primary"
+            )
+        chips = ui.row().classes("gap-2 mt-1")
+        ui.label(
+            "Only users with access to every dataset you pick can be given access "
+            "to this job, and it cannot be made public."
+        ).classes("text-xs text-orange-700 mt-1")
+
+    def remove(identifier: str) -> None:
+        picked.pop(identifier, None)
+        show_picked()
+
+    def show_picked() -> None:
+        count.set_text(
+            f"{len(picked)} dataset{'s' if len(picked) != 1 else ''} picked"
+            if picked
+            else "No datasets picked. The job reads only your uploads."
+        )
+        add_button.set_text("Change datasets" if picked else "Add datasets")
+        chips.clear()
+        with chips:
+            for identifier, row in picked.items():
+                with ui.chip(
+                    f"{row['name']} · v{row['version']}",
+                    icon="dataset",
+                    removable=True,
+                    on_value_change=lambda event, identifier=identifier: remove(identifier),
+                ).props("outline color=primary"):
+                    ui.tooltip(f"/datasets/{row['slug']}")
+
+    async def open_picker() -> None:
+        with ui.dialog() as dialog, ui.card().classes("w-[860px] max-w-[95vw]"):
+            ui.label("Add Datasets").classes("text-h6")
+            with ui.row().classes("w-full items-center gap-3"):
+                sort = ui.select(
+                    {
+                        "recent": "Recently used by you",
+                        "name": "Name",
+                        "size": "Size, largest first",
+                    },
+                    value="recent",
+                    label="Sort",
+                ).props("outlined dense")
+                only = ui.switch("Picked only")
+
+            async def load(search: str, offset: int, limit: int) -> TablePage:
+                rows, total = await picker_datasets(
+                    user_id,
+                    search,
+                    offset,
+                    limit,
+                    sort=str(sort.value),
+                    picked=[uuid.UUID(str(row["id"])) for row in table.selected]
+                    if only.value
+                    else None,
+                )
+                return TablePage(
+                    [
+                        {
+                            "id": str(row.id),
+                            "slug": row.slug,
+                            "name": row.name,
+                            "description": row.description,
+                            "version": row.version,
+                            "size": format_size(row.size_bytes),
+                            "used": row.last_used.strftime("%Y-%m-%d")
+                            if row.last_used
+                            else "never",
+                        }
+                        for row in rows
+                    ],
+                    total,
+                )
+
+            table = PagedTable(
+                load,
+                columns=[
+                    {"name": "name", "label": "Dataset", "field": "name", "align": "left"},
+                    {
+                        "name": "version",
+                        "label": "Version",
+                        "field": "version",
+                        "align": "center",
+                        "headerStyle": "width: 5.5rem",
+                    },
+                    {
+                        "name": "size",
+                        "label": "Size",
+                        "field": "size",
+                        "align": "right",
+                        "headerStyle": "width: 6.5rem",
+                    },
+                    {
+                        "name": "used",
+                        "label": "You last used it",
+                        "field": "used",
+                        "align": "left",
+                        "headerStyle": "width: 9.5rem",
+                    },
+                ],
+                row_key="id",
+                search_placeholder="Search by name or description",
+                empty="No datasets available.",
+                error_message="Could not load datasets.",
+                selection="multiple",
+                marker="dataset-picker",
+            )
+            table.table.props("flat bordered table-style='table-layout: fixed'")
+            table.table.add_slot(
+                "body-cell-name",
+                """
+                <q-td :props="props" style="max-width: 0">
+                  <div class="text-sm font-medium ellipsis">{{ props.row.name }}</div>
+                  <div class="text-xs text-gray-600 ellipsis">{{ props.row.description }}</div>
+                  <q-tooltip max-width="28rem">{{ props.row.description }}</q-tooltip>
+                </q-td>
+            """,
+            )
+            table.table.selected = list(picked.values())
+
+            async def selection_changed() -> None:
+                if only.value:
+                    await table.reload()
+
+            table.table.on_select(selection_changed)
+            sort.on_value_change(table.show_first_page)
+            only.on_value_change(table.show_first_page)
+
+            def pick_shown() -> None:
+                chosen = {str(row["id"]): row for row in table.selected}
+                chosen.update((str(row["id"]), row) for row in table.table.rows)
+                table.table.selected = list(chosen.values())
+
+            def clear() -> Awaitable[None] | None:
+                table.clear_selection()
+                return table.show_first_page() if only.value else None
+
+            def done() -> None:
+                picked.clear()
+                picked.update((str(row["id"]), row) for row in table.selected)
+                show_picked()
+                dialog.close()
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Pick all shown", on_click=pick_shown).props("flat no-caps")
+                ui.button("Clear", on_click=clear).props("flat no-caps")
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Done", on_click=done).props("color=primary")
+        dialog.open()
+        await table.show_first_page()
+
+    add_button.on_click(open_picker)
+    show_picked()
+
+
 async def _render_datasets_line(user_id: uuid.UUID) -> None:
     """How many datasets a new job gets, with View listing them, nothing while there are none."""
     _, total = await dataset_rows(user_id, "", 0, 1)
@@ -250,6 +428,7 @@ async def new_job_page() -> None:
 
     is_configured, provider_name, config_errors = check_provider_config()
     admin = await current_admin_settings()
+    picked_datasets: dict[str, dict[str, object]] = {}
     max_file_size_mb = admin.max_file_size_mb
     iteration_cap = admin.max_iterations
     render_navigator(active_page="new", show_new_job=is_configured)
@@ -286,7 +465,10 @@ async def new_job_page() -> None:
 
         _JobUpload(session_id, max_file_size_mb).classes("w-full os-compact-upload")
         if user_id is not None:
-            await _render_datasets_line(uuid.UUID(user_id))
+            if admin.dataset_access == "picked":
+                _render_dataset_picker(uuid.UUID(user_id), picked_datasets)
+            else:
+                await _render_datasets_line(uuid.UUID(user_id))
 
         ui.separator()
 
@@ -338,6 +520,7 @@ async def new_job_page() -> None:
                         max_iterations=max_iterations,
                         use_hypotheses=use_hypotheses,
                         coinvestigate_mode=coinvestigate_mode,
+                        picked_datasets=picked_datasets,
                     )
                 finally:
                     submit_button.enable()

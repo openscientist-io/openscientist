@@ -77,6 +77,13 @@ _FIELDS: tuple[tuple[str, str, str, str, str], ...] = (
 _AIRGAP = ("airgapped", "Air-gap")
 _COST_VISIBILITY = ("show_job_costs", "Show job costs to users")
 _AUTO_APPROVE = ("auto_approve_email_domains", "Auto-approve email domains")
+_DATASET_ACCESS = ("dataset_access", "Dataset access rule")
+DATASET_ACCESS_LABELS = {
+    "all_granted": "Every job gets all the datasets its author has access to. "
+    "Sharing a job is up to its author.",
+    "picked": "Authors pick the datasets of each job. A job holding datasets can only be shared "
+    "with users who have access to all of them, and cannot be made public.",
+}
 
 # The Font Awesome Free solid class for each field's icon, shown left of the
 # input. Every _FIELDS column and the air-gap switch must have an entry.
@@ -98,6 +105,7 @@ _FIELD_ICONS: dict[str, str] = {
     "session_duration_days": "fa-solid fa-user-clock",
     "airgapped": "fa-solid fa-plug-circle-xmark",
     "auto_approve_email_domains": "fa-solid fa-user-check",
+    "dataset_access": "fa-solid fa-database",
 }
 
 
@@ -107,7 +115,8 @@ def _setting_icon(column: str) -> ui.icon:
 
 
 _LABELS = {
-    column: label for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _AUTO_APPROVE)
+    column: label
+    for column, label, *_ in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _AUTO_APPROVE, _DATASET_ACCESS)
 }
 _INT_COLUMNS = {column for column, *_, kind in _FIELDS if kind == "int"}
 _CHECK = re.compile(r"ck_admin_settings_([a-z0-9_]+)")
@@ -290,7 +299,7 @@ async def save_admin_settings(access: AdminAccess, values: dict[str, object]) ->
         # The floor owns the switch, so a locked form never edits the row's value.
         fields = [
             field
-            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _AUTO_APPROVE)
+            for field in (*_FIELDS, _AIRGAP, _COST_VISIBILITY, _AUTO_APPROVE, _DATASET_ACCESS)
             if not (floor and field[0] == "airgapped")
         ]
         changes: list[AdminSettingChange] = []
@@ -415,6 +424,16 @@ async def _render_settings(container: ui.column) -> None:
                             column, current, numbers, no_limit, hints.get(column, ())
                         )
 
+            ui.label("Datasets").classes("text-subtitle2 font-bold text-gray-700 mt-4")
+            with ui.row().classes("w-full items-start no-wrap gap-2"):
+                _setting_icon("dataset_access").classes("mt-3")
+                with ui.column().classes("gap-0"):
+                    dataset_access = ui.radio(DATASET_ACCESS_LABELS, value=current.dataset_access)
+                    ui.label(
+                        "Who may see a job that uses datasets. Each job keeps the rule it was "
+                        "created under."
+                    ).classes("text-xs text-gray-500 ml-2")
+
             ui.label("Connection").classes("text-subtitle2 font-bold text-gray-700 mt-4")
             with ui.row().classes("w-full items-start gap-4"):
                 with ui.row().classes("items-center gap-1"):
@@ -437,6 +456,7 @@ async def _render_settings(container: ui.column) -> None:
                 try:
                     values = _collect(numbers, no_limit, switch)
                     values["show_job_costs"] = bool(cost_visibility.value)
+                    values["dataset_access"] = dataset_access.value
                 except ValueError as exc:
                     ui.notify(str(exc), type="negative")
                     return

@@ -78,6 +78,10 @@ class AdminSettings(Base):
     show_job_costs: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
     )
+    # Which datasets new jobs hold, every one the owner may use or the ones the owner picks.
+    dataset_access: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'all_granted'")
+    )
     # Email domains whose verified sign-ins are approved automatically, none by default.
     auto_approve_email_domains: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default=text("'{}'")
