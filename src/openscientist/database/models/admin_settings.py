@@ -78,6 +78,9 @@ class AdminSettings(Base):
     show_job_costs: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
     )
+    osai_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
     # Email domains whose verified sign-ins are approved automatically, none by default.
     auto_approve_email_domains: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default=text("'{}'")

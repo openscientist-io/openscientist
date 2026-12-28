@@ -26,6 +26,8 @@ MAX_FORM_OVERHEAD_BYTES = 1024 * 1024
 _NICEGUI_UPLOAD = re.compile(
     r"/_nicegui/client/(?P<client_id>[^/]+)/upload/(?P<upload_id>[0-9]+)/?"
 )
+# The API routes that take multipart uploads: a job and a plan.
+_API_UPLOAD = re.compile(r"/api/v1/(?:jobs|plans)/*")
 
 
 class _MultipartLimits:
@@ -116,7 +118,7 @@ class UploadLimitsMiddleware:
             scope["type"] != "http"
             or scope["method"] != "POST"
             or not (
-                scope["path"].rstrip("/") == "/api/v1/jobs"
+                _API_UPLOAD.fullmatch(scope["path"])
                 or (self.include_nicegui and _NICEGUI_UPLOAD.fullmatch(scope["path"]))
             )
         ):

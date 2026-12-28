@@ -11,7 +11,13 @@ from sqlalchemy import select
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
 from openscientist.database.session import get_admin_session
-from openscientist.job.types import FINISH_EARLY_STATUSES, STOPPED_BY_USER, JobInfo, JobStatus
+from openscientist.job.types import (
+    FINISH_EARLY_STATUSES,
+    STOPPED_BY_USER,
+    JobInfo,
+    JobKind,
+    JobStatus,
+)
 from openscientist.share_service import find_share_target_by_email
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
@@ -561,6 +567,8 @@ def _render_choice(
 
 def _render_stop_choice(job: JobInfo, on_stop: _Callback) -> None:
     """The Stop and write report row, absent before the job starts iterating."""
+    if job.kind is JobKind.PLAN:
+        return
     if job.status is JobStatus.GENERATING_REPORT:
         caption = "The report is already being written."
     elif job.status not in FINISH_EARLY_STATUSES:
@@ -614,6 +622,10 @@ def render_delete_dialog(
                 _render_dialog_header(
                     "Delete job" if ended else "End or delete job", job_id, dialog
                 )
+                if job is not None and job.kind is JobKind.PLAN:
+                    ui.label(
+                        "The jobs launched from this research plan are kept, and keep running."
+                    ).classes("text-caption text-gray-700 mb-1")
                 with ui.list().props("separator").classes("w-full"):
                     if job is not None and not ended:
                         _render_stop_choice(job, stop)

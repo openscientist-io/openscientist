@@ -168,8 +168,9 @@ class ClaudeCodeAgent(AbstractAgent[ClaudeCompatible]):
         return cls.system_prompt()
 
     async def prepare_job_workspace(self, *, use_hypotheses: bool = False) -> None:
-        # Claude's rich per-job CLAUDE.md is always written; skills follow.
-        self._write_job_claude_md(use_hypotheses=use_hypotheses)
+        # Claude's rich per-job CLAUDE.md is written for every discovery run; skills follow.
+        if not self._config.planner:
+            self._write_job_claude_md(use_hypotheses=use_hypotheses)
         await super().prepare_job_workspace(use_hypotheses=use_hypotheses)
 
     def _write_job_claude_md(self, *, use_hypotheses: bool = False) -> None:

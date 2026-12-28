@@ -13,8 +13,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-#: The reply to one request, from the request body: a Read of a file path, or a closing text.
-Reply = Callable[[dict[str, object]], "ReadFile | Say"]
+#: The reply to one request, from the request body: a tool call, or a closing text.
+Reply = Callable[[dict[str, object]], "ReadFile | CallTool | Say"]
 
 
 class ReadFile:
@@ -22,6 +22,12 @@ class ReadFile:
         self.path = path
         self.offset = offset
         self.limit = limit
+
+
+class CallTool:
+    def __init__(self, name: str, arguments: dict[str, object]) -> None:
+        self.name = name
+        self.arguments = arguments
 
 
 class Say:
@@ -45,19 +51,22 @@ def _message_start() -> dict[str, object]:
     }
 
 
-def _events(reply: ReadFile | Say) -> list[dict[str, object]]:
+def _events(reply: ReadFile | CallTool | Say, number: int) -> list[dict[str, object]]:
     if isinstance(reply, ReadFile):
+        reply = CallTool(
+            "Read", {"file_path": reply.path, "offset": reply.offset, "limit": reply.limit}
+        )
+    if isinstance(reply, CallTool):
         block: dict[str, object] = {
             "type": "tool_use",
-            "id": "toolu_fake",
-            "name": "Read",
+            # Each call its own id, as the CLI pairs a result with its call by id.
+            "id": f"toolu_fake_{number}",
+            "name": reply.name,
             "input": {},
         }
         delta: dict[str, object] = {
             "type": "input_json_delta",
-            "partial_json": json.dumps(
-                {"file_path": reply.path, "offset": reply.offset, "limit": reply.limit}
-            ),
+            "partial_json": json.dumps(reply.arguments),
         }
         stop = "tool_use"
     else:
@@ -125,7 +134,7 @@ class FakeAnthropicApi:
                 self.send_response(200)
                 self.send_header("content-type", "text/event-stream")
                 self.end_headers()
-                for event in _events(api.reply(body)):
+                for event in _events(api.reply(body), len(api.requests)):
                     self.wfile.write(
                         f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
                     )

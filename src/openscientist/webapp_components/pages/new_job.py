@@ -17,6 +17,7 @@ from openscientist.auth import (
     require_auth,
 )
 from openscientist.exceptions import BudgetExceededError, IterationLimitError
+from openscientist.osai.launch import LaunchError, start_planning
 from openscientist.providers import check_provider_config
 from openscientist.upload_limits import MAX_UPLOAD_FILES_PER_REQUEST
 from openscientist.webapp_components.components.banners import (
@@ -37,6 +38,10 @@ from openscientist.webapp_components.utils.session import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The two ways to start work from the page.
+_DISCOVERY = "discovery"
+_OSAI = "osai"
 
 app.on_startup(clear_upload_storage)
 app.on_shutdown(clear_upload_storage)
@@ -122,6 +127,44 @@ async def _submit_job(
     except Exception as exc:
         logger.error("Error creating job: %s", exc, exc_info=True)
         _notify_creation_error(exc)
+
+
+async def _start_osai(*, job_manager: Any, session_id: str, goal: ui.textarea) -> None:
+    """Validate the goal and start a plan job, in which OSAI turns the goal
+    into a research plan."""
+    user_info = await revalidate_session()
+    if user_info is None:
+        ui.notify("Authentication required. Please log in again.", type="negative")
+        ui.navigate.to("/login")
+        return
+    if not user_info["can_start_jobs"]:
+        ui.notify("Your account is pending administrator approval.", type="warning")
+        return
+    text = goal.value.strip()
+    if len(text) < 10:
+        ui.notify("Describe your goal in at least 10 characters", type="negative")
+        return
+    try:
+        job = await start_planning(
+            job_manager,
+            user_id=uuid.UUID(user_info["user_id"]),
+            goal=text,
+            data_files=_persist_uploaded_files(session_id),
+        )
+    except LaunchError as exc:
+        logger.warning("The plan job was not started: %s", exc)
+        message = str(exc)
+        if not await costs_visible(is_current_user_admin()):
+            message = hide_cost_amounts(message) or message
+        ui.notify(message, type="negative")
+        return
+    except Exception as exc:
+        logger.error("Error starting OSAI: %s", exc, exc_info=True)
+        _notify_creation_error(exc)
+        return
+    ui.notify("OSAI started", type="positive")
+    clear_uploaded_files(session_id)
+    ui.navigate.to(f"/job/{job.job_id}")
 
 
 def _handle_upload(e: UploadEventArguments, session_id: str) -> Awaitable[None]:
@@ -243,7 +286,27 @@ async def new_job_page() -> None:
         .style("min-height: calc(100vh - 6.5rem)"),
         ui.card().classes("w-full max-w-2xl p-6 gap-4"),
     ):
-        ui.label("Submit Discovery Job").classes("text-h6")
+        with ui.row().classes("w-full items-center justify-between gap-2"):
+            ui.label("New Job").classes("text-h6")
+            modes = {_DISCOVERY: "Discovery job"}
+            if admin.osai_enabled:
+                modes[_OSAI] = "Work with OSAI"
+            mode = ui.toggle(modes, value=_DISCOVERY).props(
+                "no-caps rounded unelevated toggle-color=primary"
+            )
+            mode.set_visibility(len(modes) > 1)
+
+        with (
+            ui.row()
+            .classes("w-full items-start gap-3 p-3 rounded bg-indigo-50 border border-indigo-200")
+            .bind_visibility_from(mode, "value", value=_OSAI)
+        ):
+            ui.icon("auto_awesome", color="indigo", size="md")
+            ui.label(
+                "OSAI searches the literature for your goal and drafts a research plan: a "
+                "precise research question, and runs of specialised agents with the skills "
+                "and tools each needs. You review and edit the plan, then launch its runs."
+            ).classes("text-sm text-indigo-900 flex-1")
 
         research_question = (
             ui.textarea(
@@ -255,11 +318,31 @@ async def new_job_page() -> None:
             .props("outlined autogrow input-style={'minHeight': '72px'}")
         )
 
+        def show_mode(value: str) -> None:
+            if value == _OSAI:
+                research_question.label = "Your goal: a question, a prompt or a research interest"
+                research_question.props(
+                    "placeholder='e.g., I want to understand how gut microbiota affect anxiety "
+                    "in mice, and what my attached behaviour data says about it'"
+                )
+            else:
+                research_question.label = "Research Question"
+                research_question.props(
+                    "placeholder='e.g., What interesting patterns can be found in the "
+                    "attached data, and what biological mechanisms explain them?'"
+                )
+
+        mode.on_value_change(lambda e: show_mode(e.value))
+
         _JobUpload(session_id, max_file_size_mb).classes("w-full os-compact-upload")
 
-        ui.separator()
+        ui.separator().bind_visibility_from(mode, "value", value=_DISCOVERY)
 
-        with ui.row().classes("w-full items-start gap-x-8 gap-y-4"):
+        with (
+            ui.row()
+            .classes("w-full items-start gap-x-8 gap-y-4")
+            .bind_visibility_from(mode, "value", value=_DISCOVERY)
+        ):
             max_iterations = (
                 ui.number(
                     label="Max Iterations",
@@ -300,15 +383,27 @@ async def new_job_page() -> None:
                     return
                 submit_button.disable()
                 try:
-                    await _submit_job(
-                        job_manager=job_manager,
-                        session_id=session_id,
-                        research_question=research_question,
-                        max_iterations=max_iterations,
-                        use_hypotheses=use_hypotheses,
-                        coinvestigate_mode=coinvestigate_mode,
-                    )
+                    if mode.value == _OSAI:
+                        await _start_osai(
+                            job_manager=job_manager,
+                            session_id=session_id,
+                            goal=research_question,
+                        )
+                    else:
+                        await _submit_job(
+                            job_manager=job_manager,
+                            session_id=session_id,
+                            research_question=research_question,
+                            max_iterations=max_iterations,
+                            use_hypotheses=use_hypotheses,
+                            coinvestigate_mode=coinvestigate_mode,
+                        )
                 finally:
                     submit_button.enable()
 
             submit_button = ui.button("Start Discovery", on_click=on_submit).props("color=primary")
+
+            def name_the_submit() -> None:
+                submit_button.text = "Start OSAI" if mode.value == _OSAI else "Start Discovery"
+
+            mode.on_value_change(name_the_submit)
