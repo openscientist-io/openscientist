@@ -56,6 +56,57 @@ if [ "$MODE" = "restrict" ]; then
     fi
 fi
 
+# The range drops protect neighbours only while their addresses are private.
+onlink_rules=""
+if [ "$MODE" = "restrict" ]; then
+    onlink_rules=$({
+        awk '
+            function hex2dec(h,  i, c, v) {
+                v = 0
+                for (i = 1; i <= length(h); i++) {
+                    c = substr(h, i, 1)
+                    v = v * 16 + index("0123456789abcdef", tolower(c)) - 1
+                }
+                return v
+            }
+            function bits(v,  c) {
+                c = 0
+                while (v > 0) { c += v % 2; v = int(v / 2) }
+                return c
+            }
+            NR > 1 && $1 != "lo" && $3 == "00000000" && $8 != "00000000" {
+                flags = hex2dec($4)
+                # Skip routes that are down (RTF_UP) or reject traffic (RTF_REJECT).
+                if (flags % 2 == 0 || int(flags / 512) % 2 == 1) next
+                h = $2
+                print "        ip daddr " hex2dec(substr(h, 7, 2)) "." hex2dec(substr(h, 5, 2)) "." hex2dec(substr(h, 3, 2)) "." hex2dec(substr(h, 1, 2)) "/" bits(hex2dec($8)) " drop"
+            }' /proc/net/route
+        if [ -r /proc/net/ipv6_route ]; then
+            # Multicast routes stay open, since neighbour discovery solicits through them.
+            awk '
+                function hex2dec(h,  i, c, v) {
+                    v = 0
+                    for (i = 1; i <= length(h); i++) {
+                        c = substr(h, i, 1)
+                        v = v * 16 + index("0123456789abcdef", tolower(c)) - 1
+                    }
+                    return v
+                }
+                $10 != "lo" && $5 == "00000000000000000000000000000000" && $2 != "00" && substr($1, 1, 2) != "ff" {
+                    flags = hex2dec($9)
+                    if (flags % 2 == 0 || int(flags / 512) % 2 == 1) next
+                    address = ""
+                    for (i = 0; i < 8; i++) address = address (i ? ":" : "") substr($1, i * 4 + 1, 4)
+                    print "        ip6 daddr " address "/" hex2dec($2) " drop"
+                }' /proc/net/ipv6_route
+        fi
+    } | LC_ALL=C sort -u)
+    if [ -n "$onlink_rules" ]; then
+        onlink_rules="${onlink_rules}
+"
+    fi
+fi
+
 # Outside a compose stack /etc/resolv.conf names the host's resolvers, which sit in a
 # private range, so pin their port 53 above the range drops.
 dns_rules=""
@@ -90,6 +141,7 @@ table inet airgap {
         type filter hook output priority 0; policy accept;
         oif "lo" accept
         ct state established,related accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
 ${accept_rules}${dns_rules}        ip daddr 169.254.0.0/16 drop
         ip daddr 10.0.0.0/8 drop
         ip daddr 172.16.0.0/12 drop
@@ -99,7 +151,7 @@ ${accept_rules}${dns_rules}        ip daddr 169.254.0.0/16 drop
         ip6 daddr fe80::/10 drop
         ip6 daddr fc00::/7 drop
         ip6 daddr fd00:ec2::254 drop
-${gateway_rule}    }
+${onlink_rules}${gateway_rule}    }
 ${input_chain}}
 NFT
 else
