@@ -1,10 +1,10 @@
 """Shared UI helpers, colours and state elements for the web app."""
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from nicegui import ui
 from sqlalchemy import select
@@ -128,14 +128,29 @@ def get_category_color(category: str) -> str:
     return CATEGORY_COLORS.get(category.lower(), "gray")
 
 
+class StatBadge(NamedTuple):
+    """A stat badge. The label picks the icon and names the value in the alt
+    text, and ``text`` replaces the visible ``label: value``."""
+
+    label: str
+    value: str | int
+    color: str
+    text: str | None = None
+
+
+def count_noun(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
+
 def render_stat_badges(
-    stats: list[tuple[str, str | int, str]],
+    stats: Sequence[StatBadge | tuple[str, str | int, str]],
     icon_map: dict[str, str] | None = None,
 ) -> ui.row:
     """Render a compact row of stat badges that wraps on narrow screens.
 
-    Returns the row so a caller can append a small sibling, like the
-    run-environment info icon.
+    Each badge's aria-label reads ``label: value``, and so does its tooltip
+    when the visible text is shorter. Returns the row so a caller can append a
+    small sibling, like the run-environment info icon.
     """
     default_icons = {
         "Total": "list",
@@ -148,9 +163,10 @@ def render_stat_badges(
         "Findings": "lightbulb",
         "Papers": "article",
         "Papers Reviewed": "article",
+        "Hypotheses": "science",
         "Skills": "school",
         "Model": "psychology",
-        "Agent": "smart_toy",
+        "Harness": "smart_toy",
         "Provider": "cloud",
         "Spend": "payments",
         "Total Cost": "payments",
@@ -160,15 +176,20 @@ def render_stat_badges(
     icons = {**default_icons, **(icon_map or {})}
 
     with ui.row().classes("w-full gap-1 flex-wrap items-center mb-1") as badges_row:
-        for label, value, color in stats:
-            badge_color = color if color else "gray"
-            icon = icons.get(label, "tag")
-            with (
-                ui.badge(color=badge_color).props("outline").classes("px-2 py-0.5 text-xs"),
-                ui.row().classes("items-center gap-1"),
-            ):
-                ui.icon(icon, size="xs")
-                ui.label(f"{label}: {value}").classes("font-medium")
+        for stat in stats:
+            badge = stat if isinstance(stat, StatBadge) else StatBadge(*stat)
+            alt = f"{badge.label}: {badge.value}"
+            text = badge.text or alt
+            element = ui.badge(color=badge.color or "gray").props("outline")
+            element.classes("px-2 py-0.5 text-xs")
+            element.props["role"] = "img"
+            element.props["aria-label"] = alt
+            with element:
+                with ui.row().classes("items-center gap-1"):
+                    ui.icon(icons.get(badge.label, "tag"), size="xs")
+                    ui.label(text).classes("font-medium")
+                if text != alt:
+                    ui.tooltip(alt)
     return badges_row
 
 

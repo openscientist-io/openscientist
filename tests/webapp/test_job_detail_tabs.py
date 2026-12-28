@@ -164,7 +164,7 @@ def test_the_stats_block_shows_the_report_generation_status_under_its_badges() -
         created_at="2026-01-01T00:00:00",
     )
     labels = _rendered_labels(job, None)
-    assert "Status: generating report" in labels
+    assert "generating report" in labels
     assert "Generating report..." in labels
 
 
@@ -176,7 +176,7 @@ def test_a_finished_job_shows_no_live_status_line() -> None:
         created_at="2026-01-01T00:00:00",
     )
     labels = _rendered_labels(job, {"agent_status": "leftover"})
-    assert "Status: completed" in labels
+    assert "completed" in labels
     assert "leftover" not in labels
 
 

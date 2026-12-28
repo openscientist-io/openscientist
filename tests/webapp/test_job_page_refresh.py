@@ -325,27 +325,38 @@ def _body_text(card: ui.expansion) -> str:
 _STATS_BADGE = re.compile(r"^(Status|Progress|Findings|Papers|Hypotheses): ")
 
 
-def _stats_badges(client: Client) -> dict[str, str]:
-    """The stats card's badges by name, their 'Name: value' labels."""
+def _stats_badge_elements(client: Client) -> list[ui.badge]:
     with client:
-        badges: dict[str, str] = {}
-        for e in client.elements.values():
-            if isinstance(e, ui.label):
-                m = _STATS_BADGE.match(e.text or "")
-                if m:
-                    badges[m.group(1)] = e.text.removeprefix(f"{m.group(1)}: ")
-        return badges
+        return [
+            e
+            for e in client.elements.values()
+            if isinstance(e, ui.badge) and _STATS_BADGE.match(e.props.get("aria-label") or "")
+        ]
+
+
+def _stats_badges(client: Client) -> dict[str, str]:
+    """The stats card's badges by name, read from their 'Name: value' alt texts."""
+    badges: dict[str, str] = {}
+    for badge in _stats_badge_elements(client):
+        name, value = badge.props["aria-label"].split(": ", 1)
+        badges[name] = value
+    return badges
+
+
+def _stats_badge_texts(client: Client) -> dict[str, str]:
+    """The stats card's badges by name, their visible texts."""
+    return {
+        badge.props["aria-label"].split(": ", 1)[0]: " ".join(
+            e.text for e in badge.descendants() if isinstance(e, ui.label)
+        )
+        for badge in _stats_badge_elements(client)
+    }
 
 
 def _stats_badge_ids(client: Client) -> set[int]:
-    """The identities of the stats badge labels, so a test can tell a
-    refreshed card from an untouched one."""
-    with client:
-        return {
-            id(e)
-            for e in client.elements.values()
-            if isinstance(e, ui.label) and _STATS_BADGE.match(e.text or "")
-        }
+    """The identities of the stats badges, so a test can tell a refreshed
+    card from an untouched one."""
+    return {badge.id for badge in _stats_badge_elements(client)}
 
 
 def _status_line(client: Client) -> str | None:
@@ -462,6 +473,31 @@ async def test_a_new_log_row_updates_the_cards_in_place_and_keeps_them_open(
     assert _placeholder_body(card3), "the never opened card was rebuilt"
     assert _stats_badges(client) == stats_badges, "the stats card changed for a log-only row"
     assert _stats_badge_ids(client) == stats_ids, "the stats card was refreshed for a log-only row"
+
+
+@pytest.mark.asyncio
+async def test_the_stats_badges_show_bare_values_and_name_them_in_their_alt_text(
+    database: Forwarder,
+    running_job: dict[str, str],
+    served_page: ServedPage,
+) -> None:
+    """The status shows its value alone and the counts read as counted nouns,
+    while each badge's alt text says what it holds."""
+    client = await _build(served_page, running_job)
+    await drain_outbox(client)
+
+    assert _stats_badges(client) == {
+        "Status": "running",
+        "Progress": "2/5",
+        "Findings": "0",
+        "Papers": "0",
+    }
+    assert _stats_badge_texts(client) == {
+        "Status": "running",
+        "Progress": "2/5 iterations",
+        "Findings": "0 findings",
+        "Papers": "0 papers",
+    }
 
 
 @pytest.mark.asyncio

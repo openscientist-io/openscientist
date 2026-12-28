@@ -20,7 +20,7 @@ def test_hidden_cost_badges_remove_amounts(status: str, field: str) -> None:
     setattr(job, field, "Job cost limit of $10.00 reached: the job has spent $12.00.")
     info = JobInfo.from_db_model(job, 0, 0)
     badges = _stats_badges(info, 0, spend=12.0, show_costs=False)
-    assert not any(label == "Spend" for label, _, _ in badges)
+    assert not any(badge.label == "Spend" for badge in badges)
     assert "$" not in str(badges)
     assert "The job reached its cost limit." in str(badges)
 

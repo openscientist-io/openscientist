@@ -37,6 +37,7 @@ from openscientist.database.rls import set_current_user
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.share_service import set_job_public, viewer_has_direct_access
 from openscientist.webapp_components.components import dialogs as dialog_module
+from openscientist.webapp_components.components.common import StatBadge
 from openscientist.webapp_components.pages.job_detail import _owner_name, timeline
 from openscientist.webapp_components.utils import client_guard
 from tests.cjk_report import assert_cjk_drawn, write_cjk_report
@@ -921,8 +922,8 @@ def test_stats_badges_mark_a_public_job() -> None:
         created_at="2026-01-01T00:00:00",
         is_public=False,
     )
-    assert ("Public", "anyone signed in", "teal") in timeline._stats_badges(public, 0)
-    assert not any(label == "Public" for label, _, _ in timeline._stats_badges(private, 0))
+    assert StatBadge("Public", "anyone signed in", "teal") in timeline._stats_badges(public, 0)
+    assert not any(badge.label == "Public" for badge in timeline._stats_badges(private, 0))
 
 
 def test_stats_content_shows_the_owner_label_to_viewers() -> None:
