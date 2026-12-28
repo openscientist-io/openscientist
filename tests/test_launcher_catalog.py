@@ -283,6 +283,23 @@ def test_free_space_below_the_entry_and_reserve_is_refused(
     assert not (launcher.staging / _KEY).exists()
 
 
+def test_free_space_counts_what_running_downloads_still_need(
+    launcher: _Launcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = CATALOG_BY_KEY[_KEY]
+    second = CATALOG_BY_KEY["hpo-2026-12-09"]
+    reserve = launcher.server.cfg.jobs_free_space_reserve_mib * 1024**2
+    monkeypatch.setattr(
+        downloads, "_free_bytes", lambda root: first.disk_bytes + second.disk_bytes + reserve - 1
+    )
+    _download(launcher)
+
+    reply = launcher.client.post(f"/v1/datasets/catalog/{second.key}/download")
+
+    assert reply.status_code == 507
+    assert len(launcher.docker.created) == 1
+
+
 @pytest.mark.parametrize(
     "options", [{"datasets": False}, {"in_container": False}], ids=["no-source", "outside"]
 )

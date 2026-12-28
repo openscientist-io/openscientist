@@ -123,6 +123,17 @@ def _free_bytes(root: Path) -> int:
     return stats.f_bavail * stats.f_frsize
 
 
+def _tree_bytes(directory: Path) -> int:
+    total = 0
+    for parent, _, names in os.walk(directory):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(parent, name)).st_size
+            except FileNotFoundError:
+                continue
+    return total
+
+
 def _remove_tree(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
@@ -185,12 +196,16 @@ class Downloads:
                 raise download_conflict(f"{key} is already downloading")
             if source_path(self.root, key) is not None:
                 raise download_conflict(f"{key} is already present")
-            free = _free_bytes(self.root)
+            pending = sum(
+                max(0, CATALOG_BY_KEY[running].disk_bytes - _tree_bytes(self.staging / running))
+                for running in self._running
+            )
+            free = _free_bytes(self.root) - pending
             if free < entry.disk_bytes + self.reserve_bytes:
                 raise download_space(
-                    f"The dataset source has {free // 1024**2} MiB available, and {key} needs "
-                    f"{entry.disk_bytes // 1024**2} MiB plus the "
-                    f"{self.reserve_bytes // 1024**2} MiB reserve"
+                    f"The dataset source has {max(0, free) // 1024**2} MiB available beside "
+                    f"running downloads, and {key} needs {entry.disk_bytes // 1024**2} MiB plus "
+                    f"the {self.reserve_bytes // 1024**2} MiB reserve"
                 )
             directory = self.staging / key
             _remove_tree(directory)
