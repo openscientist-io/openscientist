@@ -178,6 +178,37 @@ async def render_job_datasets(load: PageLoader) -> None:
     await table.reload()
 
 
+_PRIOR_JOB_ITEM_SLOT = r"""
+<div class="q-pa-xs">
+  <a class="os-attachment" :href="'/job/' + props.row.id" :title="props.row.title">
+    <i class="fa-solid fa-clock-rotate-left"></i>
+    <span>{{ props.row.title }}</span>
+  </a>
+</div>
+"""
+
+
+def _show_prior_jobs_as_grid(table: ui.table) -> None:
+    table.props("grid hide-header flat")
+    table.add_slot("item", _PRIOR_JOB_ITEM_SLOT)
+
+
+async def render_prior_jobs(load: PageLoader) -> None:
+    """The earlier jobs ``load`` pages through, each linking to its page,
+    nothing at all while there are none."""
+    table = PagedTable(
+        load,
+        columns=[{"name": "title", "label": "Title", "field": "title", "align": "left"}],
+        row_key="id",
+        search_placeholder=None,
+        empty=lambda: None,
+        error_message="Failed to load the job's earlier jobs",
+        marker="prior-jobs",
+        setup=_show_prior_jobs_as_grid,
+    )
+    await table.reload()
+
+
 def _toggle_collapsed(body: ui.element, button: ui.button) -> None:
     if "os-prompt-collapsed" in body.classes:
         body.classes(remove="os-prompt-collapsed")

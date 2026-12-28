@@ -22,6 +22,7 @@ from openscientist.knowledge_state_db import (
     analysis_log_action_counts,
     job_page_snapshot,
 )
+from openscientist.prior_jobs import job_prior_job_rows
 from openscientist.webapp_components.components.dialogs import PreparedDialog
 from openscientist.webapp_components.components.paged_table import TablePage
 from openscientist.webapp_components.pages.job_detail.prompt import attachment_row
@@ -146,6 +147,17 @@ async def load_job_dataset_page(
             }
             for row in rows
         ],
+        total,
+    )
+
+
+async def load_prior_job_page(
+    job_id: str, user_id: str, _search: str, offset: int, limit: int
+) -> TablePage:
+    """The page of the job's earlier jobs RLS shows the page's viewer."""
+    rows, total = await job_prior_job_rows(UUID(user_id), UUID(job_id), offset, limit)
+    return TablePage(
+        [{"id": str(row.id), "title": row.title} for row in rows],
         total,
     )
 

@@ -6,7 +6,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import (
     APIRouter,
@@ -37,6 +37,7 @@ from openscientist.datasets import DatasetError
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
 from openscientist.job.types import JobStatus
 from openscientist.job_manager import JobManager
+from openscientist.prior_jobs import MAX_PRIOR_JOBS, PriorJobError
 from openscientist.report.download import report_download_response, report_pdf_for_archive
 from openscientist.run_environment import run_environment_text
 from openscientist.share_service import set_job_public, viewer_has_direct_access
@@ -59,6 +60,11 @@ class JobCreate(BaseModel):
     """Request body for creating a new job."""
 
     datasets: list[str] | None = None
+    prior_jobs: list[UUID] | None = Field(
+        None,
+        max_length=MAX_PRIOR_JOBS,
+        description="Ended jobs the caller sees, whose report, findings and data the agent reads",
+    )
 
     short_title: str | None = Field(
         None,
@@ -505,6 +511,7 @@ async def create_job(
                 dataset_slugs=(
                     job_data.datasets or [] if "datasets" in job_data.model_fields_set else None
                 ),
+                prior_jobs=job_data.prior_jobs,
             )
         logger.info("Created job %s for user %s", job_uuid, user.email)
     except FileTooBigError as e:
@@ -513,7 +520,7 @@ async def create_job(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=str(e),
         ) from e
-    except (ValueError, DatasetError) as e:
+    except (ValueError, DatasetError, PriorJobError) as e:
         logger.info("Rejected job creation for user %s: %s", user.email, e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

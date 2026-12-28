@@ -29,12 +29,14 @@ from openscientist.webapp_components.pages.job_detail.common import (
     _render_access_lost,
     load_attachment_page,
     load_job_dataset_page,
+    load_prior_job_page,
 )
 from openscientist.webapp_components.pages.job_detail.feedback import _refresh_feedback_panel
 from openscientist.webapp_components.pages.job_detail.iterations import ITERATION_STYLES, _Timeline
 from openscientist.webapp_components.pages.job_detail.prompt import (
     render_attachments,
     render_job_datasets,
+    render_prior_jobs,
     render_research_question,
 )
 from openscientist.webapp_components.pages.job_detail.queue import render_queue_panel
@@ -213,6 +215,7 @@ async def _render_research_question_card(context: _JobDetailContext) -> None:
             await render_job_datasets(
                 partial(load_job_dataset_page, context.job_id, context.user_id)
             )
+            await render_prior_jobs(partial(load_prior_job_page, context.job_id, context.user_id))
         consensus = context.ks_data.get("consensus_answer") if context.ks_data else None
         if consensus and context.job_info.status == JobStatus.COMPLETED:
             with ui.element("div").classes(

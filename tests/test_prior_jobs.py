@@ -8,26 +8,34 @@ import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.api.auth import get_current_user_from_api_key
+from openscientist.api.router import api_router
 from openscientist.database.models import Job, JobShare, User
-from openscientist.database.session import get_admin_session
+from openscientist.database.session import get_admin_session, get_session, thread_safe_user_session
 from openscientist.prior_jobs import (
     KNOWLEDGE_FILE,
     MAX_PRIOR_JOBS,
     PriorJobError,
     export_prior_job,
     export_run_prior_jobs,
+    job_prior_job_rows,
+    picker_prior_jobs,
     record_job_prior_jobs,
     remove_export,
     still_visible_prior_jobs,
     visible_prior_jobs,
 )
+from tests.test_job_manager import _new_manager
 
 
 @dataclass(frozen=True)
@@ -40,8 +48,8 @@ class _People:
 async def people(web_login: None, test_engine: AsyncEngine) -> AsyncIterator[_People]:
     """Two users, whose jobs the test deletes when done."""
     async with AsyncSession(test_engine, expire_on_commit=False) as session:
-        alice = User(email=f"alice-{uuid4().hex}@prior.test", name="Alice")
-        bob = User(email=f"bob-{uuid4().hex}@prior.test", name="Bob")
+        alice = User(email=f"alice-{uuid4().hex}@prior.test", name="Alice", is_approved=True)
+        bob = User(email=f"bob-{uuid4().hex}@prior.test", name="Bob", is_approved=True)
         session.add_all([alice, bob])
         await session.commit()
     yield _People(alice=alice.id, bob=bob.id)
@@ -286,3 +294,76 @@ def test_a_deleted_job_has_no_export(tmp_path: Path) -> None:
     assert not (tmp_path / ".exports" / str(prior)).exists()
     with pytest.raises(FileNotFoundError):
         export_prior_job(tmp_path, uuid4(), {})
+
+
+@pytest.mark.asyncio
+async def test_the_picker_lists_the_ended_jobs_the_user_sees(people: _People) -> None:
+    own = await _job(people.alice, title=f"Fibrosis {uuid4().hex}")
+    await _job(people.alice, status="running", title="Still running")
+    foreign = await _job(people.bob, title="Bob's private job")
+    shared = await _job(people.bob, status="failed", title=f"Shared fibrosis {uuid4().hex}")
+    await _share(shared, people.alice)
+
+    rows, total = await picker_prior_jobs(people.alice, "", 0, 50)
+    listed = {row.id for row in rows}
+    assert {own, shared} <= listed
+    assert foreign not in listed
+    assert all(row.status in {"completed", "failed", "cancelled"} for row in rows)
+    assert total == len(rows)
+
+    rows, total = await picker_prior_jobs(people.alice, "fibrosis", 0, 50)
+    assert {row.id for row in rows} >= {own, shared}
+    assert all("fibrosis" in row.title.lower() for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_the_job_page_lists_the_earlier_jobs_its_viewer_sees(people: _People) -> None:
+    shared = await _job(people.bob, title="Shared")
+    await _share(shared, people.alice)
+    own = await _job(people.alice, title="Own")
+    job = await _job(people.alice, status="pending")
+    await record_job_prior_jobs(job, people.alice, [own, shared])
+    await _share(job, people.bob)
+
+    rows, total = await job_prior_job_rows(people.alice, job, 0, 10)
+    assert ({row.title for row in rows}, total) == ({"Own", "Shared"}, 2)
+    rows, total = await job_prior_job_rows(people.bob, job, 0, 10)
+    assert ([row.title for row in rows], total) == (["Shared"], 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visible", [True, False])
+async def test_api_creates_a_job_reading_earlier_jobs(
+    people: _People, tmp_path: Path, visible: bool
+) -> None:
+    prior = await _job(people.alice if visible else people.bob)
+    async with get_admin_session() as session:
+        user = await session.get(User, people.alice)
+    assert user is not None
+    app = FastAPI()
+
+    async def current_user() -> User:
+        return user
+
+    async def current_session() -> AsyncIterator[AsyncSession]:
+        async with thread_safe_user_session(user.id) as session:
+            yield session
+
+    app.dependency_overrides[get_current_user_from_api_key] = current_user
+    app.dependency_overrides[get_session] = current_session
+    app.include_router(api_router)
+    manager = _new_manager(tmp_path)
+    payload = {"research_question": "What did fibrosis look like?", "prior_jobs": [str(prior)]}
+    with (
+        patch("openscientist.api.endpoints.jobs._get_job_manager", return_value=manager),
+        patch.object(manager, "start_job"),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/v1/jobs", json=payload)
+    if visible:
+        assert response.status_code == 201, response.text
+        rows, _ = await job_prior_job_rows(people.alice, UUID(response.json()["id"]), 0, 10)
+        assert [row.id for row in rows] == [prior]
+    else:
+        assert response.status_code == 400, response.text
+        assert str(prior) in response.text
