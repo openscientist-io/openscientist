@@ -47,7 +47,8 @@ class RunCredentials:
     whose kind is ``kind`` (discovery, report or chat). ``airgapped`` is the
     posture the run's firewall was built with, which the proxy enforces on the
     run's requests even if the setting changes while the run lives. The run
-    was launched for ``user_id`` and mounts ``datasets``."""
+    was launched for ``user_id`` and mounts ``datasets`` and the earlier jobs
+    ``prior_jobs``."""
 
     job_id: str
     kind: RunKind
@@ -56,6 +57,7 @@ class RunCredentials:
     exec_token: str
     user_id: UUID | None
     datasets: tuple[RunDataset, ...]
+    prior_jobs: tuple[UUID, ...]
 
 
 # Kept by the web process, which runs the proxy, the broker and every container
@@ -72,11 +74,12 @@ def issue_run_credentials(
     airgapped: bool,
     user_id: UUID | None = None,
     datasets: tuple[RunDataset, ...] = (),
+    prior_jobs: tuple[UUID, ...] = (),
 ) -> RunCredentials:
     """New credentials for the air-gapped or open run of ``job_id`` whose
     database login is ``role`` and whose kind is ``kind``, launched for
-    ``user_id`` with ``datasets`` mounted, accepted until
-    :func:`revoke_run_credentials` ends them."""
+    ``user_id`` with ``datasets`` and the earlier jobs ``prior_jobs``
+    mounted, accepted until :func:`revoke_run_credentials` ends them."""
     credentials = RunCredentials(
         job_id=job_id,
         kind=kind,
@@ -85,6 +88,7 @@ def issue_run_credentials(
         exec_token=f"{job_id}{_SEP}{secrets.token_hex(32)}",
         user_id=user_id,
         datasets=datasets,
+        prior_jobs=prior_jobs,
     )
     with _runs_lock:
         _runs[role] = credentials

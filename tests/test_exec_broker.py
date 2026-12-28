@@ -48,6 +48,7 @@ _EXPECTED_KWARGS = {
     "data_files",
     "language",
     "datasets",
+    "prior_jobs",
 }
 
 
@@ -220,6 +221,29 @@ class TestExecBrokerServer:
         assert resp.status_code == 200
         still_visible.assert_awaited_once_with((atlas, cohort), owner)
         assert manager.execute_code.call_args.kwargs["datasets"] == (atlas,)
+
+    def test_an_execution_mounts_the_run_prior_jobs_rls_still_shows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The executor's earlier jobs come from the run, filtered by what its
+        user sees at the moment, and never from the agent's request."""
+        owner = UUID(int=7)
+        kept, hidden = UUID(int=11), UUID(int=12)
+        still_visible = AsyncMock(return_value=(kept,))
+        monkeypatch.setattr(exec_broker, "still_visible_prior_jobs", still_visible)
+        role = f"agent_{uuid4().hex}"
+        token = issue_run_credentials(
+            "job-1", role, "discovery", airgapped=False, user_id=owner, prior_jobs=(kept, hidden)
+        ).exec_token
+        manager = _manager({"success": True, "output": "", "plots": [], "execution_time": 0.0})
+        try:
+            body = _body(prior_jobs=[str(UUID(int=13))])
+            resp = _client(manager).post("/execute", json=body, headers={EXEC_TOKEN_HEADER: token})
+        finally:
+            revoke_run_credentials(role)
+        assert resp.status_code == 200
+        still_visible.assert_awaited_once_with((kept, hidden), owner)
+        assert manager.execute_code.call_args.kwargs["prior_jobs"] == (kept,)
 
     def test_ignores_non_execute_code_fields(self, token_for) -> None:
         manager = _manager({"success": True, "output": "", "plots": [], "execution_time": 0.0})

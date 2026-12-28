@@ -13,6 +13,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from openscientist.admin_settings import current_admin_settings_sync
 from openscientist.exceptions import MissingImageError
@@ -116,6 +117,7 @@ class ContainerManager:
         data_files: list[dict[str, Any]] | None = None,
         language: str = "python",
         datasets: tuple[RunDataset, ...] = (),
+        prior_jobs: tuple[UUID, ...] = (),
     ) -> dict[str, Any]:
         """
         Execute code in an isolated container.
@@ -136,6 +138,8 @@ class ContainerManager:
             data_files: List of file metadata dicts, each with a "path"
             language: Programming language ("python" or "rust")
             datasets: The datasets the container mounts read-only under /datasets
+            prior_jobs: The earlier jobs the container mounts read-only under
+                /agent/prior-jobs
 
         Returns:
             Execution result dictionary with success, output, plots, error, etc.
@@ -213,6 +217,8 @@ class ContainerManager:
             request["datasets"] = [
                 {"key": dataset.key, "slug": dataset.slug} for dataset in datasets
             ]
+        if prior_jobs:
+            request["prior_jobs"] = [str(prior) for prior in prior_jobs]
 
         try:
             # The launcher removes its container on every path.
