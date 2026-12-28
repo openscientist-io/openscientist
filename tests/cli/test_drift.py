@@ -21,7 +21,7 @@ NOT_ASKED = {
     "OMP_AUTH_HOST_PATH": "omp vault path, set when the harness is omp",
     "VERTEX_REGION_CLAUDE_4_5_SONNET": "optional per-model region, edited in .env",
     "VERTEX_REGION_CLAUDE_4_5_HAIKU": "optional per-model region, edited in .env",
-    "PHENIX_PATH": "container path, derived from PHENIX_HOST_PATH by compose, never asked",
+    "OPENSCIENTIST_TOOLS": "the run's tools, listed by the launcher, never asked",
     "OPENSCIENTIST_AGENT_NETWORK": "container plumbing, edited in .env",
     "OPENSCIENTIST_AGENT_PLATFORM": "container plumbing, edited in .env",
     "OPENSCIENTIST_HOST_PROJECT_DIR": "checkout path, recorded by setup and start, never asked",

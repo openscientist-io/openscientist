@@ -253,7 +253,7 @@ def test_a_checkout_without_git_warns_about_provenance(
 
 
 @pytest.mark.parametrize(
-    "key", ["GCP_CREDENTIALS_FILE", "CODEX_AUTH_FILE", "OMP_AUTH_DIR", "PHENIX_HOST_PATH"]
+    "key", ["GCP_CREDENTIALS_FILE", "CODEX_AUTH_FILE", "OMP_AUTH_DIR", "OPENSCIENTIST_TOOLS_DIR"]
 )
 def test_a_mounted_path_that_does_not_exist_is_refused(
     checkout: Path, free_ports: None, key: str
@@ -273,7 +273,7 @@ def test_a_mounted_path_that_exists_passes(checkout: Path, free_ports: None) -> 
 
 
 @pytest.mark.parametrize(
-    "key", ["GCP_CREDENTIALS_FILE", "CODEX_AUTH_FILE", "OMP_AUTH_DIR", "PHENIX_HOST_PATH"]
+    "key", ["GCP_CREDENTIALS_FILE", "CODEX_AUTH_FILE", "OMP_AUTH_DIR", "OPENSCIENTIST_TOOLS_DIR"]
 )
 def test_a_mounted_path_under_the_home_tilde_that_exists_passes(
     checkout: Path, free_ports: None, monkeypatch: pytest.MonkeyPatch, key: str

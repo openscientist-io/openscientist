@@ -189,7 +189,6 @@ class TestContainerDatabaseLogin:
             database=SimpleNamespace(
                 effective_database_url="postgresql+asyncpg://web:web-pw@postgres:5432/db"
             ),
-            phenix=SimpleNamespace(phenix_host_path=None),
             secret_key="master-key",
             airgap=SimpleNamespace(enabled=False),
         )
@@ -564,7 +563,6 @@ class TestJobContainerRunner:
             ),
             provider=provider,
             database=SimpleNamespace(effective_database_url="postgresql://db"),
-            phenix=SimpleNamespace(phenix_host_path=None),
             airgap=SimpleNamespace(enabled=False),
             secret_key="secret",
         )
@@ -736,55 +734,6 @@ class TestJobContainerRunner:
         client.inspect.assert_not_called()
 
 
-class TestPhenixMount:
-    """Phenix is advertised and mounted through the launcher's fixed path, only
-    when the operator gives the launcher a host path."""
-
-    @staticmethod
-    def _settings(*, phenix_host_path: str | None) -> SimpleNamespace:
-        provider = MagicMock()
-        provider.get_container_env_vars.return_value = {}
-        provider.codex_auth_host_path = None
-        provider.gcp_credentials_host_path = None
-        return SimpleNamespace(
-            container=SimpleNamespace(
-                host_project_dir=None, container_app_dir="/app", agent_pids_limit=512
-            ),
-            provider=provider,
-            database=SimpleNamespace(effective_database_url="postgresql://db"),
-            phenix=SimpleNamespace(phenix_host_path=phenix_host_path),
-            airgap=SimpleNamespace(enabled=False),
-            secret_key="master-key",
-        )
-
-    def _launch(self, *, phenix_host_path: str | None) -> dict[str, object]:
-        runner, client = _runner_with_client()
-        settings = self._settings(phenix_host_path=phenix_host_path)
-        with (
-            patch("openscientist.job_container.runner.get_settings", return_value=settings),
-            patch(
-                "openscientist.agent.factory.agent_class_for_provider_id",
-                return_value=MagicMock(RUN_HOME=None),
-            ),
-        ):
-            runner.launch("job-123", Path("/app/jobs/job-123"))
-        return _request(client)
-
-    def test_phenix_mounted_when_available(self):
-        """The configured Linux Phenix path is mounted into the agent container
-        by the launcher, which the web enables with the flag and the env."""
-        request = self._launch(phenix_host_path="/Applications/phenix-1.21.2")
-        assert request["phenix"] is True
-        env = cast(dict[str, str], request["env"])
-        assert env["PHENIX_PATH"] == "/opt/phenix"
-
-    def test_phenix_not_mounted_without_host_path(self):
-        """Phenix is not mounted when phenix_host_path is unset."""
-        request = self._launch(phenix_host_path=None)
-        assert request["phenix"] is False
-        assert "PHENIX_PATH" not in cast(dict[str, str], request["env"])
-
-
 class TestJobSecretInjection:
     """The job container receives a per-job derived secret, never the master."""
 
@@ -798,7 +747,6 @@ class TestJobSecretInjection:
             ),
             provider=provider,
             database=SimpleNamespace(effective_database_url="postgresql://db"),
-            phenix=SimpleNamespace(phenix_host_path=None),
             airgap=SimpleNamespace(enabled=False),
             secret_key=master,
         )
@@ -904,7 +852,6 @@ class TestFirewallLaunch:
             database=SimpleNamespace(
                 effective_database_url="postgresql+asyncpg://u:p@postgres:5432/db"
             ),
-            phenix=SimpleNamespace(phenix_host_path=None),
             secret_key="secret",
         )
 
@@ -1000,7 +947,6 @@ class TestChatTurnLaunch:
             database=SimpleNamespace(
                 effective_database_url="postgresql+asyncpg://u:p@postgres:5432/db"
             ),
-            phenix=SimpleNamespace(phenix_host_path=None),
             secret_key="master-key",
             airgap=SimpleNamespace(enabled=False),
         )

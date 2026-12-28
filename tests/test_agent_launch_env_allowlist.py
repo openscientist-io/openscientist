@@ -73,7 +73,6 @@ def _fill_every_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
             monkeypatch.setenv(field.alias, _filled_value(name, field.annotation, tmp_path))
     monkeypatch.setenv("OPENSCIENTIST_CODEX_TURN_TIMEOUT", "1800")
     monkeypatch.setenv("OPENSCIENTIST_HOST_PROJECT_DIR", str(tmp_path / "project"))
-    monkeypatch.setenv("PHENIX_HOST_PATH", str(tmp_path / "phenix"))
 
 
 def _launch_env(

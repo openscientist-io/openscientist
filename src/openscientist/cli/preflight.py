@@ -35,7 +35,12 @@ STACK_MEMORY_MIB = 2048
 #: The system socket the launcher service mounts.
 DOCKER_SOCKET = "/var/run/docker.sock"
 #: Host paths the compose file mounts, each a file or a directory.
-MOUNTED_PATHS = ("GCP_CREDENTIALS_FILE", "CODEX_AUTH_FILE", "OMP_AUTH_DIR", "PHENIX_HOST_PATH")
+MOUNTED_PATHS = (
+    "GCP_CREDENTIALS_FILE",
+    "CODEX_AUTH_FILE",
+    "OMP_AUTH_DIR",
+    envfiles.TOOLS_DIR,
+)
 #: The labels compose puts on every container it creates.
 PROJECT_LABEL = "com.docker.compose.project"
 WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"

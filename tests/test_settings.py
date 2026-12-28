@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from openscientist import settings as settings_module
 from openscientist.settings import (
     AuthSettings,
     BudgetSettings,
@@ -719,79 +720,31 @@ class TestBudgetSettings:
 
 
 class TestPhenixSettings:
-    """Tests for Phenix configuration validation."""
+    """Phenix is available where the launcher lists it and mounted a 2.x install."""
 
-    def test_phenix_path_absolute_required(self):
-        """PHENIX_PATH must be an absolute path."""
-        with pytest.raises(ValidationError) as exc_info:
-            PhenixSettings(PHENIX_PATH="relative/path")
-        assert "absolute path" in str(exc_info.value)
+    @pytest.fixture
+    def tools_mount(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(settings_module, "TOOLS_MOUNT", str(tmp_path))
+        return tmp_path
 
-    def test_phenix_path_no_traversal(self):
-        """PHENIX_PATH must not contain path traversal."""
-        with (
-            patch("os.path.exists", return_value=True),
-            patch(
-                "os.path.isdir",
-                return_value=True,
-            ),
-            pytest.raises(ValidationError) as exc_info,
-        ):
-            PhenixSettings(PHENIX_PATH="/opt/../etc/phenix")
-        assert "path traversal" in str(exc_info.value)
-
-    def test_phenix_host_path_absolute_required(self):
-        """PHENIX_HOST_PATH must be an absolute path."""
-        with pytest.raises(ValidationError) as exc_info:
-            PhenixSettings(PHENIX_HOST_PATH="relative/path")
-        assert "absolute path" in str(exc_info.value)
-
-    def test_phenix_host_path_no_traversal(self):
-        """PHENIX_HOST_PATH must not contain path traversal."""
-        with pytest.raises(ValidationError) as exc_info:
-            PhenixSettings(PHENIX_HOST_PATH="/opt/../etc/phenix")
-        assert "path traversal" in str(exc_info.value)
-
-    def test_phenix_nonexistent_path_accepted(self):
-        """PHENIX_PATH with valid format but nonexistent path is accepted (existence checked by is_available)."""
-        # Nonexistent path is accepted at validation time
-        settings = PhenixSettings(PHENIX_PATH="/nonexistent/phenix/path")
-        assert settings.phenix_path == "/nonexistent/phenix/path"
-        # But is_available returns False
-        assert settings.is_available is False
-
-    def test_phenix_file_instead_of_directory(self, tmp_path):
-        """PHENIX_PATH pointing to a file (not directory) results in is_available=False."""
-        file = tmp_path / "phenix.txt"
-        file.write_text("not a directory")
-        settings = PhenixSettings(PHENIX_PATH=str(file))
-        assert settings.phenix_path == str(file)
-        # But is_available returns False because it's not a directory
-        assert settings.is_available is False
-
-    def test_phenix_path_none_is_valid(self):
-        """None PHENIX_PATH is valid (Phenix is optional)."""
-        settings = PhenixSettings(PHENIX_PATH=None)
-        assert settings.phenix_path is None
-        assert settings.is_available is False
-
-    def test_phenix_host_path_none_is_valid(self):
-        """None PHENIX_HOST_PATH is valid (Phenix is optional)."""
-        settings = PhenixSettings(PHENIX_HOST_PATH=None)
-        assert settings.phenix_host_path is None
-
-    def test_phenix_is_available_checks_phenix_about(self, tmp_path):
-        """is_available is True when bin/phenix.about is a regular file (2.x layout)."""
-        (tmp_path / "bin").mkdir()
-        (tmp_path / "bin" / "phenix.about").write_text("phenix 2.x")
-        settings = PhenixSettings(PHENIX_PATH=str(tmp_path))
+    def test_phenix_listed_with_an_install_is_available(self, tools_mount):
+        (tools_mount / "phenix" / "bin").mkdir(parents=True)
+        (tools_mount / "phenix" / "bin" / "phenix.about").write_text("phenix 2.x")
+        settings = PhenixSettings(OPENSCIENTIST_TOOLS="other,phenix")
+        assert settings.phenix_path == f"{tools_mount}/phenix"
         assert settings.is_available is True
 
-    def test_phenix_not_available_without_phenix_about(self, tmp_path):
-        """is_available is False when bin/phenix.about is missing."""
-        (tmp_path / "bin").mkdir()
-        settings = PhenixSettings(PHENIX_PATH=str(tmp_path))
-        assert settings.is_available is False
+    def test_phenix_unlisted_is_unavailable_even_when_installed(self, tools_mount):
+        (tools_mount / "phenix" / "bin").mkdir(parents=True)
+        (tools_mount / "phenix" / "bin" / "phenix.about").write_text("phenix 2.x")
+        for offered in ("", "other", "phenix2", "xphenix"):
+            settings = PhenixSettings(OPENSCIENTIST_TOOLS=offered)
+            assert settings.phenix_path is None, offered
+            assert settings.is_available is False, offered
+
+    def test_phenix_listed_without_phenix_about_is_unavailable(self, tools_mount):
+        (tools_mount / "phenix" / "bin").mkdir(parents=True)
+        assert PhenixSettings(OPENSCIENTIST_TOOLS="phenix").is_available is False
 
     def test_phenix_installation_ok_on_real_trees(self, tmp_path):
         """phenix_installation_ok on real temp trees: regular file ok, dir, missing file and missing bin not."""
@@ -900,7 +853,6 @@ class TestGetSettings:
     @pytest.mark.parametrize("configured, expected", [(None, 4), ("2", 2)])
     def test_concurrent_chat_limit(self, monkeypatch, tmp_path, configured, expected):
         monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("PHENIX_PATH", raising=False)
         monkeypatch.delenv("OPENSCIENTIST_MAX_CONCURRENT_CHATS", raising=False)
         if configured is not None:
             monkeypatch.setenv("OPENSCIENTIST_MAX_CONCURRENT_CHATS", configured)
@@ -910,7 +862,6 @@ class TestGetSettings:
         """get_settings returns the same instance on multiple calls."""
         # Change to temp directory without .env file to avoid picking up project .env
         monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("PHENIX_PATH", raising=False)
 
         settings1 = get_settings()
         settings2 = get_settings()
@@ -920,7 +871,6 @@ class TestGetSettings:
         """clear_settings_cache allows settings to be reloaded."""
         # Change to temp directory without .env file to avoid picking up project .env
         monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("PHENIX_PATH", raising=False)
 
         settings1 = get_settings()
         clear_settings_cache()

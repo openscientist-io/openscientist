@@ -112,20 +112,20 @@ def test_switching_openai_from_chatgpt_login_to_api_key_clears_the_login_for_com
     assert "CODEX_AUTH_FILE" not in envfiles.docker_env(checkout)
 
 
-def _phenix_install(tmp_path: Path) -> Path:
-    install = tmp_path / "phenix"
-    (install / "bin").mkdir(parents=True)
-    (install / "bin" / "phenix.about").write_text("")
-    return install
+def _tools_dir(tmp_path: Path) -> Path:
+    tools = tmp_path / "tools"
+    (tools / "phenix" / "bin").mkdir(parents=True)
+    (tools / "phenix" / "bin" / "phenix.about").write_text("")
+    return tools
 
 
 def test_a_dash_clears_saved_text_path_and_secret_answers(
     checkout: Path, tmp_path: Path, monkeypatch
 ):
-    phenix = _phenix_install(tmp_path)
+    tools = _tools_dir(tmp_path)
     tail = wizard_tail()
     tail[6], tail[7] = "google-id", "google-secret"  # GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
-    tail[19] = str(phenix)  # PHENIX_HOST_PATH
+    tail[19] = str(tools)  # OPENSCIENTIST_TOOLS_DIR
     _setup("\n".join(["5", "res", "", "key", "claude-x", *NO_BILLING, "n", *tail]) + "\n")
     assert env_value(checkout, ".env", "GOOGLE_CLIENT_SECRET") == "google-secret"
 
@@ -138,13 +138,13 @@ def test_a_dash_clears_saved_text_path_and_secret_answers(
         "OPENSCIENTIST_MODEL",
         "GOOGLE_CLIENT_ID",
         "GOOGLE_CLIENT_SECRET",
-        "PHENIX_HOST_PATH",
+        "OPENSCIENTIST_TOOLS_DIR",
     ):
         assert key not in saved, key
         assert _assigned(checkout, key), key
-    # A Phenix path still exported in the shell never reaches compose over the cleared one.
-    monkeypatch.setenv("PHENIX_HOST_PATH", str(phenix))
-    assert "PHENIX_HOST_PATH" not in envfiles.docker_env(checkout)
+    # A tools directory still exported in the shell never reaches compose over the cleared one.
+    monkeypatch.setenv("OPENSCIENTIST_TOOLS_DIR", str(tools))
+    assert "OPENSCIENTIST_TOOLS_DIR" not in envfiles.docker_env(checkout)
 
 
 def test_a_dash_on_a_setting_with_a_default_restores_the_default(checkout: Path, monkeypatch):

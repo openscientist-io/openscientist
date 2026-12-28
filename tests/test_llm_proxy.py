@@ -1606,7 +1606,6 @@ class TestRunnerInjection:
             container=SimpleNamespace(host_project_dir=None),
             provider=SimpleNamespace(google_application_credentials=None),
             database=SimpleNamespace(effective_database_url="postgresql://db"),
-            phenix=SimpleNamespace(phenix_host_path=None),
             airgap=SimpleNamespace(enabled=False),
             secret_key="master-key",
         )

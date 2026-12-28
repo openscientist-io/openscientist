@@ -955,6 +955,17 @@ class ContainerSettings(BaseSettings):
     )
 
 
+#: Where an agent run sees each tool the launcher mounts, at ``<mount>/<name>``.
+TOOLS_MOUNT = "/opt"
+#: The env in which the launcher lists the tools it mounted into a run, comma-separated.
+TOOLS_ENV = "OPENSCIENTIST_TOOLS"
+
+
+def offered_tool_path(offered: str, name: str) -> str | None:
+    """Where a run sees the tool ``name``, or None when ``offered``, the launcher's list, lacks it."""
+    return f"{TOOLS_MOUNT}/{name}" if name in offered.split(",") else None
+
+
 def phenix_installation_ok(phenix_path: str) -> bool:
     """Return True when the path holds a Phenix 2.x install (bin/ dir, regular bin/phenix.about file)."""
     bin_dir = os.path.join(phenix_path, "bin")
@@ -962,7 +973,7 @@ def phenix_installation_ok(phenix_path: str) -> bool:
 
 
 class PhenixSettings(BaseSettings):
-    """Phenix structural biology tools configuration."""
+    """Phenix, the tool the launcher mounts into a run as ``phenix``."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -970,72 +981,21 @@ class PhenixSettings(BaseSettings):
         extra="ignore",
     )
 
-    phenix_path: str | None = Field(
-        default=None,
-        alias="PHENIX_PATH",
-        description="Path to the Phenix 2.x install inside the containers.",
-    )
-    phenix_host_path: str | None = Field(
-        default=None,
-        alias="PHENIX_HOST_PATH",
-        description="Host path to the Phenix 2.x install directory, mounted into the containers.",
+    offered_tools: str = Field(
+        default="",
+        alias="OPENSCIENTIST_TOOLS",
+        description="The tools the launcher mounted into this run, comma-separated.",
     )
 
-    @staticmethod
-    def _validate_absolute_path(
-        value: str | None,
-        *,
-        env_name: str,
-        example: str,
-    ) -> str | None:
-        """Validate a configured filesystem path without requiring existence."""
-        if value is None or value == "":
-            return None
-
-        if not value.startswith("/"):
-            raise ValueError(
-                f"{env_name} must be an absolute path (starting with '/'), got: '{value}'\n"
-                f"  Example: {env_name}={example}"
-            )
-
-        if ".." in value:
-            raise ValueError(f"{env_name} must not contain path traversal (..): '{value}'")
-
-        return value
-
-    @field_validator("phenix_path")
-    @classmethod
-    def validate_phenix_path(cls, v: str | None) -> str | None:
-        """Validate PHENIX_PATH format if set.
-
-        Format only. Existence is checked by the ``is_available`` property.
-        """
-        return cls._validate_absolute_path(
-            v,
-            env_name="PHENIX_PATH",
-            example="/opt/phenix-2.0-5936",
-        )
-
-    @field_validator("phenix_host_path")
-    @classmethod
-    def validate_phenix_host_path(cls, v: str | None) -> str | None:
-        """Validate PHENIX_HOST_PATH format if set."""
-        return cls._validate_absolute_path(
-            v,
-            env_name="PHENIX_HOST_PATH",
-            example="/home/user/phenix-2.0-5936",
-        )
+    @property
+    def phenix_path(self) -> str | None:
+        """Where this run sees Phenix, when the launcher mounted it."""
+        return offered_tool_path(self.offered_tools, "phenix")
 
     @property
     def is_available(self) -> bool:
-        """Check if Phenix is configured and available.
-
-        Checks actual existence on the filesystem, complementing the format
-        validation. Expects the Phenix 2.x install layout (``bin/phenix.about``).
-        """
-        if not self.phenix_path:
-            return False
-        return phenix_installation_ok(self.phenix_path)
+        """Whether the launcher mounted Phenix and it holds a Phenix 2.x install."""
+        return self.phenix_path is not None and phenix_installation_ok(self.phenix_path)
 
 
 class BerkeleyLabSettings(BaseSettings):

@@ -185,8 +185,10 @@ def start(
     code = build_images(run, root)
     if code:
         return code
-    # Compose refuses the launcher's read-only datasets mount for a missing directory.
+    # Compose refuses the launcher's read-only mounts of a missing directory.
     (root.resolve() / "datasets").mkdir(exist_ok=True)
+    if not envfiles.file_values(root, "env").get(envfiles.TOOLS_DIR):
+        (root.resolve() / envfiles.DEFAULT_TOOLS_DIR).mkdir(exist_ok=True)
     code = prepare_jobs_dir(
         root, run, image_tag(envfiles.file_values(root, "env"), "OPENSCIENTIST_BASE_IMAGE")
     )

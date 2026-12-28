@@ -63,7 +63,7 @@ def _vllm_tables() -> dict[str, dict[str, str | int | bool]]:
             "bootstrap_admin_emails": "",
         },
         "airgap": {"enabled": ""},
-        "phenix": {"host_path": ""},
+        "tools": {"dir": ""},
     }
 
 

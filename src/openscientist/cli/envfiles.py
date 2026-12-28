@@ -60,6 +60,10 @@ def _rewritten_line(line: str, key: str, value: str) -> str:
 
 #: The .env key holding the checkout's absolute host path.
 HOST_PROJECT_DIR = "OPENSCIENTIST_HOST_PROJECT_DIR"
+#: The .env key holding the host directory of the tools runs see at /opt/<name>.
+TOOLS_DIR = "OPENSCIENTIST_TOOLS_DIR"
+#: The checkout directory holding the tools when ``TOOLS_DIR`` is unset.
+DEFAULT_TOOLS_DIR = "software"
 
 
 def set_value(lines: list[str], key: str, value: str) -> list[str]:

@@ -32,7 +32,10 @@ RUN_HOME_ENV = "OPENSCIENTIST_RUN_HOME"
 PRIOR_JOBS_MOUNT = "/agent/prior-jobs"
 #: The env that lists the mounted earlier jobs to the harness.
 PRIOR_JOBS_ENV = "OPENSCIENTIST_PRIOR_JOBS"
-PHENIX_PATH = "/opt/phenix"
+#: Where containers see the tools, each at ``<mount>/<name>``.
+TOOLS_MOUNT = "/opt"
+#: The env that lists the mounted tools to the harness.
+TOOLS_ENV = "OPENSCIENTIST_TOOLS"
 MARKER_LABEL = "openscientist.launcher"
 FIREWALL_ENTRYPOINT = ["/agent-firewall-entrypoint.sh"]
 NET_ADMIN = "NET_ADMIN"
@@ -81,6 +84,16 @@ def _prior_job_binds(cfg: LauncherConfig, prior_jobs: tuple[str, ...]) -> list[M
     ]
 
 
+def _tool_binds(cfg: LauncherConfig, tools: tuple[str, ...]) -> list[Mount]:
+    """One read-only mount per tool, never the tools root."""
+    if not tools:
+        return []
+    assert cfg.tools_root is not None, "validation lists tools only under a tools root"
+    return [
+        _bind(str(cfg.tools_root / tool), f"{TOOLS_MOUNT}/{tool}", read_only=True) for tool in tools
+    ]
+
+
 def _labels(cfg: LauncherConfig, job_id: str, container_type: str) -> dict[str, str]:
     return {
         "openscientist.job_id": job_id,
@@ -116,6 +129,8 @@ def agent_environment(launch: AgentLaunch) -> dict[str, str]:
         env[RUN_HOME_ENV] = RUN_HOME_MOUNT
     if launch.prior_jobs:
         env[PRIOR_JOBS_ENV] = ",".join(launch.prior_jobs)
+    if launch.tools:
+        env[TOOLS_ENV] = ",".join(launch.tools)
     return env
 
 
@@ -187,9 +202,7 @@ def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) 
     mounts.append(_bind(str(data_dir), f"{mount}/data", read_only=True))
     mounts.extend(_dataset_binds(cfg, launch.datasets))
     mounts.extend(_prior_job_binds(cfg, launch.prior_jobs))
-    if launch.phenix and cfg.phenix_host_path:
-        phenix = Path(cfg.phenix_host_path).expanduser().resolve()
-        mounts.append(_bind(str(phenix), PHENIX_PATH, read_only=True))
+    mounts.extend(_tool_binds(cfg, launch.tools))
     if launch.run_home is not None:
         # Outside the job mount, so the daemon's mountpoint never lands in the
         # host job directory, and the env names the mount to the harness.
@@ -241,6 +254,7 @@ def executor_run_kwargs(cfg: LauncherConfig, req: ExecRequest, *, network: str) 
         mounts.append(_bind(str(data_dir), f"{mount}/data", read_only=True))
     mounts.extend(_dataset_binds(cfg, req.datasets))
     mounts.extend(_prior_job_binds(cfg, req.prior_jobs))
+    mounts.extend(_tool_binds(cfg, req.tools))
 
     kwargs: dict[str, Any] = {
         "image": cfg.executor_image,

@@ -28,7 +28,7 @@ def test_airgap_offered_for_a_proxied_provider(checkout: Path):
         "",  # OPENSCIENTIST_MAX_CONCURRENT_JOBS
         *_LOGIN,  # login: dev mock
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
     result = runner.invoke(cli_app.app, ["setup"], input="\n".join(lines) + "\n")
     assert result.exit_code == 0
@@ -52,7 +52,7 @@ def test_airgap_offered_for_a_chatgpt_login(checkout: Path):
         "",  # OPENSCIENTIST_MAX_CONCURRENT_JOBS
         *_LOGIN,  # login: dev mock
         "",  # OPENSCIENTIST_AIRGAPPED
-        "",  # PHENIX_HOST_PATH
+        "",  # OPENSCIENTIST_TOOLS_DIR
     ]
     result = runner.invoke(cli_app.app, ["setup"], input="\n".join(lines) + "\n")
     assert result.exit_code == 0
