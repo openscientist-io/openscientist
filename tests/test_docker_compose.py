@@ -111,11 +111,11 @@ def test_the_web_container_sees_the_bind_address_it_is_published_on():
 def test_the_launcher_may_write_the_dataset_source_and_only_read_the_jobs():
     document = yaml.safe_load(_COMPOSE.read_text(encoding="utf-8"))
     binds = {
-        Path(volume["source"]).name: volume["read_only"]
+        volume["source"].rstrip("}").rsplit("/", 1)[-1]: volume["read_only"]
         for volume in document["services"]["launcher"]["volumes"]
         if isinstance(volume, dict)
     }
-    assert binds == {"jobs": True, "datasets": False}
+    assert binds == {"jobs": True, "datasets": False, "software": True}
 
 
 def test_the_launcher_loads_no_env_file():
