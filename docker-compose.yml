@@ -105,7 +105,7 @@ services:
       # Docker resolves bind sources on the host, so the launcher sees the jobs
       # directory at its host path. `uv run openscientist` records that path in .env.
       JOBS_ROOT: ${OPENSCIENTIST_HOST_PROJECT_DIR:?run uv run openscientist to set OPENSCIENTIST_HOST_PROJECT_DIR in .env}/jobs
-      # Admins copy dataset directories here, and register them in Admin, Datasets.
+      # Admins copy dataset directories here or download catalog entries, and register them in Admin, Datasets.
       DATASETS_ROOT: ${OPENSCIENTIST_HOST_PROJECT_DIR:?run uv run openscientist to set OPENSCIENTIST_HOST_PROJECT_DIR in .env}/datasets
       AGENT_IMAGE: ${OPENSCIENTIST_AGENT_IMAGE:-openscientist-agent:latest}
       EXECUTOR_IMAGE: ${OPENSCIENTIST_EXECUTOR_IMAGE:-openscientist-executor:latest}
@@ -143,7 +143,8 @@ services:
       - type: bind
         source: ${OPENSCIENTIST_HOST_PROJECT_DIR:?run uv run openscientist to set OPENSCIENTIST_HOST_PROJECT_DIR in .env}/datasets
         target: ${OPENSCIENTIST_HOST_PROJECT_DIR}/datasets
-        read_only: true
+        # Writable so finished catalog downloads move into place.
+        read_only: false
         bind:
           create_host_path: false
       - type: bind

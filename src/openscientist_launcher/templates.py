@@ -12,6 +12,7 @@ from typing import Any
 
 from docker.types import LogConfig, Mount, Ulimit
 
+from openscientist_launcher.catalog import DOWNLOAD_MOUNT, CatalogEntry
 from openscientist_launcher.config import LauncherConfig
 from openscientist_launcher.datasets import DATASETS_MOUNT
 from openscientist_launcher.validation import (
@@ -37,6 +38,8 @@ TOOLS_MOUNT = "/opt"
 #: The env that lists the mounted tools to the harness.
 TOOLS_ENV = "OPENSCIENTIST_TOOLS"
 MARKER_LABEL = "openscientist.launcher"
+DOWNLOAD_LABEL = "openscientist.download"
+DOWNLOADER_MEMORY = "4g"
 FIREWALL_ENTRYPOINT = ["/agent-firewall-entrypoint.sh"]
 NET_ADMIN = "NET_ADMIN"
 FIREWALL_ALLOW_ENV = "OPENSCIENTIST_FIREWALL_ALLOW"
@@ -241,6 +244,38 @@ def agent_run_kwargs(cfg: LauncherConfig, launch: AgentLaunch, *, network: str) 
     kwargs["user"] = "root"
     kwargs["entrypoint"] = FIREWALL_ENTRYPOINT
     return kwargs
+
+
+def downloader_run_kwargs(
+    cfg: LauncherConfig,
+    entry: CatalogEntry,
+    directory: Path,
+    *,
+    image: str,
+    user: str,
+    network: str,
+) -> dict[str, Any]:
+    """The docker run kwargs of one catalog downloader, which sees only its own
+    download directory and never the Docker socket."""
+    return {
+        "image": image,
+        "name": f"openscientist-download-{entry.slug}-{secrets.token_hex(4)}",
+        "detach": True,
+        "command": ["python", "-m", "openscientist_launcher.fetch", entry.key],
+        "user": user,
+        "working_dir": DOWNLOAD_MOUNT,
+        "environment": {"HOME": "/tmp"},
+        "mounts": [_bind(str(directory), DOWNLOAD_MOUNT, read_only=False)],
+        "network": network,
+        "mem_limit": DOWNLOADER_MEMORY,
+        "pids_limit": 256,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "read_only": True,
+        "tmpfs": {"/tmp": "rw,nosuid,nodev,size=256m,mode=1777"},
+        "log_config": LogConfig(type="json-file", config={"max-size": "1m", "max-file": "1"}),
+        "labels": {MARKER_LABEL: cfg.instance_id, DOWNLOAD_LABEL: entry.key},
+    }
 
 
 def executor_run_kwargs(cfg: LauncherConfig, req: ExecRequest, *, network: str) -> dict[str, Any]:

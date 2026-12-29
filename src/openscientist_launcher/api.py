@@ -1,4 +1,4 @@
-"""Twelve JSON endpoints over a unix socket; foreign containers answer a uniform 404."""
+"""Fourteen JSON endpoints over a unix socket; foreign containers answer a uniform 404."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from openscientist_launcher.backend import (
     WaitOutcome,
     make_backend,
 )
+from openscientist_launcher.catalog import CATALOG_BY_KEY
 from openscientist_launcher.config import LauncherConfig
 from openscientist_launcher.datasets import (
     MEASURE_THREADS,
@@ -35,9 +36,11 @@ from openscientist_launcher.datasets import (
     measure_source,
     source_keys,
 )
+from openscientist_launcher.downloads import Catalog, unavailable_catalog
 from openscientist_launcher.errors import (
     ApiError,
     bad_request,
+    catalog_unavailable,
     dataset_source_unavailable,
     not_found,
 )
@@ -54,6 +57,7 @@ _T = TypeVar("_T")
 _STOP_TIMEOUT_CAP_SECONDS = 60
 _STOP_TIMEOUT_DEFAULT_SECONDS = 10
 _STORAGE_SAMPLE_SECONDS = 1.0
+_DOWNLOAD_SAMPLE_SECONDS = 1.0
 
 
 class Server:
@@ -121,6 +125,29 @@ class Server:
         if measure is None:
             raise not_found()
         return measure
+
+    def dataset_catalog(self) -> Catalog:
+        downloads = self.backend.downloads
+        if downloads is None:
+            return unavailable_catalog(self.cfg.max_lifetime_seconds)
+        return downloads.catalog()
+
+    def download_dataset(self, key: str) -> dict[str, object]:
+        downloads = self.backend.downloads
+        if key not in CATALOG_BY_KEY:
+            raise not_found()
+        if downloads is None:
+            raise catalog_unavailable()
+        downloads.start(key)
+        return {"state": "downloading"}
+
+    def monitor_downloads(self) -> None:
+        if self.backend.downloads is not None:
+            self.backend.downloads.monitor()
+
+    def discard_downloads(self) -> None:
+        if self.backend.downloads is not None:
+            self.backend.downloads.discard()
 
     def enforce_storage_reserve(self) -> None:
         self.backend.enforce_storage_reserve()
@@ -205,10 +232,23 @@ def create_app(cfg: LauncherConfig) -> Starlette:
                 logger.exception("Cannot enforce the jobs filesystem reserve")
             await anyio.sleep(_STORAGE_SAMPLE_SECONDS)
 
+    async def monitor_downloads() -> None:
+        while True:
+            try:
+                await blocking(server.monitor_downloads)
+            except Exception:
+                logger.exception("Cannot check the catalog downloads")
+            await anyio.sleep(_DOWNLOAD_SAMPLE_SECONDS)
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        try:
+            await blocking(server.discard_downloads)
+        except Exception:
+            logger.exception("Cannot discard the downloads a previous launcher left")
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(monitor_storage)
+            tasks.start_soon(monitor_downloads)
             try:
                 yield
             finally:
@@ -257,6 +297,13 @@ def create_app(cfg: LauncherConfig) -> Starlette:
         measure = partial(server.measure_dataset, request.path_params["key"])
         return JSONResponse(await anyio.to_thread.run_sync(measure, limiter=measures))
 
+    async def dataset_catalog(request: Request) -> JSONResponse:
+        return JSONResponse(await blocking(server.dataset_catalog))
+
+    async def download_dataset(request: Request) -> JSONResponse:
+        started = await blocking(server.download_dataset, request.path_params["key"])
+        return JSONResponse(started, status_code=202)
+
     app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -272,6 +319,8 @@ def create_app(cfg: LauncherConfig) -> Starlette:
             Route("/v1/containers/{ref}/stats", stats_container, methods=["GET"]),
             Route("/v1/datasets/sources", dataset_sources, methods=["GET"]),
             Route("/v1/datasets/sources/{key}", measure_dataset, methods=["GET"]),
+            Route("/v1/datasets/catalog", dataset_catalog, methods=["GET"]),
+            Route("/v1/datasets/catalog/{key}/download", download_dataset, methods=["POST"]),
         ],
         exception_handlers={
             ApiError: _api_error,

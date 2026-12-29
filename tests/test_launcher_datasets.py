@@ -11,6 +11,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from openscientist_launcher import api
+from openscientist_launcher.catalog import DOWNLOADS_DIR
 from openscientist_launcher.config import LauncherConfig
 from openscientist_launcher.datasets import MEASURE_THREADS, measure_source, source_keys
 
@@ -49,6 +50,13 @@ def source(tmp_path: Path) -> Path:
 
 def test_only_plain_directories_with_valid_names_are_sources(source: Path) -> None:
     assert source_keys(source) == ["mouse-liver-v1", "tcga_brca.2026"]
+
+
+def test_the_catalog_staging_directory_is_never_a_source(source: Path) -> None:
+    (source / DOWNLOADS_DIR / "hg38-ucsc-2014-01").mkdir(parents=True)
+
+    assert source_keys(source) == ["mouse-liver-v1", "tcga_brca.2026"]
+    assert measure_source(source, DOWNLOADS_DIR) is None
 
 
 def test_a_measure_counts_regular_files_and_never_follows_a_symlink(source: Path) -> None:

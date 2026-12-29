@@ -36,6 +36,7 @@ from openscientist_launcher.backend import (
     WaitOutcome,
 )
 from openscientist_launcher.config import KubernetesRuntime, LauncherConfig, reference_digest
+from openscientist_launcher.downloads import Downloads
 from openscientist_launcher.errors import (
     ApiError,
     bad_request,
@@ -284,6 +285,8 @@ def _api_client() -> k8s.ApiClient:
 class KubernetesBackend:
     """Its methods block on the API server and run in worker threads, sharing
     one pooled API client."""
+
+    downloads: Downloads | None = None
 
     def __init__(self, cfg: LauncherConfig, runtime: KubernetesRuntime) -> None:
         self.cfg = cfg

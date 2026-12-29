@@ -39,3 +39,15 @@ def dataset_source_unavailable(exc: OSError) -> ApiError:
 
 def storage_reserve(message: str) -> ApiError:
     return ApiError(507, "storage_reserve", message)
+
+
+def catalog_unavailable() -> ApiError:
+    return ApiError(409, "catalog_unavailable", "this launcher cannot download catalog entries")
+
+
+def download_conflict(message: str) -> ApiError:
+    return ApiError(409, "download_conflict", message)
+
+
+def download_space(message: str) -> ApiError:
+    return ApiError(507, "download_space", message)

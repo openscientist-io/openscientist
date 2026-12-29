@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol, TypedDict
 
 from openscientist_launcher.config import KubernetesRuntime, LauncherConfig
+from openscientist_launcher.downloads import Downloads
 from openscientist_launcher.validation import AgentLaunch, ExecRequest
 
 LONG_CALL_THREADS = 64
@@ -57,8 +58,11 @@ class Backend(Protocol):
     """Every operation acts only on containers carrying the launcher's marker.
 
     Any other ref raises the uniform ``not_found``, and runtime failures raise
-    the other ``errors`` constructors.
+    the other ``errors`` constructors. ``downloads`` is None where the backend
+    cannot download catalog entries.
     """
+
+    downloads: Downloads | None
 
     def configuration_problem(self) -> str | None:
         """Why the launcher must not start against this runtime, or None."""
