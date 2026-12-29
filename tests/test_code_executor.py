@@ -5,12 +5,14 @@ import os
 import shutil
 import urllib.request
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import matplotlib
 import matplotlib.pyplot as plt
 import pandas as pd
+import pyoxigraph
 import pytest
 from matplotlib.figure import Figure
 
@@ -526,6 +528,89 @@ class TestExecuteSparqlCode:
             mock_instance.query.return_value.convert.return_value = sparql_json
             result = execute_sparql_code(query, plots_dir)
         assert result["execution_time"] >= 0.0
+
+
+class TestExecuteSparqlLocalStore:
+    """A dataset holding an Oxigraph store answers ``# ENDPOINT: /datasets/<slug>``."""
+
+    @pytest.fixture
+    def plots_dir(self, tmp_path: Path) -> Path:
+        d = tmp_path / "plots"
+        d.mkdir()
+        return d
+
+    @pytest.fixture
+    def dataset(self, tmp_path: Path) -> Iterator[Path]:
+        root = tmp_path / "mondo"
+        root.mkdir()
+        store = pyoxigraph.Store(str(root / "oxigraph"))
+        label = pyoxigraph.NamedNode("http://www.w3.org/2000/01/rdf-schema#label")
+        sub_class = pyoxigraph.NamedNode("http://www.w3.org/2000/01/rdf-schema#subClassOf")
+        disease = pyoxigraph.NamedNode("http://purl.obolibrary.org/obo/MONDO_0000001")
+        diabetes = pyoxigraph.NamedNode("http://purl.obolibrary.org/obo/MONDO_0005015")
+        store.extend(
+            [
+                pyoxigraph.Quad(disease, label, pyoxigraph.Literal("disease")),
+                pyoxigraph.Quad(diabetes, label, pyoxigraph.Literal("diabetes mellitus")),
+                pyoxigraph.Quad(diabetes, sub_class, disease),
+            ]
+        )
+        store.flush()
+        del store
+        # Jobs see datasets on a read-only mount.
+        for path in [root, *root.rglob("*")]:
+            path.chmod(0o555 if path.is_dir() else 0o444)
+        yield root
+        for path in [root, *root.rglob("*")]:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+
+    def test_select_reads_a_read_only_store(self, plots_dir: Path, dataset: Path) -> None:
+        query = (
+            f"# ENDPOINT: {dataset}\n"
+            "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n"
+            "SELECT ?label WHERE { ?d rdfs:subClassOf+ ?top . ?d rdfs:label ?label }"
+        )
+        result = execute_sparql_code(query, plots_dir)
+        assert result["success"] is True, result["error"]
+        assert "1 result(s)" in result["output"]
+        assert "diabetes mellitus" in result["output"]
+
+    def test_ask_answers_true_or_false(self, plots_dir: Path, dataset: Path) -> None:
+        query = f"# ENDPOINT: {dataset}\nASK {{ ?s ?p 'disease' }}"
+        result = execute_sparql_code(query, plots_dir)
+        assert result["success"] is True, result["error"]
+        assert result["output"] == "true"
+
+    def test_construct_lists_triples(self, plots_dir: Path, dataset: Path) -> None:
+        query = (
+            f"# ENDPOINT: {dataset}\n"
+            "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n"
+            "CONSTRUCT { ?d rdfs:subClassOf ?top } WHERE { ?d rdfs:subClassOf ?top }"
+        )
+        result = execute_sparql_code(query, plots_dir)
+        assert result["success"] is True, result["error"]
+        assert "1 triple(s)" in result["output"]
+        assert "MONDO_0005015" in result["output"]
+
+    def test_directory_without_store_is_refused(self, plots_dir: Path, tmp_path: Path) -> None:
+        result = execute_sparql_code(f"# ENDPOINT: {tmp_path}\nASK {{ ?s ?p ?o }}", plots_dir)
+        assert result["success"] is False
+        assert str(tmp_path / "oxigraph") in result["error"]
+
+    def test_python_code_queries_the_store(self, plots_dir: Path, dataset: Path) -> None:
+        code = (
+            "import pyoxigraph\n"
+            f"store = pyoxigraph.Store.read_only({str(dataset / 'oxigraph')!r})\n"
+            "print(len(store))\n"
+        )
+        result = execute_code(code, None, plots_dir)
+        assert result["success"] is True, result["error"]
+        assert result["output"].strip() == "3"
+
+    def test_bad_query_reports_the_syntax_error(self, plots_dir: Path, dataset: Path) -> None:
+        result = execute_sparql_code(f"# ENDPOINT: {dataset}\nSELEC ?s", plots_dir)
+        assert result["success"] is False
+        assert "SPARQL query error" in result["error"]
 
 
 class TestFormatExecutionResult:

@@ -83,6 +83,7 @@ ALLOWED_IMPORTS = [
     "requests",  # HTTP requests (for KBase, external APIs)
     # Domain-specific
     "networkx",  # Network/graph analysis (for pathways)
+    "pyoxigraph",  # SPARQL over the Oxigraph stores of ontology datasets
     # Single-cell genomics
     "scanpy",
     "anndata",
@@ -400,6 +401,41 @@ def execute_code(
 # and throttle generic defaults, especially from datacenter IPs.
 SPARQL_USER_AGENT = "OpenScientist/1.0 (+https://github.com/openscientist-io/openscientist)"
 
+#: The directory of a dataset that holds its Oxigraph store.
+OXIGRAPH_STORE_DIR = "oxigraph"
+
+
+def _sparql_table(variables: list[str], rows: list[list[str]]) -> str:
+    if not rows:
+        return "Query returned 0 results."
+    col_widths = [max(len(v), *(len(r[i]) for r in rows)) for i, v in enumerate(variables)]
+    sep = "  ".join("-" * w for w in col_widths)
+    header = "  ".join(v.ljust(col_widths[i]) for i, v in enumerate(variables))
+    lines = [header, sep] + [
+        "  ".join(cell.ljust(col_widths[i]) for i, cell in enumerate(row)) for row in rows
+    ]
+    return f"{len(rows)} result(s):\n\n" + "\n".join(lines)
+
+
+def _query_local_store(dataset: Path, query: str) -> str:
+    """Answer ``query`` from the Oxigraph store of a dataset directory, opened
+    read-only because jobs mount datasets read-only."""
+    import pyoxigraph
+
+    store_path = dataset / OXIGRAPH_STORE_DIR
+    if not store_path.is_dir():
+        raise FileNotFoundError(f"No Oxigraph store at {store_path}")
+    store = pyoxigraph.Store.read_only(str(store_path))
+    results = store.query(query)
+    if isinstance(results, pyoxigraph.QueryBoolean):
+        return "true" if results else "false"
+    if isinstance(results, pyoxigraph.QueryTriples):
+        triples = [str(triple) for triple in results]
+        return f"{len(triples)} triple(s):\n\n" + "\n".join(triples)
+    variables = [variable.value for variable in results.variables]
+    rows = [[term.value if term is not None else "" for term in solution] for solution in results]
+    return _sparql_table(variables, rows)
+
 
 def execute_sparql_code(
     code: str,
@@ -409,10 +445,11 @@ def execute_sparql_code(
     iteration: int = 0,
     data_files: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Execute a SPARQL query against a remote endpoint.
+    """Execute a SPARQL query against a remote endpoint or a dataset's store.
 
     The query must include an endpoint comment on its own line, e.g.
-    ``# ENDPOINT: https://query.wikidata.org/sparql``.
+    ``# ENDPOINT: https://query.wikidata.org/sparql``, or an absolute dataset
+    directory such as ``# ENDPOINT: /datasets/mondo``.
     """
     _ = (plots_dir, description, iteration, data_files)
     start_time = time.time()
@@ -433,6 +470,23 @@ def execute_sparql_code(
             ),
             "output": "",
             "plots": [],
+            "execution_time": time.time() - start_time,
+        }
+
+    if endpoint.startswith("/"):
+        try:
+            output = _query_local_store(Path(endpoint), code)
+        except FileNotFoundError as e:
+            return _execution_failure(error=str(e), execution_time=time.time() - start_time)
+        except (SyntaxError, OSError) as e:
+            return _execution_failure(
+                error=f"SPARQL query error: {e}", execution_time=time.time() - start_time
+            )
+        return {
+            "success": True,
+            "output": output,
+            "plots": [],
+            "error": None,
             "execution_time": time.time() - start_time,
         }
 
@@ -478,18 +532,9 @@ def execute_sparql_code(
         results = {}
     bindings = results.get("results", {}).get("bindings", [])
     vars_ = results.get("head", {}).get("vars", [])
-
-    if not bindings:
-        output = "Query returned 0 results."
-    else:
-        rows = [[b.get(v, {}).get("value", "") for v in vars_] for b in bindings]
-        col_widths = [max(len(v), *(len(r[i]) for r in rows)) for i, v in enumerate(vars_)]
-        sep = "  ".join("-" * w for w in col_widths)
-        header = "  ".join(v.ljust(col_widths[i]) for i, v in enumerate(vars_))
-        lines = [header, sep] + [
-            "  ".join(cell.ljust(col_widths[i]) for i, cell in enumerate(row)) for row in rows
-        ]
-        output = f"{len(bindings)} result(s):\n\n" + "\n".join(lines)
+    output = _sparql_table(
+        vars_, [[b.get(v, {}).get("value", "") for v in vars_] for b in bindings]
+    )
 
     return {
         "success": True,

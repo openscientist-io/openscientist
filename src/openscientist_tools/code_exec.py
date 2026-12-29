@@ -116,8 +116,10 @@ async def execute_code(code: str, language: str = "python", description: str = "
       endpoint URL, e.g.:
           # ENDPOINT: https://query.wikidata.org/sparql
       Other common endpoints: https://sparql.uniprot.org/sparql (proteins),
-      https://bio2rdf.org/sparql (life sciences). Results are returned as a
-      formatted table. No data or plot integration.
+      https://bio2rdf.org/sparql (life sciences). A dataset holding an ontology
+      is queried locally by naming its directory, e.g.:
+          # ENDPOINT: /datasets/mondo
+      Results are returned as a formatted table. No data or plot integration.
 
     Args:
         code: Code or query to execute
