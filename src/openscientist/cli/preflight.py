@@ -25,6 +25,7 @@ from openscientist.cli import envfiles
 from openscientist.cli.stack import COMPOSE_FILE, IMAGE_TAGS, image_tag
 from openscientist.docker_memory import parse_docker_memory_mib
 from openscientist.providers.foundry import azure_bill
+from openscientist_launcher.datasets import source_keys
 
 #: ``host.docker.internal:host-gateway`` in the compose file needs this engine.
 MIN_ENGINE = (20, 10)
@@ -41,6 +42,8 @@ MOUNTED_PATHS = (
     "OMP_AUTH_DIR",
     envfiles.TOOLS_DIR,
 )
+#: The key that named the Phenix install before ``TOOLS_DIR``, which nothing reads.
+LEGACY_PHENIX_PATH = "PHENIX_HOST_PATH"
 #: The labels compose puts on every container it creates.
 PROJECT_LABEL = "com.docker.compose.project"
 WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
@@ -327,6 +330,43 @@ def _mounted_paths(values: dict[str, str]) -> list[Finding]:
     ]
 
 
+def _tools(root: Path, values: dict[str, str]) -> list[Finding]:
+    """Phenix still set through its old key, or a tools directory that gives runs no tool."""
+    # Compose falls back to the shell for a key .env does not define.
+    configured = values.get(envfiles.TOOLS_DIR) or envfiles.docker_env(root).get(envfiles.TOOLS_DIR)
+    tools_dir = root / Path(configured or envfiles.DEFAULT_TOOLS_DIR).expanduser()
+    try:
+        tools = source_keys(tools_dir)
+    except (FileNotFoundError, NotADirectoryError):
+        tools = []
+    except OSError:
+        # The launcher reads it as root, so it may hold tools this user cannot list.
+        return []
+    if configured:
+        if tools or not tools_dir.exists():
+            return []
+        return [
+            Finding(
+                False,
+                f"{envfiles.TOOLS_DIR} points to {configured}, which has no subdirectories, so "
+                "runs get no tools. Put each install in a directory of its own there. Files and "
+                "symlinks are ignored.",
+            )
+        ]
+    old_path = values.get(LEGACY_PHENIX_PATH)
+    if not old_path or "phenix" in tools:
+        return []
+    return [
+        Finding(
+            True,
+            f"{LEGACY_PHENIX_PATH} is set in .env but no longer read, so runs would start without "
+            f"Phenix. Move or copy {old_path} to a directory named phenix inside a tools "
+            f"directory (not a symlink, which is ignored) and set {envfiles.TOOLS_DIR} to that "
+            f"tools directory. To run without Phenix, remove {LEGACY_PHENIX_PATH} from .env.",
+        )
+    ]
+
+
 def _other_projects(root: Path, host: Host) -> list[tuple[str, str, set[str]]]:
     """Project, checkout and used image tags and marker of each other checkout's compose container."""
     listed = host.run(
@@ -390,6 +430,7 @@ def start_findings(root: Path, host: Host = HOST) -> list[Finding]:
     info, _ = _docker_info(host)
     values = envfiles.file_values(root, "env")
     findings = _mounted_paths(values)
+    findings += _tools(root, values)
     if info is not None:
         findings += _rootless(info)
         findings += _emulation(info, host)

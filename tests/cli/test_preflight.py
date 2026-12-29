@@ -280,8 +280,88 @@ def test_a_mounted_path_under_the_home_tilde_that_exists_passes(
 ) -> None:
     # Compose expands a leading ~ in a mount source, so the check expands it too.
     monkeypatch.setenv("HOME", str(checkout))
-    (checkout / "mounted").write_text("{}")
+    (checkout / "mounted" / "phenix").mkdir(parents=True)
     envfiles.set_file_value(checkout, "env", key, "~/mounted")
+    assert preflight.start_findings(checkout, _host()) == []
+
+
+# --- the tools directory ------------------------------------------------------
+
+
+def test_a_phenix_host_path_without_a_tools_directory_is_refused(
+    checkout: Path, free_ports: None
+) -> None:
+    envfiles.set_file_value(checkout, "env", "PHENIX_HOST_PATH", "/opt/phenix-2.0-5936")
+    [message] = _blocking(preflight.start_findings(checkout, _host()))
+    assert "PHENIX_HOST_PATH" in message
+    assert "/opt/phenix-2.0-5936" in message
+    assert "without Phenix" in message
+    assert "directory named phenix" in message
+    assert "not a symlink" in message
+    assert "set OPENSCIENTIST_TOOLS_DIR" in message
+
+
+def test_a_symlink_in_the_default_tools_directory_does_not_replace_phenix_host_path(
+    checkout: Path, free_ports: None
+) -> None:
+    install = checkout / "phenix-2.0-5936"
+    install.mkdir()
+    (checkout / "software").mkdir()
+    (checkout / "software" / "phenix").symlink_to(install)
+    envfiles.set_file_value(checkout, "env", "PHENIX_HOST_PATH", str(install))
+    [message] = _blocking(preflight.start_findings(checkout, _host()))
+    assert "PHENIX_HOST_PATH" in message
+
+
+def test_an_empty_phenix_host_path_passes(checkout: Path, free_ports: None) -> None:
+    envfiles.set_file_value(checkout, "env", "PHENIX_HOST_PATH", "")
+    assert preflight.start_findings(checkout, _host()) == []
+
+
+@pytest.mark.parametrize("source", ["env file", "shell", "default"])
+def test_a_leftover_phenix_host_path_passes_once_phenix_is_a_tool(
+    checkout: Path, free_ports: None, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    tools = checkout / ("software" if source == "default" else "tools")
+    (tools / "phenix").mkdir(parents=True)
+    envfiles.set_file_value(checkout, "env", "PHENIX_HOST_PATH", "/opt/phenix-2.0-5936")
+    if source == "env file":
+        envfiles.set_file_value(checkout, "env", "OPENSCIENTIST_TOOLS_DIR", str(tools))
+    elif source == "shell":
+        monkeypatch.setenv("OPENSCIENTIST_TOOLS_DIR", str(tools))
+    assert preflight.start_findings(checkout, _host()) == []
+
+
+@pytest.mark.parametrize("content", ["nothing", "a file", "a symlink"])
+def test_a_tools_directory_without_subdirectories_warns(
+    checkout: Path, free_ports: None, content: str
+) -> None:
+    tools = checkout / "tools"
+    tools.mkdir()
+    if content == "a file":
+        (tools / "phenix.tar.gz").write_text("")
+    elif content == "a symlink":
+        (checkout / "install").mkdir()
+        (tools / "phenix").symlink_to(checkout / "install")
+    envfiles.set_file_value(checkout, "env", "OPENSCIENTIST_TOOLS_DIR", str(tools))
+    findings = preflight.start_findings(checkout, _host())
+    assert _blocking(findings) == []
+    [message] = _warnings(findings)
+    assert f"OPENSCIENTIST_TOOLS_DIR points to {tools}" in message
+    assert "symlinks are ignored" in message
+
+
+def test_an_unreadable_tools_directory_does_not_crash_the_checks(
+    checkout: Path, free_ports: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The launcher reads it as root, so the operator may have no access to it."""
+
+    def refuse(root: Path) -> list[str]:
+        raise PermissionError(root)
+
+    (checkout / "tools").mkdir()
+    envfiles.set_file_value(checkout, "env", "OPENSCIENTIST_TOOLS_DIR", str(checkout / "tools"))
+    monkeypatch.setattr(preflight, "source_keys", refuse)
     assert preflight.start_findings(checkout, _host()) == []
 
 
