@@ -6,12 +6,19 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from uuid import UUID
 
 from nicegui import background_tasks, ui
 from nicegui.events import GenericEventArguments
 
 from openscientist.admin_settings import current_admin_settings
+from openscientist.dataset_downloads import (
+    catalog_offered,
+    catalog_rows,
+    register_present_entry,
+    request_download,
+)
 from openscientist.datasets import (
     DatasetError,
     DatasetText,
@@ -58,6 +65,7 @@ Reload = Callable[[], Awaitable[None]]
 # at most two at a time and leave the launcher's other measure threads free.
 _PICKER_WALKS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dataset-picker")
 _MEASURING = "measuring…"
+_CATALOG_REFRESH_SECONDS = 3.0
 
 _COLUMNS: list[dict[str, object]] = [
     {"name": "name", "label": "Name", "field": "name", "align": "left"},
@@ -74,6 +82,50 @@ _COLUMNS: list[dict[str, object]] = [
     {"name": "users", "label": "Users with access", "field": "users", "align": "center"},
     {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
+
+_CATALOG_COLUMNS: list[dict[str, object]] = [
+    {"name": "name", "label": "Name", "field": "name", "align": "left"},
+    {"name": "source", "label": "Source", "field": "source", "align": "left"},
+    {"name": "release", "label": "Release", "field": "release", "align": "left"},
+    {"name": "size", "label": "Download", "field": "download_size", "align": "right"},
+    {"name": "disk", "label": "Space needed", "field": "disk_size", "align": "right"},
+    {"name": "licence", "label": "Licence", "field": "licence", "align": "left"},
+    {
+        "name": "status",
+        "label": "State",
+        "field": "status",
+        "align": "left",
+        "style": "max-width: 16rem; white-space: normal",
+    },
+    {"name": "actions", "label": "", "field": "action", "align": "right"},
+]
+
+_CATALOG_SOURCE_SLOT = r"""
+<q-td :props="props">
+  <a :href="props.row.source_url" target="_blank" rel="noopener noreferrer"
+     class="text-cyan-700">{{ props.value }}</a>
+</q-td>
+"""
+
+_CATALOG_STATUS_SLOT = r"""
+<q-td :props="props">
+  <div class="row items-center no-wrap q-gutter-xs">
+    <q-spinner v-if="props.row.action === 'progress'" size="xs" color="primary" />
+    <span>{{ props.value }}</span>
+  </div>
+  <div v-if="props.row.error" class="text-negative text-caption">{{ props.row.error }}</div>
+</q-td>
+"""
+
+_CATALOG_ACTIONS_SLOT = r"""
+<q-td :props="props" auto-width>
+  <q-btn v-if="props.row.action === 'download'" flat dense round color="primary" icon="download"
+         @click="$parent.$emit('download', props.row)"><q-tooltip>{{
+           props.row.state === 'failed' ? 'Download again' : 'Download' }}</q-tooltip></q-btn>
+  <q-btn v-if="props.row.action === 'register'" flat dense color="primary" icon="add"
+         label="Register" @click="$parent.$emit('register', props.row)" />
+</q-td>
+"""
 
 _DIRECTORY_COLUMNS: list[dict[str, object]] = [
     {"name": "key", "label": "Directory", "field": "key", "align": "left"},
@@ -638,6 +690,101 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
     await candidates.show_first_page()
 
 
+async def _open_catalog_dialog(on_changed: Reload) -> None:
+    async def load(search: str, offset: int, limit: int) -> TablePage | None:
+        actor = await admin_actor()
+        if actor is None:
+            return None
+        access, admin_id = actor
+        async with access.session() as session:
+            rows = await catalog_rows(session, admin_id)
+        return list_page([asdict(row) for row in rows], offset, limit)
+
+    async def download(event: GenericEventArguments) -> None:
+        key, name = str(event.args["key"]), str(event.args["name"])
+        actor = await admin_actor()
+        if actor is None:
+            return
+        access, admin_id = actor
+        try:
+            async with access.session() as session:
+                await request_download(session, key, admin_id)
+        except DatasetError as exc:
+            ui.notify(str(exc), type="warning")
+        except LauncherError as exc:
+            logger.error("Cannot download catalog entry %s: %s", key, exc)
+            ui.notify(f"Couldn't start the download of {name} ({exc.message})", type="negative")
+        else:
+            ui.notify(f"Downloading {name}", type="positive")
+        await catalog.reload()
+
+    async def register(event: GenericEventArguments) -> None:
+        key, name = str(event.args["key"]), str(event.args["name"])
+        actor = await admin_actor()
+        if actor is None:
+            return
+        access, admin_id = actor
+        try:
+            async with access.session() as session:
+                registration = await register_present_entry(session, key, admin_id)
+        except DatasetError as exc:
+            ui.notify(str(exc), type="warning")
+        except LauncherError as exc:
+            logger.error("Cannot register catalog entry %s: %s", key, exc)
+            ui.notify(f"Couldn't register {name} ({exc.message})", type="negative")
+        else:
+            if not registration.added:
+                ui.notify(f"{name} is already registered", type="info")
+            elif registration.number == 1:
+                ui.notify(
+                    f"{registration.name} registered. Only admins have access yet.",
+                    type="positive",
+                )
+            else:
+                ui.notify(
+                    f"Version {registration.number} of {registration.name} added", type="positive"
+                )
+            await on_changed()
+        await catalog.reload()
+
+    def setup(table: ui.table) -> None:
+        table.add_slot("body-cell-source", _CATALOG_SOURCE_SLOT)
+        table.add_slot("body-cell-status", _CATALOG_STATUS_SLOT)
+        table.add_slot("body-cell-actions", _CATALOG_ACTIONS_SLOT)
+        table.on("download", download)
+        table.on("register", register)
+
+    with ui.dialog() as dialog, ui.card().classes("w-[1100px] max-w-full"):
+        ui.label("Dataset Catalog").classes("text-h6")
+        ui.label(
+            "Public reference datasets the launcher downloads into the dataset source. "
+            "A finished download is registered with no users granted."
+        ).classes("text-sm text-gray-600")
+        catalog = PagedTable(
+            load,
+            columns=_CATALOG_COLUMNS,
+            row_key="key",
+            search_placeholder=None,
+            empty="The catalog lists no datasets.",
+            error_message="Couldn't read the catalog. Check server logs.",
+            marker="dataset-catalog",
+            setup=setup,
+            dense=True,
+        )
+        with ui.row().classes("w-full justify-end mt-2"):
+            ui.button("Close", on_click=dialog.close).props("flat")
+        refresh = ui.timer(_CATALOG_REFRESH_SECONDS, catalog.reload)
+
+    async def closed(event: object) -> None:
+        if not dialog.value:
+            refresh.deactivate()
+            await on_changed()
+
+    dialog.on_value_change(closed)
+    dialog.open()
+    await catalog.show_first_page()
+
+
 async def render_datasets_panel() -> None:
     """Render the admin's Datasets tab."""
     current = await current_admin_settings()
@@ -649,7 +796,14 @@ async def render_datasets_panel() -> None:
             "Copy dataset directories into the dataset source outside OpenScientist, "
             "then register each one here. Every version is one directory of the source."
         ).classes("text-sm text-gray-600")
-        register_button = ui.button("Register dataset", icon="add").props("color=primary")
+        with ui.row().classes("items-center gap-2 no-wrap"):
+            catalog_button = (
+                ui.button("Catalog", icon="travel_explore")
+                .props("outline color=primary")
+                .mark("catalog")
+            )
+            register_button = ui.button("Register dataset", icon="add").props("color=primary")
+    catalog_button.set_visibility(await catalog_offered())
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         admin_id = await admin_user_id()
@@ -710,4 +864,5 @@ async def render_datasets_panel() -> None:
         setup=setup,
     )
     register_button.on_click(lambda: _open_register_dialog(datasets.reload))
+    catalog_button.on_click(lambda: _open_catalog_dialog(datasets.reload))
     await datasets.show_first_page()

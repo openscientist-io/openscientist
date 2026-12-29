@@ -12,13 +12,20 @@ from alembic.operations import Operations
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from openscientist.database.models import Dataset, DatasetGrant, DatasetVersion, JobDataset
+from openscientist.database.models import (
+    Dataset,
+    DatasetDownload,
+    DatasetGrant,
+    DatasetVersion,
+    JobDataset,
+)
 
 DATASET_TABLES = (
     Dataset.__tablename__,
     DatasetVersion.__tablename__,
     DatasetGrant.__tablename__,
     JobDataset.__tablename__,
+    DatasetDownload.__tablename__,
 )
 _VERSIONS = Path(__file__).parent.parent / "src/openscientist/database/migrations/versions"
 
@@ -71,12 +78,14 @@ async def test_datasets_downgrade_and_upgrade_cleanly(test_engine: AsyncEngine) 
     datasets = _migration("2026-12-22_1200_datasets.py")
     job_datasets = _migration("2026-12-22_1300_job_datasets.py")
     picked = _migration("2026-12-26_1200_picked_datasets.py")
+    downloads = _migration("2026-12-28_1300_dataset_downloads.py")
 
     def run(connection: Connection) -> None:
         # DDL is transactional in Postgres, so rolling back keeps the shared schema.
         transaction = connection.begin()
         try:
             with Operations.context(MigrationContext.configure(connection)):
+                downloads.downgrade()
                 picked.downgrade()
                 assert not _picked_rule(connection)
                 job_datasets.downgrade()
@@ -85,6 +94,7 @@ async def test_datasets_downgrade_and_upgrade_cleanly(test_engine: AsyncEngine) 
                 datasets.upgrade()
                 job_datasets.upgrade()
                 picked.upgrade()
+                downloads.upgrade()
             assert _forced(connection) == set(DATASET_TABLES)
             assert _picked_rule(connection)
         finally:

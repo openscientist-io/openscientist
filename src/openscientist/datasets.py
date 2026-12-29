@@ -22,6 +22,7 @@ from openscientist.agent.skills import DATASET_SKILL_CATEGORY, render_skill_md
 from openscientist.database.models import (
     Administrator,
     Dataset,
+    DatasetDownload,
     DatasetGrant,
     DatasetVersion,
     Job,
@@ -38,7 +39,7 @@ from openscientist.database.models.dataset import (
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
 from openscientist.database.session import thread_safe_admin_session, thread_safe_user_session
-from openscientist.job_container.launcher_client import DatasetMeasureResponse
+from openscientist.job_container.launcher_client import CatalogEntry, DatasetMeasureResponse
 from openscientist.job_container.secrets import RunDataset
 from openscientist.sizes import format_size
 
@@ -142,7 +143,7 @@ async def held_source_keys(session: AsyncSession) -> set[str]:
 
 
 def _version(
-    dataset_id: UUID, number: int, measure: DatasetMeasureResponse, admin_id: UUID
+    dataset_id: UUID, number: int, measure: DatasetMeasureResponse, admin_id: UUID | None
 ) -> DatasetVersion:
     return DatasetVersion(
         dataset_id=dataset_id,
@@ -164,6 +165,23 @@ async def register_dataset(
     admin_id: UUID,
 ) -> Dataset:
     """A new dataset whose version 1 is the measured source directory."""
+    try:
+        dataset, _ = await _new_dataset(session, slug, text, measure, admin_id)
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise _refusal(exc) from exc
+    return dataset
+
+
+async def _new_dataset(
+    session: AsyncSession,
+    slug: str,
+    text: DatasetText,
+    measure: DatasetMeasureResponse,
+    admin_id: UUID | None,
+) -> tuple[Dataset, DatasetVersion]:
+    """Flush a new dataset and its version 1, leaving the commit to the caller."""
     problem = slug_problem(slug) or text.problem()
     if problem:
         raise DatasetError(problem)
@@ -174,15 +192,12 @@ async def register_dataset(
         agent_notes=text.agent_notes,
         created_by=admin_id,
     )
-    try:
-        session.add(dataset)
-        await session.flush()
-        session.add(_version(dataset.id, 1, measure, admin_id))
-        await session.commit()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise _refusal(exc) from exc
-    return dataset
+    session.add(dataset)
+    await session.flush()
+    version = _version(dataset.id, 1, measure, admin_id)
+    session.add(version)
+    await session.flush()
+    return dataset, version
 
 
 async def _live_dataset(session: AsyncSession, dataset_id: UUID) -> Dataset:
@@ -200,17 +215,116 @@ async def add_version(
 ) -> int:
     """Add the measured source directory as the dataset's next version, and return its number."""
     await _live_dataset(session, dataset_id)
-    latest = await session.scalar(
-        select(func.max(DatasetVersion.number)).where(DatasetVersion.dataset_id == dataset_id)
-    )
-    number = (latest or 0) + 1
     try:
-        session.add(_version(dataset_id, number, measure, admin_id))
+        version = await _next_version(session, dataset_id, measure, admin_id)
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
         raise _refusal(exc) from exc
-    return number
+    return version.number
+
+
+async def _next_version(
+    session: AsyncSession,
+    dataset_id: UUID,
+    measure: DatasetMeasureResponse,
+    admin_id: UUID | None,
+) -> DatasetVersion:
+    """Flush the next version of a dataset the transaction already locked."""
+    latest = await session.scalar(
+        select(func.max(DatasetVersion.number)).where(DatasetVersion.dataset_id == dataset_id)
+    )
+    version = _version(dataset_id, (latest or 0) + 1, measure, admin_id)
+    session.add(version)
+    await session.flush()
+    return version
+
+
+@dataclass(frozen=True)
+class CatalogRegistration:
+    """The dataset version a catalog entry is registered as."""
+
+    version_id: UUID
+    name: str
+    number: int
+    added: bool
+
+
+async def register_catalog_entry(
+    session: AsyncSession,
+    entry: CatalogEntry,
+    measure: DatasetMeasureResponse,
+    admin_id: UUID | None,
+) -> CatalogRegistration:
+    """Register a downloaded catalog entry and mark its running request registered.
+
+    A version already holding the entry's directory is kept and nothing is
+    added. Otherwise the entry becomes the next version of the live dataset
+    with its path name, or a new dataset from its text with no grants.
+    """
+    claimed = list(
+        await session.scalars(
+            update(DatasetDownload)
+            .where(
+                DatasetDownload.catalog_key == entry["key"],
+                DatasetDownload.state == "running",
+            )
+            .values(state="registered", finished_at=func.now(), error=None)
+            .returning(DatasetDownload.id)
+        )
+    )
+    try:
+        registration = await _held_registration(session, entry["key"])
+        if registration is None:
+            registration = await _add_catalog_version(session, entry, measure, admin_id)
+        if claimed:
+            await session.execute(
+                update(DatasetDownload)
+                .where(DatasetDownload.id.in_(claimed))
+                .values(dataset_version_id=registration.version_id)
+            )
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise _refusal(exc) from exc
+    except DatasetError:
+        await session.rollback()
+        raise
+    return registration
+
+
+async def _held_registration(session: AsyncSession, source_key: str) -> CatalogRegistration | None:
+    found = (
+        await session.execute(
+            select(DatasetVersion.id, Dataset.name, DatasetVersion.number)
+            .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+            .where(DatasetVersion.source_key == source_key, DatasetVersion.holds_source)
+        )
+    ).one_or_none()
+    if found is None:
+        return None
+    return CatalogRegistration(found.id, found.name, found.number, added=False)
+
+
+async def _add_catalog_version(
+    session: AsyncSession,
+    entry: CatalogEntry,
+    measure: DatasetMeasureResponse,
+    admin_id: UUID | None,
+) -> CatalogRegistration:
+    dataset = await session.scalar(
+        select(Dataset)
+        .where(Dataset.slug == entry["slug"], Dataset.deleted_at.is_(None))
+        .with_for_update()
+    )
+    if dataset is None:
+        text = DatasetText(
+            name=entry["name"], description=entry["description"], agent_notes=entry["agent_notes"]
+        )
+        dataset, version = await _new_dataset(session, entry["slug"], text, measure, admin_id)
+    else:
+        version = await _next_version(session, dataset.id, measure, admin_id)
+    return CatalogRegistration(version.id, dataset.name, version.number, added=True)
 
 
 async def update_dataset(session: AsyncSession, dataset_id: UUID, text: DatasetText) -> None:
