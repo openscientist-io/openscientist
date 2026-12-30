@@ -160,11 +160,37 @@ async def test_an_empty_or_short_message_is_not_sent(
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         browser.find(kind=ui.button, content="Feedback").click()
-        browser.find(kind=ui.textarea).type(message)
+        [field] = browser.find(kind=ui.textarea).elements
+        field.set_value(message)
+        assert field.error is None
         browser.find(kind=ui.button, content="Send").click()
-        await browser.should_see(f"Please write at least {FEEDBACK_MIN_LENGTH} characters")
+        await _until(
+            lambda: field.error == f"Please write at least {FEEDBACK_MIN_LENGTH} characters"
+        )
+        assert browser.notify.messages == []
+
+        field.set_value("still too short")
+        assert field.error is not None
+        field.set_value("x" * FEEDBACK_MIN_LENGTH)
+        assert field.error is None
 
     assert await _stored(test_engine) == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_draft_reopens_without_its_warning(people: _People) -> None:
+    async with user_simulation(root=render_feedback_button) as browser:
+        browser.http_client.cookies.set("session_token", people.sender_token)
+        await browser.open("/")
+        opener = browser.find(kind=ui.button, content="Feedback")
+        opener.click()
+        [field] = browser.find(kind=ui.textarea).elements
+        field.set_value("Too short")
+        browser.find(kind=ui.button, content="Send").click()
+        await _until(lambda: field.error is not None)
+        browser.find(kind=ui.button, content="Cancel").click()
+        opener.click()
+        assert (field.value, field.error) == ("Too short", None)
 
 
 @pytest.mark.asyncio
@@ -228,9 +254,12 @@ async def test_an_overlong_message_is_not_sent(people: _People, test_engine: Asy
         browser.http_client.cookies.set("session_token", people.sender_token)
         await browser.open("/")
         browser.find(kind=ui.button, content="Feedback").click()
-        browser.find(kind=ui.textarea).type("x" * (FEEDBACK_MAX_LENGTH + 1))
+        [field] = browser.find(kind=ui.textarea).elements
+        field.set_value("x" * (FEEDBACK_MAX_LENGTH + 1))
         browser.find(kind=ui.button, content="Send").click()
-        await browser.should_see(f"Please keep the message under {FEEDBACK_MAX_LENGTH} characters")
+        await _until(
+            lambda: field.error == f"Please keep the message under {FEEDBACK_MAX_LENGTH} characters"
+        )
 
     assert await _stored(test_engine) == []
 
