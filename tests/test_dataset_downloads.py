@@ -467,11 +467,13 @@ async def test_the_dialog_rows_offer_each_action_by_state(
     present = catalog_entry("Present", state="present")
     held = catalog_entry("Held", state="present")
     waiting = catalog_entry("Waiting")
-    launcher = _launcher(monkeypatch, absent, downloading, failed, present, held, waiting)
+    finished = catalog_entry("Finished", state="present")
+    launcher = _launcher(monkeypatch, absent, downloading, failed, present, held, waiting, finished)
     launcher.move(downloading["key"], "downloading", received_bytes=1024)
     launcher.move(failed["key"], "failed", error="connection refused")
     await _register_by_hand(held["slug"], held["key"], admin)
     await _running_row(waiting, admin)
+    await _running_row(finished, admin)
 
     rows = {row.name: row for row in await _catalog_rows(admin)}
 
@@ -482,8 +484,10 @@ async def test_the_dialog_rows_offer_each_action_by_state(
         "Present": "register",
         "Held": "registered",
         "Waiting": "progress",
+        "Finished": "progress",
     }
-    assert rows["Downloading"].status == "Downloading, 1.0 KB of 243.4 MB"
+    assert rows["Finished"].status == "Registering"
+    assert rows["Downloading"].status == "1.0 KB of 243.4 MB"
     assert (rows["Failed"].status, rows["Failed"].error) == ("Failed", "connection refused")
     assert rows["Waiting"].status == "Requested"
     assert rows["Absent"].status == "Not downloaded"
