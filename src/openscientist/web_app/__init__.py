@@ -54,6 +54,7 @@ from openscientist.webapp_components.components.badges import register_badge_hea
 from openscientist.webapp_components.components.common import (
     _inject_density_styles,
     _inject_thinking_status_styles,
+    place_toasts_below_header,
     render_not_found_state,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
@@ -781,6 +782,7 @@ def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
     register_badge_head_html()
     _inject_density_styles()
     _inject_thinking_status_styles()
+    place_toasts_below_header()
 
     _restrict_socket_io_origins()
 
