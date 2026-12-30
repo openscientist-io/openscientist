@@ -308,6 +308,43 @@ async def test_the_real_conversion_renders_links_code_and_tables(
 
 
 @pytest.mark.asyncio
+async def test_figure_codes_become_the_jobs_figures_or_their_captions(
+    database: Forwarder,
+    report_job: ReportJob,
+    report_job_manager: JobManager,
+    served_page: ServedPage,
+) -> None:
+    marker = report_job["marker"]
+    job_dir = report_job["jobs_root"] / report_job["job_id"]
+    (job_dir / "provenance").mkdir()
+    (job_dir / "provenance" / "plot_2.png").write_bytes(b"png")
+    (job_dir / "final_report.md").write_text(
+        f"# {marker}\n\n"
+        "- Leucine rose {{figure:plot_2.png|caption=Leucine as in PMID: 12345678}}\n\n"
+        "{{figure:gone.png|caption=Lost plot}}\n\n"
+        "{{figure:../final_report.md|caption=Climbing plot}}\n\n"
+        "| step | plot |\n|---|---|\n| one | {{figure:plot_2.png|caption=Cell plot}} |\n\n"
+        "```\n{{figure:code.png|caption=Code}}\n```\n",
+        encoding="utf-8",
+    )
+    client, _ = await served_page(report_job["token"], _build_report_page(report_job), lambda _: 0)
+    _tabs(client).set_value(_tab_names(client)["Report"])
+    html = (await _rendered_report(client, marker))._props["innerHTML"]
+
+    source = f"/web/jobs/{report_job['job_id']}/files/provenance/plot_2.png"
+    caption = "Leucine as in PMID: 12345678"
+    assert (
+        f'<figure><img alt="{caption}" src="{source}"><figcaption>{caption}</figcaption></figure>'
+        in html.replace(">\n<", "><")
+    )
+    assert "[Figure: Lost plot]" in html
+    assert "[Figure: Climbing plot]" in html
+    assert "<td>Cell plot</td>" in html
+    assert html.count("{{figure:") == 1
+    assert "{{figure:code.png|caption=Code}}" in html
+
+
+@pytest.mark.asyncio
 async def test_a_disconnect_during_the_conversion_raises_nothing(
     database: Forwarder,
     report_job: ReportJob,

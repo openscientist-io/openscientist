@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+import re
 from pathlib import Path
 
+from markdown import Markdown  # type: ignore[import-untyped]
 from nicegui import ui
 from nicegui.elements.markdown import prepare_content
 from nicegui.elements.tabs import Tab, TabPanel
@@ -18,6 +20,8 @@ from openscientist.job_files import (
     try_open_job_file,
 )
 from openscientist.report.download import report_source_available
+from openscientist.report.md_figure_ext import FigureExtension
+from openscientist.report.processor import resolve_figure_tags
 from openscientist.webapp_components.components.agent_markdown import render_agent_markdown
 from openscientist.webapp_components.components.badges import transform_pmid_references
 from openscientist.webapp_components.components.banners import render_alert_banner
@@ -25,6 +29,15 @@ from openscientist.webapp_components.pages.job_detail.common import _JobDetailCo
 from openscientist.webapp_components.utils.permissions import admin_access
 
 logger = logging.getLogger(__name__)
+
+#: Sizes for a report shown as a section of the page, whose markdown NiceGUI
+#: otherwise sizes as a page of its own.
+_REPORT_MARKDOWN_CLASSES = (
+    "w-full [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_:is(h4,h5,h6)]:text-base "
+    "[&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold "
+    "[&_figure]:my-6 [&_figure]:mx-0 [&_figure]:text-center [&_figure_img]:mx-auto "
+    "[&_figcaption]:mt-2 [&_figcaption]:text-sm [&_figcaption]:text-gray-600"
+)
 
 
 def _download_artifacts_zip(job_id: str) -> None:
@@ -171,9 +184,23 @@ def _render_report_html_iframe(job_dir: Path, tabs: ui.tabs, report_tab: ui.tab)
     tabs.on_value_change(_load_on_first_visit)
 
 
+def _show_figures(markdown: str, job_dir: Path) -> str:
+    """The report's markdown with its figure codes replaced by the figures,
+    linked to the route that serves the job's files."""
+    figures = Markdown(
+        extensions=[
+            FigureExtension(
+                provenance_dir=str(job_dir / "provenance"),
+                files_url=f"/web/jobs/{job_dir.name}/files/",
+            )
+        ]
+    )
+    return resolve_figure_tags(markdown, figures.convert)
+
+
 def _transformed_report_markdown(report_path: Path) -> str | None:
-    """The report's markdown with PMID links transformed, its HTML conversion
-    already computed.
+    """The report's markdown with its figures shown and PMID links transformed,
+    its HTML conversion already computed.
 
     The conversion is the one NiceGUI's markdown element performs at creation,
     so precomputing it warms the content cache that the element call then
@@ -184,7 +211,15 @@ def _transformed_report_markdown(report_path: Path) -> str | None:
     )
     if report_content is None:
         return None
-    content = transform_pmid_references(report_content)
+    # A PubMed badge is markup, which would break the figure's alt attribute.
+    content = "".join(
+        part if part.startswith("<figure") else transform_pmid_references(part)
+        for part in re.split(
+            r"(<figure\b.*?</figure>)",
+            _show_figures(report_content, report_path.parent),
+            flags=re.DOTALL,
+        )
+    )
     prepare_content(content, extras=" ".join(ui.markdown.default_extras))
     return content
 
@@ -206,7 +241,7 @@ async def _render_report_markdown(container: ui.column, report_path: Path) -> No
                 ui.label("The report is too large to show.").classes("text-gray-500 italic")
         return
     with container:
-        render_agent_markdown(content).classes("w-full")
+        render_agent_markdown(content).classes(_REPORT_MARKDOWN_CLASSES)
 
 
 def _render_lazy_markdown_report(tabs: ui.tabs, report_tab: ui.tab, report_path: Path) -> None:
@@ -236,12 +271,34 @@ def _render_lazy_markdown_report(tabs: ui.tabs, report_tab: ui.tab, report_path:
     tabs.on_value_change(_activate_report_tab)
 
 
+def _missing_report_next_step(context: _JobDetailContext) -> str:
+    if _can_regenerate_report(context):
+        return "You can regenerate the report from them."
+    if context.is_owner:
+        return (
+            "An administrator can regenerate the report from them once you share this job "
+            "with their account."
+        )
+    return "An administrator with access to this job can regenerate the report from them."
+
+
 def _render_missing_report_state(context: _JobDetailContext) -> None:
     if context.job_info.status == JobStatus.GENERATING_REPORT:
         ui.label("Report is being generated...").classes("text-gray-500 italic")
         return
     if context.job_info.status is JobStatus.COMPLETED:
-        ui.label("Report generation failed").classes("text-red-500")
+        render_alert_banner(
+            title="This job has no report",
+            message=(
+                "The job completed, but its report file is missing. The findings are still in "
+                f"the Research Log tab. {_missing_report_next_step(context)}"
+            ),
+            severity="error",
+            inset=False,
+        )
+        if _can_regenerate_report(context):
+            with ui.row().classes("w-full justify-end"):
+                _render_regenerate_button(context)
         return
     ui.label("Report will be available when job completes").classes("text-gray-500 italic")
 

@@ -44,11 +44,13 @@ class FigureBlockProcessor(BlockProcessor):
         provenance_dir: Path,
         use_base64: bool,
         public_reader: bool = False,
+        files_url: str = "",
     ) -> None:
         super().__init__(parser)
         self.provenance_dir = provenance_dir
         self.use_base64 = use_base64
         self.public_reader = public_reader
+        self.files_url = files_url
 
     def test(self, parent: etree.Element, block: str) -> bool:
         return bool(_FIGURE_START_RE.match(block))
@@ -81,7 +83,7 @@ class FigureBlockProcessor(BlockProcessor):
                 p.text = f"[Figure: {caption}]"
             return True
 
-        src = _resolve_image_src(image, self.use_base64)
+        src = _resolve_image_src(image, self.use_base64, self.provenance_dir.parent, self.files_url)
 
         figure = etree.SubElement(parent, "figure")
         if width:
@@ -107,11 +109,13 @@ class ImageSrcTreeProcessor(Treeprocessor):
         provenance_dir: Path,
         use_base64: bool,
         public_reader: bool = False,
+        files_url: str = "",
     ) -> None:
         super().__init__(md)
         self.provenance_dir = provenance_dir
         self.use_base64 = use_base64
         self.public_reader = public_reader
+        self.files_url = files_url
 
     def run(self, root: etree.Element) -> etree.Element | None:
         for parent in root.iter():
@@ -122,6 +126,8 @@ class ImageSrcTreeProcessor(Treeprocessor):
                     continue
                 src = child.get("src", "")
                 if not src or src.startswith(("http://", "https://", "data:", "file://")):
+                    continue
+                if self.files_url and src.startswith(self.files_url):
                     continue
 
                 # Try the provenance dir, then the path relative to the job dir,
@@ -138,7 +144,7 @@ class ImageSrcTreeProcessor(Treeprocessor):
                     replacements.append((i, child, placeholder))
                     continue
 
-                resolved = _resolve_image_src(image, self.use_base64)
+                resolved = _resolve_image_src(image, self.use_base64, job_dir, self.files_url)
                 alt = child.get("alt", "")
 
                 # Build <figure> wrapper
@@ -173,6 +179,7 @@ class FigureExtension(Extension):
                 False,
                 "Embed only what a reader who has the job only because it is public receives",
             ],
+            "files_url": ["", "URL serving the job's files, which images then link to"],
         }
         super().__init__(**kwargs)
 
@@ -180,6 +187,7 @@ class FigureExtension(Extension):
         provenance_dir = Path(str(self.getConfig("provenance_dir")))
         use_base64 = bool(self.getConfig("use_base64"))
         public_reader = bool(self.getConfig("public_reader"))
+        files_url = str(self.getConfig("files_url"))
 
         md.parser.blockprocessors.register(
             FigureBlockProcessor(
@@ -187,6 +195,7 @@ class FigureExtension(Extension):
                 provenance_dir,
                 use_base64,
                 public_reader=public_reader,
+                files_url=files_url,
             ),
             "figure_block",
             105,
@@ -198,6 +207,7 @@ class FigureExtension(Extension):
                 provenance_dir,
                 use_base64,
                 public_reader=public_reader,
+                files_url=files_url,
             ),
             "image_src_resolve",
             5,
