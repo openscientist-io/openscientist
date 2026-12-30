@@ -20,6 +20,7 @@ from openscientist.job_chat import (
     send_chat_message,
 )
 from openscientist.webapp_components.components.agent_markdown import render_agent_markdown
+from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import render_thinking_status
 from openscientist.webapp_components.pages.job_detail.common import _JobDetailContext
 from openscientist.webapp_components.utils import (
@@ -222,6 +223,8 @@ class _ChatTabController:
         self._oldest_shown: JobChatMessage | None = None
         self._newest_shown: JobChatMessage | None = None
         self._pending_bubbles: list[ui.row] = []
+        # The empty state or the load failure, shown while no message is.
+        self._placeholder: ui.column | None = None
 
     async def render(self) -> None:
         """Build the chat tab, loading the committed history before the page is sent."""
@@ -337,42 +340,81 @@ class _ChatTabController:
             return messages, has_older
 
     async def _render_messages(self) -> None:
-        """The first render. The newest page of committed messages, or the
-        empty state when the job holds none."""
+        """The first render. The newest page of committed messages, the empty
+        state when the job holds none, or a banner when they cannot be read."""
         guard = ClientGuard()
         if not guard.is_connected or self.chat_scroll is None:
             return
 
         try:
             messages, has_older = await self._load_chat_messages()
-            if not guard.is_connected:
+            # A send or another press of the retry may have shown them meanwhile.
+            if not guard.is_connected or self._newest_shown is not None:
                 return
 
-            self.chat_scroll.clear()
-            with self.chat_scroll:
-                if not messages:
+            if messages:
+                self._show_newest_page(messages, has_older)
+            else:
+                with self._new_placeholder(self.chat_scroll):
                     self._render_empty_state()
-                else:
-                    for message in messages:
-                        self._render_message_bubble(message.role, message.content)
-            self._oldest_shown = messages[0] if messages else None
-            self._newest_shown = messages[-1] if messages else None
-            self._set_load_earlier_visible(has_older)
             self._scroll_to_bottom()
         except Exception as exc:
             logger.error("Failed to load chat history: %s", exc)
+            if guard.is_connected and self._newest_shown is None:
+                self._render_load_failure(self.chat_scroll)
 
-    async def _append_new_messages(self) -> None:
-        """After a committed turn, append the messages newer than the newest
-        one shown. Nothing already shown is replaced."""
+    def _remove_placeholder(self) -> None:
+        if self._placeholder is not None:
+            self._placeholder.delete()
+            self._placeholder = None
+
+    def _new_placeholder(self, chat_scroll: ui.scroll_area) -> ui.column:
+        self._remove_placeholder()
+        with chat_scroll:
+            self._placeholder = ui.column().classes("w-full")
+        self._placeholder.move(chat_scroll, 0)
+        return self._placeholder
+
+    def _show_newest_page(self, messages: list[JobChatMessage], has_older: bool) -> None:
+        """Replace the placeholder with ``messages``, above any message that is
+        being sent or was not sent."""
+        if self.chat_scroll is None:
+            return
+        self._remove_placeholder()
+        self._prepend_messages(messages)
+        self._oldest_shown = messages[0]
+        self._newest_shown = messages[-1]
+        self._set_load_earlier_visible(has_older)
+
+    def _render_load_failure(self, chat_scroll: ui.scroll_area) -> None:
+        with self._new_placeholder(chat_scroll):
+            render_alert_banner(
+                title="The chat messages could not be loaded",
+                message="They are not lost. Try again in a moment.",
+                inset=False,
+            )
+            ui.button("Try again", icon="refresh", on_click=self._retry_load).props(
+                "flat dense"
+            ).classes("text-indigo-600 normal-case self-center")
+
+    async def _retry_load(self) -> None:
+        if self.chat_scroll is None:
+            return
+        # Rendering deletes the pressed button, so the panel holds the context.
+        with self.chat_scroll:
+            await self._render_messages()
+
+    async def _append_new_messages(self) -> list[JobChatMessage]:
+        """Append the committed messages newer than the newest one shown and
+        return them. Nothing already shown is replaced."""
         guard = ClientGuard()
         if not guard.is_connected or self.chat_scroll is None:
-            return
+            return []
 
         try:
-            messages, _ = await self._load_chat_messages(after=self._newest_shown)
+            messages, has_older = await self._load_chat_messages(after=self._newest_shown)
             if not guard.is_connected or not messages:
-                return
+                return []
 
             # The bubbles a send showed before its turn was committed give way
             # to the committed rows, which arrive in this window.
@@ -381,16 +423,17 @@ class _ChatTabController:
                     bubble.delete()
             self._pending_bubbles = []
             if self._newest_shown is None:
-                # The first turn replaces the empty state.
-                self.chat_scroll.clear()
-                self._oldest_shown = messages[0]
-            with self.chat_scroll:
-                for message in messages:
-                    self._render_message_bubble(message.role, message.content)
-            self._newest_shown = messages[-1]
+                self._show_newest_page(messages, has_older)
+            else:
+                with self.chat_scroll:
+                    for message in messages:
+                        self._render_message_bubble(message.role, message.content)
+                self._newest_shown = messages[-1]
             self._scroll_to_bottom()
+            return messages
         except Exception as exc:
             logger.error("Failed to append new chat messages: %s", exc)
+            return []
 
     async def _load_earlier(self) -> None:
         """Load the page of messages older than the oldest one shown."""
@@ -415,7 +458,7 @@ class _ChatTabController:
         """Insert ``messages`` above the currently shown list, in order."""
         if self.chat_scroll is None:
             return
-        with ui.column() as batch:
+        with self.chat_scroll, ui.column() as batch:
             for message in messages:
                 self._render_message_bubble(message.role, message.content)
         for element in reversed(list(batch)):
@@ -464,6 +507,22 @@ class _ChatTabController:
                 UUID(self.context.user_id),
             )
 
+    def _return_unsent_message(self, message: str, bubble: ui.row) -> None:
+        """Put a message that was not stored back in the input, or keep it in
+        the chat as not sent when the input already holds newer text."""
+        if self.chat_input is None or self.chat_scroll is None:
+            return
+        if bubble in self._pending_bubbles:
+            self._pending_bubbles.remove(bubble)
+        if not bubble.is_deleted:
+            bubble.delete()
+        if self._read_input_message() is None:
+            self.chat_input.value = message
+            return
+        with self.chat_scroll, self._render_message_bubble("user", message).classes("gap-1"):
+            ui.label("Not sent").classes("w-full text-right text-xs text-red-700")
+        self._scroll_to_bottom()
+
     def _restore_input(self, guard: ClientGuard) -> None:
         if not guard.is_connected or self.send_btn is None or self.chat_input is None:
             return
@@ -490,7 +549,8 @@ class _ChatTabController:
         self._play_sound("sound-send")
         self._clear_input(guard)
         with self.chat_scroll:
-            self._pending_bubbles.append(self._render_message_bubble("user", message))
+            bubble = self._render_message_bubble("user", message)
+        self._pending_bubbles.append(bubble)
         self._toggle_typing_indicator(True)
         self._scroll_to_bottom()
 
@@ -510,6 +570,7 @@ class _ChatTabController:
             logger.warning("Chat turn refused: %s", exc)
             if guard.is_connected:
                 self._toggle_typing_indicator(False)
+                self._return_unsent_message(message, bubble)
                 self._play_sound("sound-error")
                 refusal_message = str(exc)
                 if isinstance(exc, BudgetExceededError) and not await costs_visible(
@@ -521,6 +582,13 @@ class _ChatTabController:
             logger.error("Chat error: %s", exc, exc_info=True)
             if guard.is_connected:
                 self._toggle_typing_indicator(False)
+                # A failure while the commit is acknowledged leaves the turn stored.
+                stored = await self._append_new_messages()
+                if not guard.is_connected or any(
+                    row.role == "user" and row.content == message for row in stored
+                ):
+                    return
+                self._return_unsent_message(message, bubble)
                 self._play_sound("sound-error")
                 ui.notify("An error occurred. Please try again.", type="negative")
         finally:

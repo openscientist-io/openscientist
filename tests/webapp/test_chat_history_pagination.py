@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
 from openscientist.database.models import Job, JobChatMessage, Session, User
+from openscientist.exceptions import BudgetExceededError, ChatStoppedError
 from openscientist.job.types import JobStatus
 from openscientist.job_chat import ChatAdmissionError, ChatResponseTooLargeError
 from openscientist.job_chat import get_chat_history as real_get_chat_history
@@ -433,3 +434,251 @@ async def test_a_chat_refusal_is_reported_to_the_user(
 
     assert notified == [str(error)]
     await _until(lambda: textarea.enabled, "the input to be usable again")
+
+
+def _chat_controls(client: Client) -> tuple[ui.textarea, ui.button]:
+    textarea = next(e for e in client.elements.values() if isinstance(e, ui.textarea))
+    send_btn = next(
+        e
+        for e in client.elements.values()
+        if isinstance(e, ui.button) and e.props.get("icon") == "send"
+    )
+    return textarea, send_btn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        BudgetExceededError("The job limit is reached."),
+        ChatStoppedError("The chat was stopped."),
+        ChatAdmissionError("A reply is already running for this job."),
+        RuntimeError("Chat container produced no response"),
+    ],
+)
+async def test_a_message_that_was_not_stored_returns_to_the_input(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    async def failed(*_args: object, **_kwargs: object) -> str:
+        raise error
+
+    notified: list[str] = []
+    monkeypatch.setattr(chat_tab, "send_chat_message", failed)
+    monkeypatch.setattr(chat_tab.ui, "notify", lambda message, **_kw: notified.append(message))
+    client, shown = await _served(database, chat_job, served_page)
+    textarea, send_btn = _chat_controls(client)
+
+    textarea.value = "What next?"
+    _click(client, send_btn)
+    await _until(lambda: notified and send_btn.enabled, "the send to end")
+
+    assert textarea.value == "What next?"
+    assert _bubble_texts(client) == shown
+
+
+@pytest.mark.asyncio
+async def test_a_failed_message_never_overwrites_newer_text(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The failed text stays readable in the chat, marked as not sent, also
+    after a later message is answered."""
+    release = asyncio.Event()
+
+    async def failed(*_args: object, **_kwargs: object) -> str:
+        await release.wait()
+        raise RuntimeError("Chat container produced no response")
+
+    monkeypatch.setattr(chat_tab, "send_chat_message", failed)
+    client, shown = await _served(database, chat_job, served_page)
+    textarea, send_btn = _chat_controls(client)
+
+    textarea.value = "What next?"
+    _click(client, send_btn)
+    await _until(lambda: "What next?" in _bubble_texts(client), "the bubble to appear")
+    textarea.value = "And then?"
+    release.set()
+    await _until(lambda: send_btn.enabled, "the send to end")
+
+    assert textarea.value == "And then?"
+    assert _bubble_texts(client) == [*shown, "What next?", "Not sent"]
+
+    monkeypatch.setattr(chat_tab, "send_chat_message", _send_and_commit_turn)
+    _click(client, send_btn)
+    await _until(lambda: "Reply to And then?" in _bubble_texts(client), "the reply to appear")
+
+    assert _bubble_texts(client) == [
+        *shown,
+        "What next?",
+        "Not sent",
+        "And then?",
+        "Reply to And then?",
+    ]
+
+
+async def _fail_a_send_while_typing(
+    client: Client, monkeypatch: pytest.MonkeyPatch, message: str, newer: str
+) -> None:
+    release = asyncio.Event()
+
+    async def failed(*_args: object, **_kwargs: object) -> str:
+        await release.wait()
+        raise RuntimeError("Chat container produced no response")
+
+    monkeypatch.setattr(chat_tab, "send_chat_message", failed)
+    textarea, send_btn = _chat_controls(client)
+    textarea.value = message
+    _click(client, send_btn)
+    await _until(lambda: message in _bubble_texts(client), "the bubble to appear")
+    textarea.value = newer
+    release.set()
+    await _until(lambda: "Not sent" in _bubble_texts(client), "the message to be marked")
+    await _until(lambda: send_btn.enabled, "the send to end")
+
+
+@pytest.mark.asyncio
+async def test_the_first_reply_keeps_a_message_marked_not_sent(
+    database: Forwarder,
+    empty_chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = await _served(database, empty_chat_job, served_page)
+    await _fail_a_send_while_typing(client, monkeypatch, "What next?", "And then?")
+
+    monkeypatch.setattr(chat_tab, "send_chat_message", _send_and_commit_turn)
+    _click(client, _chat_controls(client)[1])
+    await _until(lambda: "Reply to And then?" in _bubble_texts(client), "the reply to appear")
+
+    assert _bubble_texts(client) == ["And then?", "Reply to And then?", "What next?", "Not sent"]
+
+
+@pytest.mark.asyncio
+async def test_a_retried_load_keeps_a_message_marked_not_sent(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two presses of the retry show the messages once."""
+
+    async def unreadable(*_args: object, **_kwargs: object) -> list[JobChatMessage]:
+        raise ConnectionError("connection lost")
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", unreadable)
+    client, _ = await _served(database, chat_job, served_page)
+    await _fail_a_send_while_typing(client, monkeypatch, "What next?", "And then?")
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", real_get_chat_history)
+    retry = next(
+        e for e in client.elements.values() if isinstance(e, ui.button) and e.text == "Try again"
+    )
+    await fire_click_twice(retry, client, monkeypatch)
+
+    assert _bubble_texts(client) == [
+        *(f"Message {i}" for i in range(TOTAL - PAGE_SIZE, TOTAL)),
+        "What next?",
+        "Not sent",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_message_does_not_return_to_the_input(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connection lost while the commit is acknowledged fails the send of a
+    turn the database holds."""
+
+    async def stored_then_failed(
+        session: AsyncSession, job_id: UUID, message: str, job_dir: Path, sender_id: UUID
+    ) -> str:
+        await _send_and_commit_turn(session, job_id, message, job_dir, sender_id)
+        raise ConnectionError("connection lost")
+
+    notified: list[str] = []
+    monkeypatch.setattr(chat_tab, "send_chat_message", stored_then_failed)
+    monkeypatch.setattr(chat_tab.ui, "notify", lambda message, **_kw: notified.append(message))
+    client, shown = await _served(database, chat_job, served_page)
+    textarea, send_btn = _chat_controls(client)
+
+    textarea.value = "What next?"
+    _click(client, send_btn)
+    await _until(lambda: "Reply to What next?" in _bubble_texts(client), "the reply to appear")
+    await _until(lambda: send_btn.enabled, "the send to end")
+
+    assert textarea.value == ""
+    assert _bubble_texts(client) == [*shown, "What next?", "Reply to What next?"]
+    assert notified == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_cannot_be_loaded_says_so_and_can_be_retried(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unreadable(*_args: object, **_kwargs: object) -> list[JobChatMessage]:
+        raise ConnectionError("connection lost")
+
+    def retry_button() -> ui.button:
+        return next(
+            e
+            for e in client.elements.values()
+            if isinstance(e, ui.button) and e.text == "Try again"
+        )
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", unreadable)
+    client, sent = await _served(database, chat_job, served_page)
+    banner = [
+        "The chat messages could not be loaded",
+        "They are not lost. Try again in a moment.",
+    ]
+    assert sent == banner
+
+    first_retry = retry_button()
+    _click(client, first_retry)
+    await _until(lambda: first_retry.is_deleted, "the second attempt to fail")
+    assert _bubble_texts(client) == banner
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", real_get_chat_history)
+    _click(client, retry_button())
+    await _until(lambda: len(_bubble_texts(client)) >= PAGE_SIZE, "the messages to appear")
+
+    assert _bubble_texts(client) == [f"Message {i}" for i in range(TOTAL - PAGE_SIZE, TOTAL)]
+    assert _load_button_visible(client, _load_button(client))
+
+
+@pytest.mark.asyncio
+async def test_a_send_after_a_failed_load_shows_the_conversation(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unreadable(*_args: object, **_kwargs: object) -> list[JobChatMessage]:
+        raise ConnectionError("connection lost")
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", unreadable)
+    monkeypatch.setattr(chat_tab, "send_chat_message", _send_and_commit_turn)
+    client, _ = await _served(database, chat_job, served_page)
+    monkeypatch.setattr(chat_tab, "get_chat_history", real_get_chat_history)
+    textarea, send_btn = _chat_controls(client)
+
+    textarea.value = "What next?"
+    _click(client, send_btn)
+    await _until(lambda: "Reply to What next?" in _bubble_texts(client), "the reply to appear")
+
+    assert _bubble_texts(client) == [
+        f"Message {i}" for i in range(TOTAL - PAGE_SIZE + 2, TOTAL)
+    ] + ["What next?", "Reply to What next?"]
+    assert _load_button_visible(client, _load_button(client))
