@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from nicegui import ui
+from nicegui.events import ValueChangeEventArguments
 
 from openscientist.job.types import JobStatus
 
@@ -339,6 +340,21 @@ def render_code(content: str, language: str = "python") -> ui.code:
     code = ui.code(content, language=language)
     code.copy_button.props["aria-label"] = "Copy to clipboard"
     return code
+
+
+def empty_on_open(dialog: ui.dialog, field: ui.input) -> None:
+    """Empty ``field`` and clear its error every time ``dialog`` opens.
+
+    Emptying it as the dialog closes would not last, since the browser then
+    puts the typed text back into the field it removes from the page.
+    """
+
+    def on_change(event: ValueChangeEventArguments[bool]) -> None:
+        if event.value:
+            field.value = ""
+            field.error = None
+
+    dialog.on_value_change(on_change)
 
 
 def make_action_button_slot(

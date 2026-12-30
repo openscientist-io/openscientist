@@ -73,6 +73,7 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
     the page they asked for. The per-browser storage alone signs nobody in,
     since it outlives an expired cookie.
     """
+    ui.page_title("Login - OpenScientist")
     session_token = get_session_token()
     next_target = _next_target()
     if session_token:
