@@ -7,6 +7,7 @@ from nicegui import ui
 
 _READ_DRAFT = "JSON.parse(sessionStorage.getItem('new-job-draft'))"
 CLEAR_DRAFT = "sessionStorage.removeItem('new-job-draft');"
+_READ_TIMEOUT = 30.0
 
 
 def keep_job_draft(user_id: str, fields: Mapping[str, ui.textarea | ui.number | ui.switch]) -> None:
@@ -29,7 +30,7 @@ def keep_job_draft(user_id: str, fields: Mapping[str, ui.textarea | ui.number | 
 
     async def restore() -> None:
         try:
-            draft = await ui.run_javascript(_READ_DRAFT, timeout=30)
+            draft = await ui.run_javascript(_READ_DRAFT, timeout=_READ_TIMEOUT)
         except TimeoutError:
             return
         if draft is None or draft["user"] != user_id:

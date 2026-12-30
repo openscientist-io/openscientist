@@ -20,6 +20,7 @@ from openscientist.exceptions import BudgetExceededError
 from openscientist.job_manager import JobManager
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.pages import new_job
+from openscientist.webapp_components.utils import job_draft
 from tests.db_outage import Forwarder
 
 QUESTION = "Why do corals bleach when the water warms?"
@@ -145,6 +146,21 @@ async def test_the_draft_of_another_user_is_not_shown(
         await _until(lambda: tab.reads)
         await asyncio.sleep(0.2)
         assert _values(browser) == ("", 10, False, False)
+
+
+async def test_a_browser_that_does_not_answer_gets_the_empty_form(
+    signed_in: tuple[str, str],
+    manager: JobManager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(job_draft, "_READ_TIMEOUT", 0.1)
+    _, token = signed_in
+    async with user_simulation(root=_new_job) as browser:
+        await _open_form(browser, token)
+        await asyncio.sleep(0.5)
+        assert _values(browser) == ("", 10, False, False)
+    assert "JavaScript did not respond" not in caplog.text
 
 
 async def test_starting_the_job_clears_the_draft(
