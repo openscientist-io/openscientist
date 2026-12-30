@@ -124,9 +124,12 @@ async def test_the_form_opens_with_the_draft_of_its_tab(
         assert _values(browser) == (QUESTION, 6, True, True)
 
 
-@pytest.mark.parametrize(("typed", "restored"), [("", 10), ("1", 2), ("900", 20)])
-async def test_restored_iterations_stay_within_the_limits(
-    signed_in: tuple[str, str], manager: JobManager, typed: str, restored: int
+@pytest.mark.parametrize(
+    ("typed", "restored", "error"),
+    [("", 10, None), ("1", 1, "At least 2"), ("900", 900, "At most 20")],
+)
+async def test_restored_iterations_show_their_error(
+    signed_in: tuple[str, str], manager: JobManager, typed: str, restored: int, error: str | None
 ) -> None:
     user_id, token = signed_in
     async with user_simulation(root=_new_job) as browser:
@@ -134,6 +137,8 @@ async def test_restored_iterations_stay_within_the_limits(
         await _open_form(browser, token)
         await _until(lambda: _values(browser)[0])
         assert _values(browser)[1] == restored
+        [iterations] = browser.find(ui.number).elements
+        assert iterations.error == error
 
 
 async def test_the_draft_of_another_user_is_not_shown(
