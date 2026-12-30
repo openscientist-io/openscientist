@@ -378,8 +378,6 @@ class _ChatTabController:
     def _show_newest_page(self, messages: list[JobChatMessage], has_older: bool) -> None:
         """Replace the placeholder with ``messages``, above any message that is
         being sent or was not sent."""
-        if self.chat_scroll is None:
-            return
         self._remove_placeholder()
         self._prepend_messages(messages)
         self._oldest_shown = messages[0]
@@ -393,24 +391,19 @@ class _ChatTabController:
                 message="They are not lost. Try again in a moment.",
                 inset=False,
             )
-            ui.button("Try again", icon="refresh", on_click=self._retry_load).props(
-                "flat dense"
-            ).classes("text-indigo-600 normal-case self-center")
+            ui.button(
+                "Try again", icon="refresh", on_click=lambda: self._retry_load(chat_scroll)
+            ).props("flat dense").classes("text-indigo-600 normal-case self-center")
 
-    async def _retry_load(self) -> None:
-        if self.chat_scroll is None:
-            return
+    async def _retry_load(self, chat_scroll: ui.scroll_area) -> None:
         # Rendering deletes the pressed button, so the panel holds the context.
-        with self.chat_scroll:
+        with chat_scroll:
             await self._render_messages()
 
-    async def _append_new_messages(self) -> list[JobChatMessage]:
+    async def _append_new_messages(self, chat_scroll: ui.scroll_area) -> list[JobChatMessage]:
         """Append the committed messages newer than the newest one shown and
         return them. Nothing already shown is replaced."""
         guard = ClientGuard()
-        if not guard.is_connected or self.chat_scroll is None:
-            return []
-
         try:
             messages, has_older = await self._load_chat_messages(after=self._newest_shown)
             if not guard.is_connected or not messages:
@@ -425,7 +418,7 @@ class _ChatTabController:
             if self._newest_shown is None:
                 self._show_newest_page(messages, has_older)
             else:
-                with self.chat_scroll:
+                with chat_scroll:
                     for message in messages:
                         self._render_message_bubble(message.role, message.content)
                 self._newest_shown = messages[-1]
@@ -507,19 +500,23 @@ class _ChatTabController:
                 UUID(self.context.user_id),
             )
 
-    def _return_unsent_message(self, message: str, bubble: ui.row) -> None:
+    def _return_unsent_message(
+        self,
+        message: str,
+        bubble: ui.row,
+        chat_input: ui.textarea,
+        chat_scroll: ui.scroll_area,
+    ) -> None:
         """Put a message that was not stored back in the input, or keep it in
         the chat as not sent when the input already holds newer text."""
-        if self.chat_input is None or self.chat_scroll is None:
-            return
         if bubble in self._pending_bubbles:
             self._pending_bubbles.remove(bubble)
         if not bubble.is_deleted:
             bubble.delete()
         if self._read_input_message() is None:
-            self.chat_input.value = message
+            chat_input.value = message
             return
-        with self.chat_scroll, self._render_message_bubble("user", message).classes("gap-1"):
+        with chat_scroll, self._render_message_bubble("user", message).classes("gap-1"):
             ui.label("Not sent").classes("w-full text-right text-xs text-red-700")
         self._scroll_to_bottom()
 
@@ -539,7 +536,7 @@ class _ChatTabController:
             return
 
         guard = ClientGuard()
-        if not guard.is_connected or self.chat_scroll is None:
+        if not guard.is_connected or self.chat_scroll is None or self.chat_input is None:
             return
 
         message = self._read_input_message()
@@ -560,7 +557,7 @@ class _ChatTabController:
                 return
             self._toggle_typing_indicator(False)
             self._play_sound("sound-receive")
-            await self._append_new_messages()
+            await self._append_new_messages(self.chat_scroll)
         except (
             BudgetExceededError,
             ChatAdmissionError,
@@ -570,7 +567,7 @@ class _ChatTabController:
             logger.warning("Chat turn refused: %s", exc)
             if guard.is_connected:
                 self._toggle_typing_indicator(False)
-                self._return_unsent_message(message, bubble)
+                self._return_unsent_message(message, bubble, self.chat_input, self.chat_scroll)
                 self._play_sound("sound-error")
                 refusal_message = str(exc)
                 if isinstance(exc, BudgetExceededError) and not await costs_visible(
@@ -583,12 +580,12 @@ class _ChatTabController:
             if guard.is_connected:
                 self._toggle_typing_indicator(False)
                 # A failure while the commit is acknowledged leaves the turn stored.
-                stored = await self._append_new_messages()
+                stored = await self._append_new_messages(self.chat_scroll)
                 if not guard.is_connected or any(
                     row.role == "user" and row.content == message for row in stored
                 ):
                     return
-                self._return_unsent_message(message, bubble)
+                self._return_unsent_message(message, bubble, self.chat_input, self.chat_scroll)
                 self._play_sound("sound-error")
                 ui.notify("An error occurred. Please try again.", type="negative")
         finally:
