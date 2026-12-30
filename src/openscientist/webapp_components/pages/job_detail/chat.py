@@ -543,7 +543,7 @@ class _ChatTabController:
 
             self.send_btn = (
                 ui.button(icon="send")
-                .props("round color=indigo size=md")
+                .props('round color=indigo size=md aria-label="Send message"')
                 .classes("shadow-lg chat-send-btn")
             )
 

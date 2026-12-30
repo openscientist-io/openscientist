@@ -250,7 +250,9 @@ def _render_selected_share_user(
         with ui.column().classes("gap-0"):
             ui.label(name).classes("font-bold text-sm")
             ui.label(email).classes("text-xs text-gray-600")
-        ui.button(icon="close", on_click=clear_selection).props("flat dense round size=xs")
+        ui.button(icon="close", on_click=clear_selection).props(
+            'flat dense round size=xs aria-label="Remove selected user"'
+        )
 
 
 class _ShareDialogController:
@@ -635,7 +637,7 @@ def _render_dialog_header(title: str, job_id: str, dialog: ui.dialog) -> None:
         render_job_id_badge(job_id)
         ui.space()
         ui.button(icon="close", on_click=dialog.close).props(
-            "flat round dense size=sm color=grey-7"
+            "flat round dense size=sm color=grey-7 aria-label=Close"
         )
 
 

@@ -41,7 +41,7 @@ from openscientist.job import agent_error
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.report.download import report_download_response
 from openscientist.webapp_components.artifact_routes import router as web_router
-from openscientist.webapp_components.components import banners
+from openscientist.webapp_components.components import banners, common
 from openscientist.webapp_components.pages.job_detail import iterations, report
 from tests.helpers import bounded_peak, enable_rls, sparse_file
 
@@ -988,7 +988,7 @@ class TestIterationPlots:
         (provenance / "plot.json").write_text(json.dumps({"iteration": 1}))
         secret = _plant_secret(tmp_path, name="secret.png")
 
-        with patch.object(iterations, "ui") as ui:
+        with patch.object(iterations, "ui") as ui, patch.object(common, "ui", ui):
             iterations._render_iteration_plots(provenance, 1)
         button = [
             call for call in ui.button.call_args_list if call.args and call.args[0] == "Download"
@@ -1177,7 +1177,7 @@ class TestErrorBanner:
         job_dir.mkdir(parents=True)
         (job_dir / "orchestrator.log").write_text("log", encoding="utf-8")
 
-        with patch.object(banners, "ui") as ui:
+        with patch.object(banners, "ui") as ui, patch.object(common, "ui", ui):
             banners.render_error_card(self._error_info(), self._job_info(), job_dir)
 
         assert any("orchestrator.log" in label for label in self._labels(ui))
@@ -1188,7 +1188,7 @@ class TestErrorBanner:
         secret = _plant_secret(tmp_path)
         (job_dir / "orchestrator.log").symlink_to(secret)
 
-        with patch.object(banners, "ui") as ui:
+        with patch.object(banners, "ui") as ui, patch.object(common, "ui", ui):
             banners.render_error_card(self._error_info(), self._job_info(), job_dir)
 
         assert not any("orchestrator.log" in label for label in self._labels(ui))

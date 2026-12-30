@@ -53,7 +53,9 @@ from openscientist.webapp_components.components.common import (
     container_status_color,
     empty_on_open,
     format_uptime,
+    icon_button_template,
     make_action_button_slot,
+    name_icon_button,
     render_dialog_actions,
     render_search_action,
     render_search_actions,
@@ -563,21 +565,15 @@ def _flag_slot(flag: str, *, on: tuple[str, str], off: tuple[str, str]) -> str:
     """A check or a cross for ``flag``, a click on it emitting the event and the
     tooltip of ``on`` when set or of ``off`` when not."""
     (on_event, on_tooltip), (off_event, off_tooltip) = on, off
+    button = icon_button_template(
+        f"""flat round dense size="sm"
+            :icon="props.row.{flag} ? 'check' : 'close'"
+            :color="props.row.{flag} ? 'positive' : 'grey-5'"
+            @click="$parent.$emit(props.row.{flag} ? '{on_event}' : '{off_event}', props.row)" """,
+        f"props.row.{flag} ? '{on_tooltip}' : '{off_tooltip}'",
+    )
     return f"""
-        <q-td :props="props">
-            <q-btn
-                flat
-                round
-                dense
-                size="sm"
-                :icon="props.row.{flag} ? 'check' : 'close'"
-                :color="props.row.{flag} ? 'positive' : 'grey-5'"
-                :aria-label="props.row.{flag} ? '{on_tooltip}' : '{off_tooltip}'"
-                @click="$parent.$emit(props.row.{flag} ? '{on_event}' : '{off_event}', props.row)"
-            >
-                <q-tooltip>{{{{ props.row.{flag} ? '{on_tooltip}' : '{off_tooltip}' }}}}</q-tooltip>
-            </q-btn>
-        </q-td>
+        <q-td :props="props">{button}</q-td>
     """
 
 
@@ -586,22 +582,15 @@ def _setup_admin_users_table(
 ) -> None:
     users_table.add_slot(
         "body-cell-approval_status",
-        """
-        <q-td :props="props">
-            <q-btn
-                flat
-                round
-                dense
-                size="sm"
+        '<q-td :props="props">'
+        + icon_button_template(
+            """flat round dense size="sm"
                 :icon="props.row.approval_icon"
                 :color="props.row.approval_color"
-                :aria-label="props.row.approval_status"
-                @click="$parent.$emit('approval', props.row)"
-            >
-                <q-tooltip>{{ props.row.approval_status }}</q-tooltip>
-            </q-btn>
-        </q-td>
-        """,
+                @click="$parent.$emit('approval', props.row)" """,
+            "props.row.approval_status",
+        )
+        + "</q-td>",
     )
     users_table.add_slot(
         "body-cell-is_priority",
@@ -1513,19 +1502,14 @@ _REVIEW_TOKEN_STATUS_SLOT = r"""
 </q-td>
 """
 
-_REVIEW_TOKEN_ACTIONS_SLOT = r"""
-<q-td :props="props">
-    <q-btn
-        v-if="props.row.can_revoke"
-        flat
-        dense
-        size="sm"
-        color="negative"
-        icon="block"
-        @click="$parent.$emit('revoke', props.row)"
-    >
-        <q-tooltip>Revoke token</q-tooltip>
-    </q-btn>
+_REVOKE_TOKEN_BUTTON = icon_button_template(
+    'v-if="props.row.can_revoke" flat dense size="sm" color="negative" icon="block" '
+    "@click=\"$parent.$emit('revoke', props.row)\"",
+    "'Revoke token'",
+)
+
+_REVIEW_TOKEN_ACTIONS_SLOT = f"""
+<q-td :props="props">{_REVOKE_TOKEN_BUTTON}
     <span v-else class="text-grey">-</span>
 </q-td>
 """
@@ -1726,8 +1710,9 @@ async def _show_token_created_dialog(magic_link: str) -> None:
                 await ui.run_javascript(f"navigator.clipboard.writeText({magic_link!r})")
                 ui.notify("Link copied to clipboard", type="positive")
 
-            ui.button(icon="content_copy", on_click=copy_link).props("flat color=primary").tooltip(
-                "Copy to clipboard"
+            name_icon_button(
+                ui.button(icon="content_copy", on_click=copy_link).props("flat color=primary"),
+                "Copy to clipboard",
             )
         ui.markdown("Send this link to the reviewer. It opens a sign-in page for them.").classes(
             "mt-4 text-sm text-gray-600"

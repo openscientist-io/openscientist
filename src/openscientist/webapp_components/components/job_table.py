@@ -4,6 +4,11 @@ from collections.abc import Awaitable, Callable
 
 from nicegui import ui
 
+from openscientist.webapp_components.components.common import (
+    icon_button_template,
+    name_icon_button,
+)
+
 
 def render_job_id_slot(field_name: str = "job_id") -> str:
     """Quasar slot template for a job ID column with clickable badges."""
@@ -182,37 +187,20 @@ def render_actions_slot_with_delete() -> str:
 
     View is handled by the job ID badge and notifications on the job detail page.
     """
-    return r"""
+    share = icon_button_template(
+        'v-if="props.row.can_share" round flat dense size="sm" color="primary" icon="share" '
+        "@click=\"$parent.$emit('share-job', props.row.job_id)\"",
+        "'Share job'",
+    )
+    delete = icon_button_template(
+        'v-if="props.row.can_delete" round flat dense size="sm" color="negative" icon="delete" '
+        "@click=\"$parent.$emit('delete-job', props.row.job_id)\"",
+        "['completed', 'failed', 'cancelled'].includes(props.row.status) "
+        "? 'Delete job' : 'End or delete job'",
+    )
+    return f"""
         <q-td :props="props">
-            <div class="row items-center gap-1 justify-center flex-wrap">
-                <!-- Share button - conditionally shown based on can_share (owners only) -->
-                <q-btn
-                    v-if="props.row.can_share"
-                    round
-                    flat
-                    dense
-                    size="sm"
-                    color="primary"
-                    icon="share"
-                    @click="$parent.$emit('share-job', props.row.job_id)"
-                >
-                    <q-tooltip>Share job</q-tooltip>
-                </q-btn>
-
-                <!-- Delete button - conditionally shown based on can_delete -->
-                <q-btn
-                    v-if="props.row.can_delete"
-                    round
-                    flat
-                    dense
-                    size="sm"
-                    color="negative"
-                    icon="delete"
-                    @click="$parent.$emit('delete-job', props.row.job_id)"
-                >
-                    <q-tooltip>{{ ['completed', 'failed', 'cancelled'].includes(props.row.status) ? 'Delete job' : 'End or delete job' }}</q-tooltip>
-                </q-btn>
-            </div>
+            <div class="row items-center gap-1 justify-center flex-wrap">{share}{delete}</div>
         </q-td>
     """
 
@@ -229,19 +217,25 @@ def render_job_action_buttons(
     """
     with ui.row().classes("gap-1 items-center"):
         if on_notifications:
-            with ui.button(icon="notifications", on_click=on_notifications).props(
-                "round flat dense size=sm color=primary"
-            ):
-                ui.tooltip("Configure push notifications")
+            name_icon_button(
+                ui.button(icon="notifications", on_click=on_notifications).props(
+                    "round flat dense size=sm color=primary"
+                ),
+                "Configure push notifications",
+            )
 
         if on_share:
-            with ui.button(icon="share", on_click=on_share).props(
-                "round flat dense size=sm color=primary"
-            ):
-                ui.tooltip("Share job")
+            name_icon_button(
+                ui.button(icon="share", on_click=on_share).props(
+                    "round flat dense size=sm color=primary"
+                ),
+                "Share job",
+            )
 
         if on_delete:
-            with ui.button(icon="delete", on_click=on_delete).props(
-                "round flat dense size=sm color=negative"
-            ):
-                ui.tooltip(delete_tooltip)
+            name_icon_button(
+                ui.button(icon="delete", on_click=on_delete).props(
+                    "round flat dense size=sm color=negative"
+                ),
+                delete_tooltip,
+            )

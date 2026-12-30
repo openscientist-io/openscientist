@@ -45,6 +45,7 @@ from openscientist.job_container.launcher_client import (
 )
 from openscientist.sizes import format_size
 from openscientist.webapp_components.components.common import (
+    icon_button_template,
     render_dialog_actions,
     render_search_action,
     render_search_actions,
@@ -121,11 +122,14 @@ _CATALOG_STATUS_SLOT = r"""
 </q-td>
 """
 
-_CATALOG_ACTIONS_SLOT = r"""
-<q-td :props="props" auto-width>
-  <q-btn v-if="props.row.action === 'download'" flat dense round color="primary" icon="download"
-         @click="$parent.$emit('download', props.row)"><q-tooltip>{{
-           props.row.state === 'failed' ? 'Download again' : 'Download' }}</q-tooltip></q-btn>
+_DOWNLOAD_BUTTON = icon_button_template(
+    """v-if="props.row.action === 'download'" flat dense round color="primary" icon="download"
+       @click="$parent.$emit('download', props.row)" """,
+    "props.row.state === 'failed' ? 'Download again' : 'Download'",
+)
+
+_CATALOG_ACTIONS_SLOT = f"""
+<q-td :props="props" auto-width>{_DOWNLOAD_BUTTON}
   <q-btn v-if="props.row.action === 'register'" flat dense color="primary" icon="add"
          label="Register" @click="$parent.$emit('register', props.row)" />
 </q-td>
@@ -150,18 +154,22 @@ _CANDIDATE_COLUMNS: list[dict[str, object]] = [
     {"name": "actions", "label": "", "field": "actions", "align": "right"},
 ]
 
-_REVOKE_SLOT = r"""
-<q-td :props="props" auto-width>
-  <q-btn flat dense round icon="delete" color="negative"
-         @click="$parent.$emit('revoke', props.row)"><q-tooltip>Remove access</q-tooltip></q-btn>
-</q-td>
+
+def _row_button(event: str, icon: str, name: str, color: str = "primary") -> str:
+    """A table row's icon button emitting ``event`` with the row."""
+    return icon_button_template(
+        f'flat dense round icon="{icon}" color="{color}" '
+        f"@click=\"$parent.$emit('{event}', props.row)\"",
+        f"'{name}'",
+    )
+
+
+_REVOKE_SLOT = f"""
+<q-td :props="props" auto-width>{_row_button("revoke", "delete", "Remove access", "negative")}</q-td>
 """
 
-_GIVE_SLOT = r"""
-<q-td :props="props" auto-width>
-  <q-btn flat dense round icon="person_add" color="primary"
-         @click="$parent.$emit('give', props.row)"><q-tooltip>Give access</q-tooltip></q-btn>
-</q-td>
+_GIVE_SLOT = f"""
+<q-td :props="props" auto-width>{_row_button("give", "person_add", "Give access")}</q-td>
 """
 
 _NAME_SLOT = r"""
@@ -174,16 +182,12 @@ _MOUNT_SLOT = r"""
 <q-td :props="props"><code class="text-xs">{{ props.value }}</code></q-td>
 """
 
-_ACTIONS_SLOT = r"""
+_ACTIONS_SLOT = f"""
 <q-td :props="props">
-  <q-btn flat dense round icon="group" color="primary"
-         @click="$parent.$emit('grants', props.row)"><q-tooltip>Who has access</q-tooltip></q-btn>
-  <q-btn flat dense round icon="library_add" color="primary"
-         @click="$parent.$emit('version', props.row)"><q-tooltip>Add a version</q-tooltip></q-btn>
-  <q-btn flat dense round icon="edit" color="primary"
-         @click="$parent.$emit('edit', props.row)"><q-tooltip>Edit what the agent reads</q-tooltip></q-btn>
-  <q-btn flat dense round icon="delete" color="negative"
-         @click="$parent.$emit('delete', props.row)"><q-tooltip>Delete dataset</q-tooltip></q-btn>
+  {_row_button("grants", "group", "Who has access")}
+  {_row_button("version", "library_add", "Add a version")}
+  {_row_button("edit", "edit", "Edit what the agent reads")}
+  {_row_button("delete", "delete", "Delete dataset", "negative")}
 </q-td>
 """
 
