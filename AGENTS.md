@@ -160,6 +160,10 @@ Actions on a table, such as creating a row, are icon buttons at the right end of
 
 Fields and the buttons acting on them sit in `render_field_row()` from `openscientist.webapp_components.components.common`, with every field `outlined dense`. The row lines its children up with the top of the field boxes and gives its buttons the field height, so the space a field with `validation` keeps for its message never pushes a button down. Never align such a row with `items-end` or `items-center`.
 
+### Reused Dialogs
+
+A dialog that is built once and opened again calls `empty_on_open(dialog, field)` from `openscientist.webapp_components.components.common` for a field that must start empty. Never empty the field while closing the dialog, because the browser then brings the old text back.
+
 ### Agent Markdown
 
 Render any markdown written by the agent or an LLM (chat replies, reports) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.

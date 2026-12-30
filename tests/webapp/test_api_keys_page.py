@@ -233,6 +233,46 @@ async def test_a_key_created_from_the_dialog_is_shown_once_and_listed(
 
 
 @pytest.mark.asyncio
+async def test_the_create_dialog_always_opens_empty_and_without_an_error(
+    database: Forwarder, key_holders: dict[str, str]
+) -> None:
+    async with user_simulation(root=api_keys_page) as browser:
+        browser.http_client.cookies.set("session_token", key_holders["user_token"])
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        opener = browser.find(marker="open-create-key")
+        opener.click()
+        [name] = browser.find(kind=ui.input, content="Key Name").elements
+        dialog = next(e for e in name.ancestors() if isinstance(e, ui.dialog))
+        create = browser.find(marker="create-key")
+
+        def reopened() -> tuple[bool, str | None, str | None]:
+            opener.click()
+            return dialog.value, name.value, name.error
+
+        create.click()
+        await browser.should_see("Key name is required", retries=50)
+        assert name.error == "Required"
+        browser.find(kind=ui.button, content="Cancel").click()
+        assert not dialog.value
+        assert reopened() == (True, "", None)
+
+        name.set_value("user-script")
+        create.click()
+        await browser.should_see("A key with this name already exists", retries=50)
+        assert (dialog.value, name.value) == (True, "user-script")
+        # A click outside only reports the dialog as closed.
+        dialog.set_value(False)
+        assert reopened() == (True, "", None)
+
+        name.set_value("ci-pipeline")
+        create.click()
+        await browser.should_see("API Key Created", retries=50)
+        assert not dialog.value
+        assert reopened() == (True, "", None)
+
+
+@pytest.mark.asyncio
 async def test_revoking_a_key_keeps_the_users_other_keys_listed(
     database: Forwarder, key_holders: dict[str, str], test_engine: AsyncEngine
 ) -> None:

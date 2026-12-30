@@ -51,6 +51,7 @@ from openscientist.webapp_components.components.common import (
     FONTAWESOME_HEAD_HTML,
     CountedAction,
     container_status_color,
+    empty_on_open,
     format_uptime,
     make_action_button_slot,
     render_dialog_actions,
@@ -1632,13 +1633,13 @@ def _create_token_dialog(on_created: Callable[[], Awaitable[None]]) -> ui.dialog
             try:
                 label = (label_input.value or "").strip()
                 if not label:
+                    label_input.validate()
                     ui.notify("Reviewer label is required", type="negative")
                     return
                 magic_link = await _create_review_token(label, int(expiry_input.value or 30))
                 if magic_link is None:
                     return
                 dialog.close()
-                label_input.value = ""
                 await _show_token_created_dialog(magic_link)
                 await on_created()
             finally:
@@ -1647,6 +1648,7 @@ def _create_token_dialog(on_created: Callable[[], Awaitable[None]]) -> ui.dialog
         create_button = render_dialog_actions(
             on_confirm=create_token, on_cancel=dialog.close, confirm_label="Create"
         )
+    empty_on_open(dialog, label_input)
     return dialog
 
 
