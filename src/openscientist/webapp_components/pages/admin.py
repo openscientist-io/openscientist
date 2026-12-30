@@ -128,7 +128,7 @@ async def admin_page(tab: str = "Users") -> None:
 
     with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-0"):
         # Tabs for different admin functions
-        with ui.tabs().classes("w-full mb-4") as tabs:
+        with ui.tabs().props("outside-arrows").classes("w-full mb-4") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
             users_tab = ui.tab("Users", icon="people")
             with users_tab:
