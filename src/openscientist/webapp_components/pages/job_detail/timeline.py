@@ -88,7 +88,7 @@ def _stats_badges(
     spend: float | None = None,
     show_costs: bool = True,
 ) -> list[tuple[str, str | int, str]]:
-    status_color = STATUS_COLORS.get(latest_job.status, "gray")
+    status_color = STATUS_COLORS.get(latest_job.status, "grey-8")
     badges: list[tuple[str, str | int, str]] = [
         ("Status", latest_job.status.value.replace("_", " "), status_color)
     ]
