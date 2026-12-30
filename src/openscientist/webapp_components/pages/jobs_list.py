@@ -85,7 +85,8 @@ _JOBS_TABLE_STYLES = """
   text-align: justify;
   -webkit-hyphens: auto;
   hyphens: auto;
-  cursor: pointer;
+  color: inherit;
+  text-decoration: none;
 }
 @media (max-width: 640px) {
   .os-jobs-table .os-hide-phone { display: none; }
@@ -492,7 +493,7 @@ async def _load_shared_jobs(
 
 
 def _setup_jobs_table(table: ui.table, *, extra_slots: Mapping[str, str]) -> None:
-    """The look, the slots and the view event every jobs table shares."""
+    """The look and the slots every jobs table shares."""
     table.classes("os-jobs-table")
     table.props(f"lang={DEFAULT_LANGUAGE}")
     table.add_slot("body-cell-job_id", render_job_id_slot())
@@ -502,7 +503,6 @@ def _setup_jobs_table(table: ui.table, *, extra_slots: Mapping[str, str]) -> Non
         table.add_slot(name, template)
     table.add_slot("body-cell-cost", render_cost_slot())
     table.add_slot("body-cell-actions", render_actions_slot_with_delete())
-    table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
 
 
 def _render_empty_state(title: str, hint: str, *, new_job: bool, icon: str) -> None:
