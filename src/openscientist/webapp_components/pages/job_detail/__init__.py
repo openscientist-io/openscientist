@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 
 
 def _render_job_not_found() -> None:
-    render_navigator()
+    render_navigator(active_page="jobs")
     render_not_found_state(
         title="Job not found",
         message="It does not exist or you have no access to it.",
@@ -297,7 +297,7 @@ async def job_detail_page(job_id: str) -> None:
 
     ui.page_title(f"{_job_page_title(context.job_info)} - OpenScientist")
     add_prompt_head_html()
-    render_navigator()
+    render_navigator(active_page="jobs")
 
     @ui.refreshable
     def render_notices() -> None:

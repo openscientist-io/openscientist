@@ -8,6 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
+from nicegui import ui
+from nicegui.testing import user_simulation
+
 from openscientist.job_manager import JobManager, JobStatus
 from openscientist.webapp_components.components.badges import (
     _get_job_id_badge_html,
@@ -34,7 +38,7 @@ from openscientist.webapp_components.components.job_table import (
 )
 from openscientist.webapp_components.components.navigation import (
     _build_navigation_items,
-    navigate_to_route,
+    render_navigator,
 )
 
 
@@ -72,15 +76,17 @@ class TestNavigation:
         )
         assert ("Docs", "description", OPENSCIENTIST_DOCS_URL, False) in items
 
-    def test_external_route_opens_in_new_tab(self):
+    @pytest.mark.asyncio
+    async def test_external_route_opens_in_new_tab(self):
         """External URLs open in a new tab; in-app routes navigate in place."""
-        target = "openscientist.webapp_components.components.navigation.ui.navigate.to"
-        with patch(target) as to:
-            navigate_to_route(OPENSCIENTIST_DOCS_URL)
-            to.assert_called_once_with(OPENSCIENTIST_DOCS_URL, new_tab=True)
-        with patch(target) as to:
-            navigate_to_route("/skills")
-            to.assert_called_once_with("/skills", new_tab=False)
+        async with user_simulation(root=render_navigator) as browser:
+            await browser.open("/")
+            targets = {
+                entry.props.get("href"): entry.props.get("target")
+                for entry in browser.find(ui.button).elements
+            }
+        assert targets[OPENSCIENTIST_DOCS_URL] == "_blank"
+        assert targets["/skills"] is None
 
 
 class TestRenderStatusCellSlot:
