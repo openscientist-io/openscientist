@@ -109,6 +109,7 @@ def _remove(browser: SimulatedBrowser, domain: str) -> None:
 
 
 def _add(browser: SimulatedBrowser, text: str) -> None:
+    browser.find(marker="open-add-domain").click()
     browser.find(kind=ui.input, marker="domain-input").elements.pop().set_value(text)
     browser.find(marker="add-domain").click()
 

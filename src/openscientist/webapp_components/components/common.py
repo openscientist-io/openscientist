@@ -192,9 +192,32 @@ def render_table_search(
     return search
 
 
+def render_search_actions() -> ui.row:
+    """The row of ``render_search_action`` buttons a ``PagedTable`` takes as
+    ``beside_search``, at the right end of the search box's row."""
+    return ui.row().classes("flex-1 items-center justify-end gap-2")
+
+
+def render_search_action(
+    marker: str,
+    icon: str,
+    color: str,
+    tooltip: str,
+    on_click: Callable[[], Awaitable[None] | None],
+) -> ui.button:
+    """An icon button as tall as the search box beside it, with ``tooltip``
+    naming the action, shown even while disabled."""
+    with ui.element("span").tooltip(tooltip):
+        return (
+            ui.button(icon=icon, on_click=on_click, color=color)
+            .mark(marker)
+            .props(f'unelevated dense aria-label="{tooltip}"')
+            .classes("h-10 w-10")
+        )
+
+
 class CountedAction:
-    """An icon button with the number of rows it acts on in a badge and
-    ``tooltip`` naming the action, shown even while disabled."""
+    """A ``render_search_action`` button with the number of rows it acts on in a badge."""
 
     def __init__(
         self,
@@ -205,11 +228,9 @@ class CountedAction:
         on_click: Callable[[], Awaitable[None] | None],
     ) -> None:
         self._color = color
-        with ui.element("span").tooltip(tooltip):
-            self.button = ui.button(icon=icon, on_click=on_click).mark(marker)
-            self.button.props(f'unelevated dense aria-label="{tooltip}"').classes("h-10 w-10")
-            with self.button:
-                self.badge = ui.badge(color="grey-9").props("floating").mark(f"{marker}-count")
+        self.button = render_search_action(marker, icon, color, tooltip, on_click)
+        with self.button:
+            self.badge = ui.badge(color="grey-9").props("floating").mark(f"{marker}-count")
 
     def show(self, count: int, *, always_enabled: bool = False) -> None:
         """Show ``count`` in the badge, enabled when above zero or always."""

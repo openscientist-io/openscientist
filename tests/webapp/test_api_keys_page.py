@@ -3,6 +3,8 @@ moment NiceGUI sends it (see ``served_page``)."""
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -190,13 +192,44 @@ async def test_reviewer_cannot_create_key_from_open_page(
     with client:
         key_name = ui.input(value="forbidden")
         await _make_create_key_handler(
-            key_name_input=key_name, user_id=str(user_id), load_keys=load_keys
+            dialog=ui.dialog(), key_name_input=key_name, user_id=str(user_id), load_keys=load_keys
         )()
     async with AsyncSession(test_engine) as db:
         keys = await db.scalars(
             select(APIKey).where(APIKey.user_id == user_id, APIKey.name == "forbidden")
         )
         assert list(keys) == []
+
+
+@pytest.mark.asyncio
+async def test_a_key_created_from_the_dialog_is_shown_once_and_listed(
+    database: Forwarder, key_holders: dict[str, str]
+) -> None:
+    async with user_simulation(root=api_keys_page) as browser:
+        browser.http_client.cookies.set("session_token", key_holders["user_token"])
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        browser.find(marker="open-create-key").click()
+        [name] = browser.find(kind=ui.input, content="Key Name").elements
+        dialog = next(e for e in name.ancestors() if isinstance(e, ui.dialog))
+        assert dialog.value
+
+        browser.find(marker="create-key").click()
+        await browser.should_see("Key name is required", retries=50)
+        assert dialog.value
+
+        name.set_value("ci-pipeline")
+        browser.find(marker="create-key").click()
+        await browser.should_see("API Key Created", retries=50)
+        assert not dialog.value
+        [created] = browser.find("API Key Created").elements
+        # A dialog inside a closed one never shows.
+        assert dialog not in created.ancestors()
+        [table] = browser.find(ui.table).elements
+        deadline = time.monotonic() + 5
+        while "ci-pipeline" not in {row["name"] for row in table.rows}:
+            assert time.monotonic() < deadline, f"the key is not listed: {table.rows}"
+            await asyncio.sleep(0.02)
 
 
 @pytest.mark.asyncio

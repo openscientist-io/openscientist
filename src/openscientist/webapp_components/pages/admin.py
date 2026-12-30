@@ -54,7 +54,8 @@ from openscientist.webapp_components.components.common import (
     format_uptime,
     make_action_button_slot,
     render_dialog_actions,
-    render_field_row,
+    render_search_action,
+    render_search_actions,
     render_stat_badges,
 )
 from openscientist.webapp_components.components.job_table import (
@@ -1566,15 +1567,16 @@ def _review_token_rows(tokens: list[ReviewToken]) -> list[dict[str, Any]]:
     return rows
 
 
-async def _create_review_token(label: str, expiry_days: int) -> None:
-    """Create a review token once the caller's admin session survives a re-check."""
+async def _create_review_token(label: str, expiry_days: int) -> str | None:
+    """Create a review token once the caller's admin session survives a re-check,
+    returning its magic link, or None after telling the admin why not."""
     access = await admin_access()
     if access is None:
-        return
+        return None
     current_user_id = get_current_user_id()
     if not current_user_id:
         ui.notify("You must be signed in", type="negative")
-        return
+        return None
 
     expires_at = datetime.now(UTC) + timedelta(days=expiry_days)
     plaintext = generate_review_token()
@@ -1593,11 +1595,58 @@ async def _create_review_token(label: str, expiry_days: int) -> None:
     except Exception as exc:
         logger.error("Failed to create review token: %s", exc, exc_info=True)
         ui.notify("Failed to create token. Please try again.", type="negative")
-        return
+        return None
 
     settings = get_settings()
-    magic_link = f"{settings.auth.app_url}/review/{plaintext}"
-    await _show_token_created_dialog(magic_link)
+    return f"{settings.auth.app_url}/review/{plaintext}"
+
+
+def _create_token_dialog(on_created: Callable[[], Awaitable[None]]) -> ui.dialog:
+    """The closed dialog labelling and creating a review token."""
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        ui.label("Create Review Token").classes("text-lg font-bold")
+        label_input = (
+            ui.input(
+                label="Reviewer Label",
+                placeholder="e.g., Reviewer 1, Nature Review Panel",
+                validation={
+                    "Required": lambda v: bool(v and v.strip()),
+                    "Max 200 chars": lambda v: len(v) <= 200 if v else True,
+                },
+            )
+            .props("outlined dense autofocus")
+            .classes("w-full")
+        )
+        expiry_input = (
+            ui.number(label="Expiry (days)", value=30, min=1, max=365)
+            .props("outlined dense")
+            .classes("w-full")
+        )
+
+        @in_page_client
+        async def create_token() -> None:
+            if not create_button.enabled:
+                return
+            create_button.disable()
+            try:
+                label = (label_input.value or "").strip()
+                if not label:
+                    ui.notify("Reviewer label is required", type="negative")
+                    return
+                magic_link = await _create_review_token(label, int(expiry_input.value or 30))
+                if magic_link is None:
+                    return
+                dialog.close()
+                label_input.value = ""
+                await _show_token_created_dialog(magic_link)
+                await on_created()
+            finally:
+                create_button.enable()
+
+        create_button = render_dialog_actions(
+            on_confirm=create_token, on_cancel=dialog.close, confirm_label="Create"
+        )
+    return dialog
 
 
 async def render_review_tokens_panel() -> None:
@@ -1608,47 +1657,11 @@ async def render_review_tokens_panel() -> None:
             "Each token creates an anonymous account on first use."
         )
 
-        # Create section
-        with ui.card().classes("w-full"):
-            ui.label("Create Review Token").classes("text-lg font-bold mb-2")
-            with render_field_row():
-                label_input = ui.input(
-                    label="Reviewer Label",
-                    placeholder="e.g., Reviewer 1, Nature Review Panel",
-                    validation={
-                        "Required": lambda v: bool(v and v.strip()),
-                        "Max 200 chars": lambda v: len(v) <= 200 if v else True,
-                    },
-                ).classes("flex-grow")
-                label_input.props("outlined dense")
-
-                expiry_input = ui.number(
-                    label="Expiry (days)",
-                    value=30,
-                    min=1,
-                    max=365,
-                ).classes("w-32")
-                expiry_input.props("outlined dense")
-
-                async def create_token() -> None:
-                    if not create_button.enabled:
-                        return
-                    create_button.disable()
-                    try:
-                        label = (label_input.value or "").strip()
-                        if not label:
-                            ui.notify("Reviewer label is required", type="negative")
-                            return
-                        expiry_days = int(expiry_input.value or 30)
-                        await _create_review_token(label, expiry_days)
-                        label_input.value = ""
-                        await tokens.show_first_page()
-                    finally:
-                        create_button.enable()
-
-                create_button = ui.button("Create", icon="add", on_click=create_token).props(
-                    "color=primary"
-                )
+        create_dialog = _create_token_dialog(lambda: tokens.show_first_page())
+        with render_search_actions() as actions:
+            render_search_action(
+                "open-create-token", "add", "primary", "Create a review token", create_dialog.open
+            )
 
         async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
             access = await admin_access()
@@ -1688,6 +1701,7 @@ async def render_review_tokens_panel() -> None:
             empty="No review tokens yet. Create one to get started.",
             error_message="Failed to load review tokens. Check server logs.",
             setup=setup,
+            beside_search=actions,
         )
     await tokens.reload()
 

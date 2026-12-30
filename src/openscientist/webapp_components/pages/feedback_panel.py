@@ -26,6 +26,7 @@ from openscientist.webapp_components.components.common import (
     CountedAction,
     format_relative_time,
     render_dialog_actions,
+    render_search_actions,
 )
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
@@ -308,7 +309,7 @@ async def render_feedback_panel(
     after every load."""
     with ui.column().classes("w-full gap-4"):
         summary = ui.label().classes("text-sm text-gray-600")
-        with ui.row().classes("flex-1 items-center justify-end gap-2") as bulk_actions:
+        with render_search_actions() as bulk_actions:
             delete_button = CountedAction(
                 "delete-listed",
                 "delete",
