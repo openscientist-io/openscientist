@@ -1,12 +1,13 @@
 """Share and bin dialogs for jobs."""
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import GenericEventArguments
+from nicegui.events import GenericEventArguments, ValueChangeEventArguments
 from sqlalchemy import select
 
 from openscientist.auth import get_current_user_id
@@ -274,6 +275,8 @@ class _ShareDialogController:
         self.public_switch = public_switch
         self.public_reason = public_reason
         self._syncing_public_switch = False
+        self._public_lock = asyncio.Lock()
+        self._waiting_public_changes = 0
         self.email_input = email_input
         self.selected_user_container = selected_user_container
         self.share_action_row = share_action_row
@@ -282,6 +285,10 @@ class _ShareDialogController:
 
     async def refresh_public_switch(self) -> None:
         """Show the job's stored visibility to the owner, or hide it otherwise."""
+        async with self._public_lock:
+            await self._show_stored_visibility()
+
+    async def _show_stored_visibility(self) -> None:
         try:
             is_public, owner_id = await _load_job_public_state(self.job_id)
         except Exception as exc:
@@ -299,17 +306,33 @@ class _ShareDialogController:
         if self.public_reason is not None:
             self.public_reason.set_text(reason)
             self.public_reason.set_visibility(bool(reason))
+        if self._waiting_public_changes:
+            return  # the switch already shows a newer choice, about to be saved
         self._syncing_public_switch = True
         try:
             self.public_switch.value = is_public
         finally:
             self._syncing_public_switch = False
 
+    def on_public_switch(
+        self, event: ValueChangeEventArguments[bool | None]
+    ) -> Awaitable[None] | None:
+        """Save the switch's new value unless the dialog itself set it.
+
+        NiceGUI runs an async handler only after the assignment has returned,
+        so this check has to be synchronous.
+        """
+        return None if self._syncing_public_switch else self.on_public_change(event)
+
     @in_page_client
     async def on_public_change(self, event: Any) -> None:
-        """Persist a visibility change made with the switch."""
-        if self._syncing_public_switch:
-            return
+        """Persist a visibility change made with the switch, after any earlier one."""
+        self._waiting_public_changes += 1
+        async with self._public_lock:
+            self._waiting_public_changes -= 1
+            await self._save_public_change(bool(event.value))
+
+    async def _save_public_change(self, is_public: bool) -> None:
         try:
             current_user_id = get_current_user_id()
             if not current_user_id:
@@ -320,13 +343,13 @@ class _ShareDialogController:
                 ui.notify("Only the job owner can change its visibility", type="negative")
                 return
             success, message = await _set_job_public_from_ui(
-                self.job_id, bool(event.value), current_user_id
+                self.job_id, is_public, current_user_id
             )
             ui.notify(message, type="positive" if success else "negative")
         except Exception as exc:
             logger.error("Failed to change job visibility: %s", exc, exc_info=True)
             ui.notify("Error changing visibility", type="negative")
-        await self.refresh_public_switch()
+        await self._show_stored_visibility()
 
     def clear_selection(self) -> None:
         """Clear selected share target and show the email input again."""
@@ -521,7 +544,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
             permission_select=permission_select,
         )
         add_button.on_click(controller.add_user)
-        public_switch.on_value_change(controller.on_public_change)
+        public_switch.on_value_change(controller.on_public_switch)
         with share_action_row:
             ui.button("Share", icon="person_add", on_click=controller.do_share).props(
                 "color=primary"

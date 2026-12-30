@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from nicegui.events import ValueChangeEventArguments
 from PIL import Image
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -772,23 +773,13 @@ async def test_switch_change_persists_and_refreshes(db_session: AsyncSession, te
     mock_ui.notify.assert_called()
 
 
-@pytest.mark.asyncio
-async def test_switch_change_is_ignored_while_syncing(db_session: AsyncSession, test_user: User):
-    job = await _job(db_session, test_user, is_public=False)
-    controller = _switch_controller(str(job.id))
+def test_switch_change_is_ignored_while_syncing():
+    controller = _switch_controller(str(UUID(int=0)))
     controller._syncing_public_switch = True
-    with (
-        patch.object(client_guard, "ui"),
-        patch.object(dialog_module, "ui") as mock_ui,
-        patch.object(dialog_module, "get_current_user_id", return_value=str(test_user.id)),
-        patch.object(dialog_module, "get_admin_session", fake_admin_session(db_session)),
-    ):
-        await controller.on_public_change(SimpleNamespace(value=True))
-    # The syncing guard bails before writing or notifying.
-    assert (
-        await db_session.execute(select(Job.is_public).where(Job.id == job.id))
-    ).scalar_one() is False
-    mock_ui.notify.assert_not_called()
+    event = ValueChangeEventArguments(
+        sender=MagicMock(), client=MagicMock(), value=True, previous_value=False
+    )
+    assert controller.on_public_switch(event) is None
 
 
 @pytest.mark.asyncio
