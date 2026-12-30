@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,11 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from starlette.exceptions import HTTPException
 
 from openscientist import web_app
+from openscientist.auth import middleware
 from openscientist.database.models import Job, Session, User
 from openscientist.webapp_components.pages.job_detail import job_detail_page
 from tests.db_outage import Forwarder
 from tests.helpers import isolate_nicegui_app_setup
-from tests.webapp.conftest import ServedPage
+from tests.webapp.conftest import OpenBrowser, ServedPage
 
 
 @pytest_asyncio.fixture
@@ -180,3 +182,39 @@ async def test_routes_and_static_files_keep_their_json_404(path: str, detail: st
     response = await _get(path)
     assert response.status_code == 404
     assert response.json() == {"detail": detail}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_page_cancels_its_session_check(
+    database: Forwarder, visitor: dict[str, str], browser_client: OpenBrowser
+) -> None:
+    client = await browser_client(visitor["live"], "/no-such-page")
+    database.hang()
+    before = set(middleware._abandoned_checks)
+
+    async def build() -> None:
+        with client:
+            await middleware.load_signed_in_user()
+
+    building = asyncio.create_task(build())
+    await asyncio.sleep(0.2)
+    building.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await building
+    (abandoned,) = middleware._abandoned_checks - before
+    database.down()
+    await asyncio.wait({abandoned}, timeout=10)
+    assert abandoned.done()
+
+
+@pytest.mark.asyncio
+async def test_an_unexpected_session_error_does_not_read_as_signed_out(
+    browser_client: OpenBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(_token: str) -> None:
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(middleware, "validate_session", broken)
+    client = await browser_client("any-token", "/no-such-page")
+    with client, pytest.raises(ValueError, match="unexpected"):
+        await middleware.load_signed_in_user()

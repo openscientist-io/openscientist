@@ -13,16 +13,16 @@ import mimetypes
 import os
 import secrets
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import cache
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Response
-from fastapi.exception_handlers import http_exception_handler
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,7 +30,6 @@ from nicegui import app, core, ui
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
-from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 
 from openscientist.container_manager import get_container_manager
@@ -118,16 +117,18 @@ def _replace_nicegui_404() -> None:
 
     from openscientist.auth.middleware import load_signed_in_user
 
+    nicegui_404 = cast(
+        Callable[[Request, Exception], Awaitable[Response]], app.exception_handlers[404]
+    )
+
     async def _page_404(request: Request, exception: Exception) -> Response:
         # NiceGUI's mount leaves itself as the endpoint when no route matched.
         endpoint = request.scope.get("endpoint")
-        if (
-            isinstance(exception, HTTPException)
-            and endpoint not in (None, app)
-            and not request.scope.get("nicegui_page_path")
-        ):
-            # A route or static file that raised its own 404 answers with JSON.
-            return await http_exception_handler(request, exception)
+        raised_by_route = endpoint not in (None, app) and not request.scope.get("nicegui_page_path")
+        # NiceGUI answers a route's or static file's own 404 with JSON, and
+        # serves its root page, when one is set, from this handler.
+        if raised_by_route or core.root is not None:
+            return await nicegui_404(request, exception)
         logger.warning("%s not found", request.url)
         with Client(page(""), request=request) as client:
             signed_in = await load_signed_in_user()
