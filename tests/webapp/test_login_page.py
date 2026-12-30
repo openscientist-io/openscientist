@@ -8,7 +8,7 @@ re-validates at build time.
 from __future__ import annotations
 
 import inspect
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -17,6 +17,7 @@ import pytest
 import pytest_asyncio
 from nicegui import app, ui
 from nicegui.testing import user_simulation
+from nicegui.testing.user_interaction import UserInteraction
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -123,3 +124,86 @@ async def test_the_login_page_offers_the_oidc_login_under_its_display_name(
     finally:
         clear_settings_cache()
     assert "Continue with Keycloak" in labels
+
+
+@pytest.fixture
+def sign_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[dict[str, str]], None]]:
+    """Configure exactly the given sign-in settings, whatever the environment holds."""
+
+    def configure(values: dict[str, str]) -> None:
+        for provider in ("GOOGLE", "GITHUB", "ORCID", "OIDC"):
+            monkeypatch.delenv(f"{provider}_CLIENT_ID", raising=False)
+        monkeypatch.delenv("OPENSCIENTIST_DEV_MODE", raising=False)
+        for name, value in values.items():
+            monkeypatch.setenv(name, value)
+        clear_settings_cache()
+
+    yield configure
+    clear_settings_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("settings", "button", "route"),
+    [
+        (
+            {"GOOGLE_CLIENT_ID": "id", "GOOGLE_CLIENT_SECRET": "secret"},
+            "Continue with Google",
+            "/auth/google/login",
+        ),
+        (
+            {"GITHUB_CLIENT_ID": "id", "GITHUB_CLIENT_SECRET": "secret"},
+            "Continue with GitHub",
+            "/auth/github/login",
+        ),
+        (
+            {"ORCID_CLIENT_ID": "id", "ORCID_CLIENT_SECRET": "secret"},
+            "Continue with ORCID",
+            "/auth/orcid/login",
+        ),
+        (
+            {
+                "OIDC_ISSUER_URL": "https://sso.example.org",
+                "OIDC_CLIENT_ID": "id",
+                "OIDC_CLIENT_SECRET": "secret",
+                "OIDC_DISPLAY_NAME": "Keycloak",
+            },
+            "Continue with Keycloak",
+            "/auth/oidc/login",
+        ),
+        ({"OPENSCIENTIST_DEV_MODE": "true"}, "Mock Login (Dev Only)", "/auth/mock/login"),
+        ({"OPENSCIENTIST_DEV_MODE": "true"}, "Mock Admin Login", "/auth/mock/admin-login"),
+    ],
+)
+async def test_each_sign_in_button_leads_to_its_route_with_the_asked_page(
+    sign_in_settings: Callable[[dict[str, str]], None],
+    settings: dict[str, str],
+    button: str,
+    route: str,
+) -> None:
+    sign_in_settings(settings)
+    async with user_simulation(root=login_page) as browser:
+
+        @ui.page(route)
+        def sign_in_route(next: str = "") -> None:
+            ui.label(f"Signing in for {next}")
+
+        await browser.open("/?next=/jobs")
+        await browser.should_not_see("No Authentication Configured")
+        (label,) = browser.find(button).elements
+        clickable = next(e for e in label.ancestors() if isinstance(e, ui.button))
+        UserInteraction(browser, {clickable}, button).click()
+        await browser.should_see("Signing in for /jobs")
+        assert browser.back_history[-1] == f"{route}?next=/jobs"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_account_and_missing_sign_in_settings_are_both_shown(
+    sign_in_settings: Callable[[dict[str, str]], None],
+) -> None:
+    sign_in_settings({})
+    async with user_simulation(root=login_page) as browser:
+        await browser.open("/?error=account_rejected")
+        await browser.should_see("Account Not Approved")
+        await browser.should_see("No Authentication Configured")
+        await browser.should_not_see("Continue with")
