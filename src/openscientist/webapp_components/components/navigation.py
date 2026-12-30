@@ -29,7 +29,7 @@ def _build_navigation_items(
     show_admin: bool,
 ) -> list[tuple[str, str, str, bool]]:
     """Build ordered navigation entries for both desktop and mobile UIs."""
-    nav_items = [("Jobs", "work", "/jobs", active_page == "jobs")]
+    nav_items: list[tuple[str, str, str, bool]] = []
     if show_new_job and can_start_jobs:
         nav_items.append(("New", "add", "/new", active_page == "new"))
     nav_items.extend(
@@ -126,7 +126,7 @@ def _render_desktop_navigation(
     """Render desktop navigation button row."""
     with (
         ui.element("nav").props('aria-label="Main"').classes("desktop-nav"),
-        ui.row().classes("gap-3"),
+        ui.row().classes("gap-5"),
     ):
         for label, icon, route, is_active in nav_items:
             style = active_style if is_active else inactive_style
