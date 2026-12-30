@@ -176,4 +176,4 @@ class TestRegenerateConfirmDialog:
         mock_ui.notify.assert_called_with(
             "Regenerating report. This page will update when it finishes.", type="positive"
         )
-        mock_ui.navigate.to.assert_called_once_with("/job/job-1")
+        mock_ui.navigate.reload.assert_called_once_with()

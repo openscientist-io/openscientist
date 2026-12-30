@@ -60,6 +60,7 @@ from openscientist.webapp_components.components.paged_table import (
 )
 from openscientist.webapp_components.components.queue import queue_explanation
 from openscientist.webapp_components.utils import session_checked_timer
+from openscientist.webapp_components.utils.address import PageAddress
 
 if TYPE_CHECKING:
     from openscientist.job_manager import JobManager
@@ -566,11 +567,14 @@ async def jobs_page() -> None:
     with ui.tabs().classes("w-full") as tabs:
         my_jobs_tab = ui.tab("My Jobs", icon="work")
         shared_tab = ui.tab("Shared with me", icon="people")
+    tabs.set_value(my_jobs_tab)
+    address = PageAddress()
+    address.keep_open_tab(tabs)
 
     def busy_job_ids() -> Collection[str]:
         return job_manager.busy_job_ids()
 
-    with ui.tab_panels(tabs, value=my_jobs_tab).classes("w-full"):
+    with ui.tab_panels(tabs, value=tabs.value).classes("w-full"):
         with ui.tab_panel(my_jobs_tab):
 
             async def load_my_jobs(search: str, offset: int, limit: int) -> TablePage:
@@ -609,6 +613,8 @@ async def jobs_page() -> None:
                 error_message="Couldn't load your jobs. Retrying.",
                 marker="owned-jobs",
                 setup=setup_my_jobs,
+                search=address.get("search"),
+                on_search=partial(address.set, "search"),
             )
 
         with ui.tab_panel(shared_tab):
@@ -650,6 +656,8 @@ async def jobs_page() -> None:
                 error_message="Couldn't load the shared jobs. Retrying.",
                 marker="shared-jobs",
                 setup=setup_shared_jobs,
+                search=address.get("shared_search"),
+                on_search=partial(address.set, "shared_search"),
             )
 
     # NiceGUI sends the page as soon as anything on it waits for the browser,

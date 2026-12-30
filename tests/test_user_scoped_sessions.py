@@ -334,6 +334,7 @@ async def test_the_job_page_follows_the_job_from_feedback_to_completion(
             patch("openscientist.webapp_components.components.paged_table.ui", mock_ui),
             patch.object(client_guard, "is_client_connected", return_value=True),
             patch.object(client_guard, "ui", mock_ui),
+            patch("openscientist.webapp_components.utils.address.ui", mock_ui),
             patch.object(middleware, "app", fake_app),
             patch.object(middleware, "get_session_token", return_value="test-token"),
             patch.object(middleware, "ui", mock_ui),
@@ -368,5 +369,5 @@ async def test_the_job_page_follows_the_job_from_feedback_to_completion(
                 text("UPDATE jobs SET status = 'completed' WHERE id = :id"), {"id": job_id}
             )
         await poll()
-        mock_ui.navigate.to.assert_called_with(f"/job/{job_id}")
+        mock_ui.navigate.reload.assert_called_with()
         mock_ui.timer.return_value.deactivate.assert_called()

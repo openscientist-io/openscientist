@@ -48,6 +48,7 @@ from openscientist.webapp_components.pages.job_detail.timeline import (
     _stats_model,
     _StatsModel,
 )
+from openscientist.webapp_components.utils.address import PageAddress
 
 if TYPE_CHECKING:
     from openscientist.job_manager import JobManager
@@ -156,7 +157,7 @@ def _create_page_dialogs(
             job_id,
             job_manager,
             on_deleted=lambda: ui.navigate.to("/jobs"),
-            on_ended=lambda: ui.navigate.to(f"/job/{job_id}"),
+            on_ended=ui.navigate.reload,
         ),
         notifications=notifications,
     )
@@ -283,6 +284,7 @@ async def _render_job_tabs(context: _JobDetailContext) -> None:
         _render_report_tab(context, tabs, report_tab)
     with _tab_pane(tabs, chat_tab):
         await _render_chat_tab(context)
+    PageAddress().keep_open_tab(tabs)
     start_timeline_polling()
 
 

@@ -66,7 +66,7 @@ async def _regenerate_report(context: _JobDetailContext) -> None:
         ui.notify("Failed to start report regeneration. Please try again.", type="negative")
         return
     ui.notify("Regenerating report. This page will update when it finishes.", type="positive")
-    ui.navigate.to(f"/job/{context.job_id}")
+    ui.navigate.reload()
 
 
 def _confirm_regenerate_report(context: _JobDetailContext) -> None:

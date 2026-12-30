@@ -78,6 +78,7 @@ from openscientist.webapp_components.pages.queue_panel import render_queue_panel
 from openscientist.webapp_components.pages.settings_panel import render_settings_panel
 from openscientist.webapp_components.pages.usage_panel import render_usage_panel
 from openscientist.webapp_components.utils import in_page_client, session_checked_timer
+from openscientist.webapp_components.utils.address import PageAddress
 from openscientist.webapp_components.utils.permissions import admin_access, admin_user_id
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ async def set_user_priority_status(
 @ui.page("/admin")
 @require_auth
 @require_admin
-async def admin_page(tab: str = "Users") -> None:
+async def admin_page() -> None:
     """Admin page for managing orphaned jobs and user assignments."""
     ui.page_title("Admin - OpenScientist")
     # Before the page is sent, so the links go into the first HTML the
@@ -146,8 +147,9 @@ async def admin_page(tab: str = "Users") -> None:
             usage_tab = ui.tab("Usage", icon="insights")
             settings_tab = ui.tab("Settings", icon="tune")
 
-        names = {candidate.props["name"] for candidate in tabs.default_slot.children}
-        with ui.tab_panels(tabs, value=tab if tab in names else "Users").classes("w-full"):
+        tabs.set_value("Users")
+        PageAddress().keep_open_tab(tabs)
+        with ui.tab_panels(tabs, value=tabs.value).classes("w-full"):
             # Orphaned Jobs Panel (deferred, filled below)
             orphaned_panel = ui.tab_panel(orphaned_tab)
 

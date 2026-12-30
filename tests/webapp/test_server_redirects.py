@@ -334,6 +334,8 @@ async def test_signing_in_refuses_an_internal_or_controlled_target(
     "asked",
     [
         "/job/01a1aaa6-74c5-7db6-9951-30b919995b65?x=1",
+        "/job/01a1aaa6-74c5-7db6-9951-30b919995b65?tab=Research+Log",
+        "/jobs?search=50%25+a%26b%23+%3C%2Fscript%3E",
         "/auth/../jobs",
         "/jobs/./x",
     ],
