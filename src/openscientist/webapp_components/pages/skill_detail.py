@@ -81,7 +81,7 @@ async def skill_detail_page(category: str, slug: str) -> None:
                         ui.card().classes("w-full mb-4"),
                         ui.row().classes("items-start justify-between flex-wrap"),
                     ):
-                        with ui.column().classes("flex-1 min-w-0"):
+                        with ui.column().classes("w-full sm:w-auto sm:flex-1 min-w-0"):
                             # Skill name with category badge
                             with ui.row().classes("items-center gap-3 mb-2"):
                                 ui.label(skill.name).classes("text-h5 font-bold")
@@ -98,7 +98,7 @@ async def skill_detail_page(category: str, slug: str) -> None:
                                         ui.badge(tag, color="gray").props("outline dense")
 
                         # Metadata sidebar
-                        with ui.column().classes("gap-2 ml-4"):
+                        with ui.column().classes("gap-2 sm:ml-4"):
                             # Version
                             with ui.row().classes("items-center gap-2"):
                                 ui.icon("tag", size="sm").classes("text-gray-400")

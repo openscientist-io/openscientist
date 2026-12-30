@@ -160,10 +160,10 @@ async def dataset_detail_page(slug: str) -> None:
         ui.card().classes("w-full mb-4"),
         ui.row().classes("w-full items-start justify-between flex-wrap"),
     ):
-        with ui.column().classes("flex-1 min-w-0"):
+        with ui.column().classes("w-full sm:w-auto sm:flex-1 min-w-0"):
             ui.label(view.name).classes("text-h5 font-bold mb-2")
             ui.label(view.description).classes("text-gray-600 mb-3")
-        with ui.column().classes("gap-2 ml-4"):
+        with ui.column().classes("gap-2 sm:ml-4"):
             for icon, text in (
                 ("tag", f"Version {latest.number}, {latest.registered_at:%Y-%m-%d}"),
                 ("folder_open", view.mount_path),
