@@ -55,6 +55,8 @@ from openscientist.webapp_components.utils.session import (
 
 logger = logging.getLogger(__name__)
 
+MIN_QUESTION_LENGTH = 10
+
 app.on_startup(clear_upload_storage)
 app.on_shutdown(clear_upload_storage)
 
@@ -86,6 +88,47 @@ def _notify_creation_error(error: Exception) -> None:
     ui.notify("Error creating job. Please try again or contact support.", type="negative")
 
 
+def _question_error(value: str) -> str | None:
+    question = value.strip()
+    if not question:
+        return "Please enter a research question"
+    if len(question) < MIN_QUESTION_LENGTH:
+        return "Too short"
+    return None
+
+
+class _IterationsInput(ui.number):
+    def __init__(self, iteration_cap: int) -> None:
+        self._lowest = min(2, iteration_cap)
+        self._highest = iteration_cap
+        super().__init__(
+            label="Max Iterations",
+            value=min(10, iteration_cap),
+            min=self._lowest,
+            max=iteration_cap,
+            step=1,
+            validation=self._iterations_error,
+        )
+        # An error that changes while the field is being emptied and retyped makes
+        # NiceGUI send the empty value back over the new digits.
+        self.without_auto_validation()
+
+    def _iterations_error(self, value: float | None) -> str | None:
+        if value is None:
+            return "Enter a number"
+        if value > self._highest:
+            return f"At most {self._highest}"
+        if value < self._lowest:
+            return f"At least {self._lowest}"
+        if value != int(value):
+            return "No decimals"
+        return None
+
+    def sanitize(self) -> None:
+        """On blur, validate the typed number where NiceGUI would clamp it to the limits."""
+        self.validate()
+
+
 async def _submit_job(
     *,
     job_manager: Any,
@@ -107,16 +150,15 @@ async def _submit_job(
         ui.notify("Your account is pending administrator approval.", type="warning")
         return
 
-    question = research_question.value.strip()
-    if not question:
-        research_question.validate()
+    fields: tuple[ui.textarea | ui.number, ...] = (research_question, max_iterations)
+    invalid = [field for field in fields if not field.validate()]
+    if invalid:
         # Quasar focuses without scrolling, which on a phone leaves the message out of view.
-        research_question.run_method("focus")
-        ui.run_javascript(
-            f'getHtmlElement({research_question.id}).scrollIntoView({{block: "center"}})'
-        )
+        invalid[0].run_method("focus")
+        ui.run_javascript(f'getHtmlElement({invalid[0].id}).scrollIntoView({{block: "center"}})')
         return
 
+    question = research_question.value.strip()
     current_user_id = user_info["user_id"]
 
     job_id = str(uuid.uuid4())
@@ -589,10 +631,7 @@ async def new_job_page() -> None:
             ui.textarea(
                 label="Research Question",
                 placeholder="e.g., What interesting patterns can be found in the attached data, and what biological mechanisms explain them?",
-                validation={
-                    "Please enter a research question": lambda value: bool(value.strip()),
-                    "Too short": lambda value: len(value) >= 10,
-                },
+                validation=_question_error,
             )
             .classes("w-full")
             .props("outlined autogrow input-style={'minHeight': '72px'}")
@@ -609,22 +648,7 @@ async def new_job_page() -> None:
         ui.separator()
 
         with ui.row().classes("w-full items-start gap-x-8 gap-y-4"):
-            max_iterations = (
-                ui.number(
-                    label="Max Iterations",
-                    value=min(10, iteration_cap),
-                    min=min(2, iteration_cap),
-                    max=iteration_cap,
-                    step=1,
-                    validation={
-                        f"At most {iteration_cap}": lambda value: (
-                            value is None or value <= iteration_cap
-                        )
-                    },
-                )
-                .classes("w-28")
-                .props("outlined dense")
-            )
+            max_iterations = _IterationsInput(iteration_cap).classes("w-28").props("outlined dense")
 
             with ui.column().classes("flex-1 gap-3"):
                 with ui.column().classes("gap-0"):
