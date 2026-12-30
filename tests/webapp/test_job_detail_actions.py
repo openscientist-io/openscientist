@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from nicegui import ui
+from nicegui.client import Client
+from nicegui.testing import user_simulation
 
 from openscientist.job.types import FailedPhase, JobInfo, JobStatus
 from openscientist.webapp_components.pages.job_detail import iterations, report
 from openscientist.webapp_components.utils.permissions import AdminAccess
+from tests.db_outage import Forwarder
 
 
 def _context(status: JobStatus, failed_phase: FailedPhase | None = None) -> SimpleNamespace:
@@ -141,39 +147,30 @@ def test_pdf_button_requires_the_markdown_report(tmp_path, direct_access, has_ma
     assert mock_ui.button.call_args_list[0].args[0] == expected
 
 
-class TestRegenerateConfirmDialog:
-    """The confirmation dialog's Regenerate button runs the admin action."""
+async def test_confirming_the_regeneration_launches_it_and_reloads_the_page(
+    database: Forwarder, admin_token: str
+) -> None:
+    context = _action_context()
+    clients: list[Client] = []
 
-    async def test_confirm_closes_the_dialog_and_launches_the_action(self) -> None:
-        context = SimpleNamespace(
-            job_id="job-1",
-            job_info=SimpleNamespace(status=JobStatus.COMPLETED),
-            job_manager=SimpleNamespace(regenerate_report=AsyncMock()),
-        )
+    def page() -> None:
+        clients.append(ui.context.client)
+        ui.button("Ask", on_click=lambda: report._confirm_regenerate_report(context))  # type: ignore[arg-type]
 
-        def _ctx_factory():
-            element = MagicMock()
-            element.__enter__ = MagicMock(return_value=element)
-            element.__exit__ = MagicMock(return_value=False)
-            element.classes.return_value = element
-            return element
+    async with user_simulation(root=page) as browser:
+        browser.http_client.cookies.set("session_token", admin_token)
+        await browser.open("/")
+        browser.find("Ask").click()
+        [dialog] = browser.find(ui.dialog).elements
+        assert dialog.value
+        browser.find(kind=ui.button, content="Regenerate").click()
+        deadline = time.monotonic() + 5
+        while len(clients) < 2:
+            assert time.monotonic() < deadline, "the page did not reload"
+            await asyncio.sleep(0.02)
+        assert not dialog.value
+        assert browser.notify.messages == [
+            "Regenerating report. This page will update when it finishes."
+        ]
 
-        mock_ui = MagicMock()
-        for name in ("card", "row", "column"):
-            setattr(mock_ui, name, _ctx_factory)
-
-        with (
-            patch.object(report, "ui", mock_ui),
-            patch.object(report, "admin_access", AsyncMock(return_value=AdminAccess())),
-        ):
-            report._confirm_regenerate_report(context)  # type: ignore[arg-type]
-            regenerate = [
-                c for c in mock_ui.button.call_args_list if c.args and c.args[0] == "Regenerate"
-            ][0]
-            await regenerate.kwargs["on_click"]()
-
-        context.job_manager.regenerate_report.assert_awaited_once_with("job-1")  # type: ignore[attr-defined]
-        mock_ui.notify.assert_called_with(
-            "Regenerating report. This page will update when it finishes.", type="positive"
-        )
-        mock_ui.navigate.reload.assert_called_once_with()
+    context.job_manager.regenerate_report.assert_awaited_once_with("job-1")

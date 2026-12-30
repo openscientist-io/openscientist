@@ -168,6 +168,10 @@ A button showing only an icon needs a name for screen readers, which is its tool
 
 Fields and the buttons acting on them sit in `render_field_row()` from `openscientist.webapp_components.components.common`, with every field `outlined dense`. The row lines its children up with the top of the field boxes and gives its buttons the field height, so the space a field with `validation` keeps for its message never pushes a button down. Never align such a row with `items-end` or `items-center`.
 
+### Dialog Titles
+
+A dialog needs a name for screen readers, which is its visible title. Render the title with `render_dialog_title(dialog, title)` from `openscientist.webapp_components.components.dialogs` instead of `ui.label`. It returns the label, so style it with `.classes(...)` as usual.
+
 ### Reused Dialogs
 
 A dialog that is built once and opened again calls `empty_on_open(dialog, field)` from `openscientist.webapp_components.components.common` for a field that must start empty. Never empty the field while closing the dialog, because the browser then brings the old text back.

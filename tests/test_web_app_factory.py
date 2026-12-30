@@ -338,6 +338,7 @@ def test_openapi_docs_load_their_assets_from_the_app() -> None:
     # The docs pages carry their own CSP (ReDoc spawns a blob: worker), so the
     # app's page policy must not be layered over them.
     for response in (swagger, redoc):
+        assert '<html lang="en">' in response.text
         csp = response.headers["content-security-policy"]
         assert "worker-src 'self' blob:" in csp
         assert "frame-ancestors 'none'" not in csp

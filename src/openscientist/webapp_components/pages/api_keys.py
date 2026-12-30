@@ -25,6 +25,7 @@ from openscientist.webapp_components.components.common import (
     render_search_action,
     render_search_actions,
 )
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
@@ -289,7 +290,7 @@ def _setup_api_keys_table(
 async def _show_key_created_dialog(full_key: str) -> None:
     """Show one-time dialog containing newly generated API key."""
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg"):
-        ui.label("API Key Created").classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, "API Key Created").classes("text-lg font-bold mb-2")
         with ui.row().classes("w-full bg-amber-100 border-l-4 border-amber-500 p-3 mb-4"):
             ui.icon("warning", color="amber-700").classes("mr-2")
             ui.label("Copy this key now. You won't be able to see it again!").classes(
@@ -347,7 +348,7 @@ def _open_revoke_dialog(
             ui.notify("Failed to revoke key. Please try again.", type="negative")
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label("Revoke API Key").classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, "Revoke API Key").classes("text-lg font-bold mb-2")
         if is_admin and owner_name:
             ui.label(
                 f'Are you sure you want to revoke the key "{api_key_name}" owned by {owner_name}?'
@@ -419,7 +420,7 @@ def _make_create_key_handler(
 def _create_key_dialog(user_id: str, load_keys: Callable[[], Awaitable[None]]) -> ui.dialog:
     """The closed dialog naming and creating an API key."""
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label("Create API Key").classes("text-lg font-bold")
+        render_dialog_title(dialog, "Create API Key").classes("text-lg font-bold")
         key_name_input = (
             ui.input(
                 label="Key Name",

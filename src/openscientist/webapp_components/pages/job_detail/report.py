@@ -18,6 +18,7 @@ from openscientist.job_files import (
 from openscientist.report.download import report_source_available
 from openscientist.report.renderer import render_report_html
 from openscientist.webapp_components.components.banners import render_alert_banner
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.pages.job_detail.common import _JobDetailContext
 from openscientist.webapp_components.utils.permissions import admin_access
 
@@ -69,7 +70,7 @@ async def _regenerate_report(context: _JobDetailContext) -> None:
 def _confirm_regenerate_report(context: _JobDetailContext) -> None:
     """Confirm before overwriting the existing report."""
     with ui.dialog() as dialog, ui.card():
-        ui.label("Regenerate report?").classes("text-lg font-bold")
+        render_dialog_title(dialog, "Regenerate report?").classes("text-lg font-bold")
         ui.label(
             "This re-runs only the report-generation step using the existing "
             "findings and replaces any current report. The investigation "

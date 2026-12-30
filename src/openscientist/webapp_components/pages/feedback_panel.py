@@ -29,6 +29,7 @@ from openscientist.webapp_components.components.common import (
     render_dialog_actions,
     render_search_actions,
 )
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
@@ -295,7 +296,7 @@ def _confirm_delete(
         await on_confirm()
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label(question).classes("text-lg font-bold")
+        render_dialog_title(dialog, question).classes("text-lg font-bold")
         ui.label(detail).classes("text-sm text-gray-600")
         render_dialog_actions(
             on_confirm=confirmed,

@@ -50,6 +50,7 @@ from openscientist.webapp_components.components.common import (
     render_search_action,
     render_search_actions,
 )
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
@@ -369,7 +370,7 @@ async def _open_register_dialog(on_changed: Reload) -> None:
     if free is None:
         return
     with ui.dialog() as dialog, ui.card().classes("w-[640px]"):
-        ui.label("Register Dataset").classes("text-h6")
+        render_dialog_title(dialog, "Register Dataset").classes("text-h6")
         ui.label("Directories in the dataset source that no dataset uses yet").classes(
             "text-subtitle2"
         )
@@ -433,7 +434,7 @@ async def _open_version_dialog(dataset_id: UUID, name: str, on_changed: Reload) 
     if free is None:
         return
     with ui.dialog() as dialog, ui.card().classes("w-[560px]"):
-        ui.label(f"New Version of {name}").classes("text-h6")
+        render_dialog_title(dialog, f"New Version of {name}").classes("text-h6")
         ui.label("Directory of the new version").classes("text-subtitle2")
         directory = _directory_picker(dialog, free)
         ui.label(
@@ -481,7 +482,7 @@ async def _open_edit_dialog(dataset_id: UUID, slug: str, on_changed: Reload) -> 
         await on_changed()
         return
     with ui.dialog() as dialog, ui.card().classes("w-[640px]"):
-        ui.label(f"Edit {dataset.name}").classes("text-h6")
+        render_dialog_title(dialog, f"Edit {dataset.name}").classes("text-h6")
         name, description, notes = _text_fields(
             dataset.name, dataset.description, dataset.agent_notes
         )
@@ -514,7 +515,7 @@ async def _open_delete_dialog(dataset_id: UUID, name: str, slug: str, on_changed
         return
     holders = await holder_count(admin_id, dataset_id)
     with ui.dialog() as dialog, ui.card().classes("w-[560px]"):
-        ui.label("Delete Dataset").classes("text-h6")
+        render_dialog_title(dialog, "Delete Dataset").classes("text-h6")
         ui.label(f"Delete {name}?")
         with ui.column().classes("gap-1 mt-2 text-sm text-gray-700"):
             ui.label(
@@ -605,7 +606,7 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
         table.on("give", lambda event: give(UUID(event.args["id"]), event.args["name"]))
 
     with ui.dialog() as dialog, ui.card().classes("w-[760px] max-w-full"):
-        ui.label(f"Access to {name}").classes("text-h6")
+        render_dialog_title(dialog, f"Access to {name}").classes("text-h6")
         ui.label("Admins have access to every dataset.").classes("text-sm text-gray-600")
         ui.label("Users with access").classes("text-subtitle2 font-bold mt-2")
         holders = PagedTable(
@@ -628,7 +629,7 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
         async def _confirm_revoke(user_id: UUID, who: str) -> None:
             current = await current_admin_settings()
             with ui.dialog() as confirm, ui.card().classes("w-[520px]"):
-                ui.label("Remove Access").classes("text-h6")
+                render_dialog_title(confirm, "Remove Access").classes("text-h6")
                 ui.label(f"Remove {who}'s access to {name}?")
                 if current.dataset_access == "picked":
                     ui.label(
@@ -761,7 +762,7 @@ async def _open_catalog_dialog(on_changed: Reload) -> None:
         table.on("register", register)
 
     with ui.dialog() as dialog, ui.card().classes("w-[1100px] max-w-full"):
-        ui.label("Dataset Catalog").classes("text-h6")
+        render_dialog_title(dialog, "Dataset Catalog").classes("text-h6")
         ui.label(
             "Public reference datasets the launcher downloads into the dataset source. "
             "A finished download is registered with no users granted."

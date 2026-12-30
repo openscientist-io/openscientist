@@ -363,6 +363,12 @@ _DOCS_CSP = (
 )
 
 
+def _docs_page(page: HTMLResponse) -> HTMLResponse:
+    """``page`` of FastAPI, which declares no language, under the docs' own CSP."""
+    content = bytes(page.body).replace(b"<html>", b'<html lang="en">', 1)
+    return HTMLResponse(content, headers={"content-security-policy": _DOCS_CSP})
+
+
 def _register_openapi_docs(host_app: FastAPI) -> None:
     """Register OpenAPI documentation routes (Swagger UI and ReDoc).
 
@@ -375,28 +381,28 @@ def _register_openapi_docs(host_app: FastAPI) -> None:
     @host_app.get("/api-docs", include_in_schema=False)
     async def swagger_ui_html() -> HTMLResponse:
         """Swagger UI documentation."""
-        response = get_swagger_ui_html(
-            openapi_url="/openapi.json",
-            title=f"{host_app.title} - Swagger UI",
-            swagger_js_url="/docs-assets/swagger-ui-bundle.js",
-            swagger_css_url="/docs-assets/swagger-ui.css",
-            swagger_favicon_url="/assets/favicon-32.png",
+        return _docs_page(
+            get_swagger_ui_html(
+                openapi_url="/openapi.json",
+                title=f"{host_app.title} - Swagger UI",
+                swagger_js_url="/docs-assets/swagger-ui-bundle.js",
+                swagger_css_url="/docs-assets/swagger-ui.css",
+                swagger_favicon_url="/assets/favicon-32.png",
+            )
         )
-        response.headers["content-security-policy"] = _DOCS_CSP
-        return response
 
     @host_app.get("/api-redoc", include_in_schema=False)
     async def redoc_html() -> HTMLResponse:
         """ReDoc documentation."""
-        response = get_redoc_html(
-            openapi_url="/openapi.json",
-            title=f"{host_app.title} - ReDoc",
-            redoc_js_url="/docs-assets/redoc.standalone.js",
-            redoc_favicon_url="/assets/favicon-32.png",
-            with_google_fonts=False,
+        return _docs_page(
+            get_redoc_html(
+                openapi_url="/openapi.json",
+                title=f"{host_app.title} - ReDoc",
+                redoc_js_url="/docs-assets/redoc.standalone.js",
+                redoc_favicon_url="/assets/favicon-32.png",
+                with_google_fonts=False,
+            )
         )
-        response.headers["content-security-policy"] = _DOCS_CSP
-        return response
 
     @host_app.get("/openapi.json", include_in_schema=False)
     async def openapi_json() -> JSONResponse:
@@ -791,6 +797,7 @@ def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
         mount_path="/",
         title="OpenScientist",
         viewport="width=device-width, initial-scale=1, viewport-fit=cover",
+        language="en-US",
         favicon=ASSETS_DIR / "favicon.ico",
         storage_secret=STORAGE_SECRET,
         session_middleware_kwargs={
@@ -912,6 +919,7 @@ def main(
             host=host,
             port=port,
             title="OpenScientist - Server Error",
+            language="en-US",
             favicon=ASSETS_DIR / "favicon.ico",
             reload=False,  # No reload in error mode
             show=False,

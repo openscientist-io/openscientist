@@ -41,6 +41,7 @@ from openscientist.webapp_components.components.common import (
     render_search_action,
     render_search_actions,
 )
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
@@ -536,7 +537,7 @@ async def _render_approved_domains(
     domains = list(stored)
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label("Approve Email Domain").classes("text-h6")
+        render_dialog_title(dialog, "Approve Email Domain").classes("text-h6")
         entry = (
             ui.input(label="Email domain to approve", placeholder="example.edu")
             .props("outlined dense autofocus")

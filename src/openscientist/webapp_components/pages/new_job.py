@@ -36,6 +36,7 @@ from openscientist.webapp_components.components.banners import (
     render_config_error_banner,
     render_pending_approval_notice,
 )
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.pages.datasets_list import granted_datasets_table
@@ -279,7 +280,7 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
 
     async def open_picker() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-[860px] max-w-[95vw]"):
-            ui.label("Add Datasets").classes("text-h6")
+            render_dialog_title(dialog, "Add Datasets").classes("text-h6")
             with ui.row().classes("w-full items-center gap-3"):
                 sort = ui.select(
                     {
@@ -437,7 +438,7 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
 
     async def open_picker() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-[860px] max-w-[95vw]"):
-            ui.label("Add Earlier Jobs").classes("text-h6")
+            render_dialog_title(dialog, "Add Earlier Jobs").classes("text-h6")
             ui.label(
                 f"Ended jobs you can see, at most {MAX_PRIOR_JOBS}. A job someone stops "
                 "sharing with you leaves the runs started after that."
@@ -522,7 +523,7 @@ async def _render_datasets_line(user_id: uuid.UUID) -> None:
     if total == 0:
         return
     with ui.dialog() as dialog, ui.card().classes("w-[960px] max-w-full"):
-        ui.label("Datasets of the Job").classes("text-h6")
+        render_dialog_title(dialog, "Datasets of the Job").classes("text-h6")
         ui.label(
             "The job reads each dataset you have access to, at its latest version, "
             "read-only under /datasets."
