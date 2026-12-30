@@ -39,6 +39,8 @@ from openscientist.webapp_components.components.banners import (
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
 from openscientist.webapp_components.pages.datasets_list import granted_datasets_table
+from openscientist.webapp_components.utils.client_guard import safe_run_javascript
+from openscientist.webapp_components.utils.job_draft import CLEAR_DRAFT, keep_job_draft
 from openscientist.webapp_components.utils.permissions import revalidate_session
 from openscientist.webapp_components.utils.session import (
     PendingUpload,
@@ -136,6 +138,7 @@ async def _submit_job(
         )
         ui.notify(f"Job {job_id} created and started!", type="positive")
         clear_uploaded_files(session_id)
+        safe_run_javascript(CLEAR_DRAFT)
         ui.navigate.to(f"/job/{job_id}")
     except UnavailableDatasetsError as refusal:
         names = [
@@ -638,6 +641,17 @@ async def new_job_page() -> None:
                     ui.label(
                         "Stay near your computer. Auto-continues after 15 min without a response."
                     ).classes("text-xs text-orange-700 ml-12")
+
+        if user_id is not None:
+            keep_job_draft(
+                user_id,
+                {
+                    "question": research_question,
+                    "iterations": max_iterations,
+                    "hypotheses": use_hypotheses,
+                    "coinvestigate": coinvestigate_mode,
+                },
+            )
 
         with ui.row().classes("w-full justify-end"):
 

@@ -3,6 +3,7 @@
 from nicegui import app, ui
 
 from openscientist.webapp_components.components.common import OPENSCIENTIST_DOCS_URL
+from openscientist.webapp_components.utils.job_draft import CLEAR_DRAFT
 
 
 def _inject_navigation_responsive_css() -> None:
@@ -62,7 +63,7 @@ def sign_out() -> None:
     """Sign out with a same-origin POST, then land on the login page."""
     ui.run_javascript(
         "fetch('/auth/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, "
-        "body: '{}'}).then(() => { window.location.assign('/login'); });"
+        f"body: '{{}}'}}).then(() => {{ {CLEAR_DRAFT} window.location.assign('/login'); }});"
     )
 
 
