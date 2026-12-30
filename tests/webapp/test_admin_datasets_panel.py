@@ -126,7 +126,7 @@ async def _panel(admin: tuple[UUID, str]) -> AsyncIterator[SimulatedBrowser]:
     async with user_simulation(root=render_datasets_panel) as browser:
         browser.http_client.cookies.set("session_token", admin[1])
         await browser.open("/")
-        await browser.should_see("Register dataset", retries=50)
+        await browser.should_see(kind=ui.button, marker="open-register", retries=50)
         yield browser
 
 
@@ -173,8 +173,8 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
     async with user_simulation(root=render_datasets_panel) as browser:
         browser.http_client.cookies.set("session_token", admin[1])
         await browser.open("/")
-        await browser.should_see("Register dataset", retries=50)
-        browser.find(kind=ui.button, content="Register dataset").click()
+        await browser.should_see(kind=ui.button, marker="open-register", retries=50)
+        browser.find(kind=ui.button, marker="open-register").click()
         await browser.should_see("Register Dataset", retries=50)
         directory = await _measured_directory(browser, source)
         assert (directory["size"], directory["files"]) == ("4.0 MB", 7)
@@ -301,7 +301,7 @@ async def test_registering_refuses_a_missing_directory_and_a_bad_path_name(
     admin: tuple[UUID, str], source: str, test_engine: AsyncEngine
 ) -> None:
     async with _panel(admin) as browser:
-        browser.find(kind=ui.button, content="Register dataset").click()
+        browser.find(kind=ui.button, marker="open-register").click()
         await browser.should_see("Register Dataset", retries=50)
         browser.find(marker="register-dataset").click()
         await browser.should_see("Pick a directory", retries=50)
@@ -345,7 +345,7 @@ async def test_no_dialog_opens_without_a_readable_dataset_source(
 
     monkeypatch.setattr(datasets_panel, "_dataset_sources", dataset_sources)
     async with _panel(admin) as browser:
-        browser.find(kind=ui.button, content="Register dataset").click()
+        browser.find(kind=ui.button, marker="open-register").click()
         await browser.should_see(told, retries=50)
         await browser.should_not_see("Register Dataset")
 
@@ -364,7 +364,7 @@ async def test_a_directory_that_cannot_be_measured_is_shown_so_and_not_registere
     monkeypatch.setattr(datasets_panel, "_dataset_sources", lambda: (True, [broken, gone]))
     monkeypatch.setattr(datasets_panel, "_measure", measure)
     async with _panel(admin) as browser:
-        browser.find(kind=ui.button, content="Register dataset").click()
+        browser.find(kind=ui.button, marker="open-register").click()
         directories = [
             await _measured_directory(browser, gone),
             await _measured_directory(browser, broken),
@@ -437,7 +437,7 @@ async def test_the_picker_lists_at_once_walks_two_directories_at_a_time_and_stop
     monkeypatch.setattr(datasets_panel, "_measure", walks.measure)
     try:
         async with _panel(admin) as browser:
-            browser.find(kind=ui.button, content="Register dataset").click()
+            browser.find(kind=ui.button, marker="open-register").click()
             rows = await _rows_once(browser, "dataset-directories", lambda rows: len(rows) == 10)
             assert {row["size"] for row in rows} == {"measuring…"}
             await _until(lambda: walks.walking == 2, "two walks started")
@@ -463,7 +463,7 @@ async def test_cancelling_while_the_directory_is_measured_registers_nothing(
     monkeypatch.setattr(datasets_panel, "_measure", walks.measure)
     try:
         async with _panel(admin) as browser:
-            browser.find(kind=ui.button, content="Register dataset").click()
+            browser.find(kind=ui.button, marker="open-register").click()
             directory = await _measured_directory(browser, key)
             browser.find(kind=ui.table, marker="dataset-directories").trigger(
                 "selection", {"added": True, "rows": [directory], "keys": [key]}

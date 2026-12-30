@@ -20,7 +20,8 @@ from openscientist.database.session import get_admin_session, get_session_ctx
 from openscientist.webapp_components.components.common import (
     format_relative_time,
     render_dialog_actions,
-    render_field_row,
+    render_search_action,
+    render_search_actions,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
@@ -381,12 +382,14 @@ def _search_placeholder(is_admin: bool) -> str:
 
 def _make_create_key_handler(
     *,
+    dialog: ui.dialog,
     key_name_input: ui.input,
     user_id: str,
     load_keys: Callable[[], Awaitable[None]],
 ) -> Callable[[], Awaitable[None]]:
-    """Build create-key callback bound to page state."""
+    """Build create-key callback bound to page state, closing ``dialog`` once a key exists."""
 
+    @in_page_client
     async def create_key() -> None:
         key_name = _normalize_key_name(key_name_input.value)
         error = _validate_key_name(key_name)
@@ -402,11 +405,41 @@ def _make_create_key_handler(
             logger.error("Failed to create API key: %s", exc, exc_info=True)
             ui.notify("Failed to create key. Please try again.", type="negative")
             return
-        await _show_key_created_dialog(full_key)
+        dialog.close()
         key_name_input.value = ""
+        await _show_key_created_dialog(full_key)
         await load_keys()
 
     return create_key
+
+
+def _create_key_dialog(user_id: str, load_keys: Callable[[], Awaitable[None]]) -> ui.dialog:
+    """The closed dialog naming and creating an API key."""
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        ui.label("Create API Key").classes("text-lg font-bold")
+        key_name_input = (
+            ui.input(
+                label="Key Name",
+                placeholder="e.g., my-script, ci-pipeline",
+                validation={
+                    "Required": lambda value: bool(value and value.strip()),
+                    "Max 100 characters": lambda value: len(value) <= 100 if value else True,
+                },
+            )
+            .props("outlined dense autofocus")
+            .classes("w-full")
+        )
+        render_dialog_actions(
+            on_confirm=_make_create_key_handler(
+                dialog=dialog,
+                key_name_input=key_name_input,
+                user_id=user_id,
+                load_keys=load_keys,
+            ),
+            on_cancel=dialog.close,
+            confirm_label="Create",
+        ).mark("create-key")
+    return dialog
 
 
 @ui.page("/api-keys")
@@ -431,24 +464,11 @@ async def api_keys_page() -> None:
                 "or try the interactive [Swagger UI](/api-docs) and [ReDoc](/api-redoc)."
             ).classes("m-0")
 
-        with ui.card().classes("w-full"):
-            ui.label("Create New API Key").classes("text-lg font-bold mb-2")
-            with render_field_row():
-                key_name_input = ui.input(
-                    label="Key Name",
-                    placeholder="e.g., my-script, ci-pipeline",
-                    validation={
-                        "Required": lambda value: bool(value and value.strip()),
-                        "Max 100 characters": lambda value: len(value) <= 100 if value else True,
-                    },
-                ).classes("flex-grow")
-                key_name_input.props("outlined dense")
-                create_key = _make_create_key_handler(
-                    key_name_input=key_name_input,
-                    user_id=user_id,
-                    load_keys=lambda: keys.show_first_page(),
-                )
-                ui.button("Create Key", icon="add", on_click=create_key).props("color=primary")
+        create_dialog = _create_key_dialog(user_id, lambda: keys.show_first_page())
+        with render_search_actions() as actions:
+            render_search_action(
+                "open-create-key", "add", "primary", "Create an API key", create_dialog.open
+            )
 
         async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
             return await _api_key_page(
@@ -478,6 +498,7 @@ async def api_keys_page() -> None:
             error_message="Failed to load API keys. Check server logs.",
             setup=partial(_setup_api_keys_table, on_revoke=handle_revoke),
             sort=_NEWEST_FIRST,
+            beside_search=actions,
         )
 
         # NiceGUI sends an async page once it returns, so loading here puts

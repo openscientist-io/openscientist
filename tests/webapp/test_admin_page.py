@@ -441,9 +441,11 @@ async def test_a_double_click_creates_exactly_one_review_token(
     assert len(rows) == 1
     assert rows[0].created_by_id == admin.id
     assert button.enabled is True
-    dialogs = [e for e in client.layout.descendants() if isinstance(e, ui.dialog)]
-    assert len(dialogs) == 1
-    assert dialogs[0]._props.get("persistent") is True
+    create_dialog = next(e for e in button.ancestors() if isinstance(e, ui.dialog))
+    [created] = [e for e in client.layout.descendants() if isinstance(e, ui.dialog) and e.value]
+    assert created._props.get("persistent") is True
+    # A dialog inside a closed one never shows.
+    assert create_dialog not in created.ancestors()
 
 
 @pytest.mark.asyncio
