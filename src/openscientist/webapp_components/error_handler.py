@@ -332,7 +332,9 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         message = "OpenScientist could not start due to missing or incorrect configuration. This typically requires administrator intervention to resolve."
     elif category == CATEGORY_PROVIDER:
         title = "Cloud Provider Error"
-        message = "There was an issue with your cloud provider (authentication, billing, or quotas). Check the billing page or contact your administrator."
+        message = (
+            "There was an issue with your cloud provider (authentication, billing, or quotas)."
+        )
     elif category == CATEGORY_RUNTIME:
         title = "Runtime Error"
         message = "OpenScientist encountered an error during execution. This may be temporary - try running the job again."
