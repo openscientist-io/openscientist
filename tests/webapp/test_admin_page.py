@@ -26,7 +26,11 @@ from openscientist.database.models import (
 )
 from openscientist.database.models.session import hash_session_token
 from openscientist.job_container.launcher_client import ContainerEntry, StatsResponse
-from openscientist.webapp_components.pages.admin import admin_page, render_containers_panel
+from openscientist.webapp_components.pages.admin import (
+    admin_page,
+    render_containers_panel,
+    render_review_tokens_panel,
+)
 from openscientist.webapp_components.utils import container_dashboard
 from openscientist.webapp_components.utils.container_dashboard import (
     ContainerInfo,
@@ -35,7 +39,14 @@ from openscientist.webapp_components.utils.container_dashboard import (
 )
 from openscientist.webapp_components.utils.permissions import AdminAccess
 from tests.db_outage import Forwarder
-from tests.webapp.conftest import OpenPage, ServedPage, WireMessage, drain_outbox, fire_click_twice
+from tests.webapp.conftest import (
+    OpenPage,
+    ServedPage,
+    WireMessage,
+    drain_outbox,
+    fire_click_twice,
+    fire_clicks,
+)
 
 
 @pytest_asyncio.fixture
@@ -401,6 +412,59 @@ async def test_a_signout_before_the_deferred_containers_render_renders_nothing(
     assert _timers_with_interval(client, 3.0) == []
 
 
+def _token_dialog(client: Client) -> tuple[ui.input, ui.button, ui.dialog]:
+    """The label field, the Create button and the dialog holding both."""
+    page = list(client.layout.descendants())
+    label = next(e for e in page if isinstance(e, ui.input) and e.label == "Reviewer Label")
+    create = next(e for e in page if isinstance(e, ui.button) and e.text == "Create")
+    return label, create, next(e for e in create.ancestors() if isinstance(e, ui.dialog))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "signed_out", "notice"),
+    [
+        ("   ", False, "Reviewer label is required"),
+        ("Signed out reviewer", True, "You must be signed in"),
+        # PostgreSQL stores no NUL in text, so the insert itself fails.
+        ("Unstorable\x00reviewer", False, "Failed to create token. Please try again."),
+    ],
+    ids=["blank label", "signed out", "failed insert"],
+)
+async def test_a_refused_review_token_keeps_the_dialog_open_with_its_label(
+    label: str,
+    signed_out: bool,
+    notice: str,
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    signed_in_admin: tuple[User, str],
+    signed_in_page: OpenPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal says why, creates nothing and leaves the admin where they
+    were, able to correct the label and try again."""
+    admin, token = signed_in_admin
+    client = await signed_in_page(token, render_review_tokens_panel)
+    label_input, button, dialog = _token_dialog(client)
+    dialog.open()
+    label_input.value = label
+    if signed_out:
+        with client:
+            app.storage.user.clear()
+
+    await fire_clicks(button, client, monkeypatch)
+
+    notices = [data["message"] for _, kind, data in client.outbox.messages if kind == "notify"]
+    assert notices == [notice]
+    async with AsyncSession(test_engine) as db:
+        created = await db.scalars(select(ReviewToken).where(ReviewToken.created_by_id == admin.id))
+        assert created.all() == []
+    shown = [e for e in client.layout.descendants() if isinstance(e, ui.dialog) and e.value]
+    assert shown == [dialog]
+    assert label_input.value == label
+    assert button.enabled is True
+
+
 @pytest.mark.asyncio
 async def test_a_double_click_creates_exactly_one_review_token(
     database: Forwarder,
@@ -411,24 +475,11 @@ async def test_a_double_click_creates_exactly_one_review_token(
 ) -> None:
     """Two clicks racing on the event loop commit exactly one review token
     and re-enable the Create button when the first call finishes."""
-    from openscientist.webapp_components.pages import admin as admin_module
-
     admin, token = signed_in_admin
     label = f"Double click {uuid4().hex}"
-
-    async def build() -> None:
-        await admin_module.render_review_tokens_panel()
-
-    client = await signed_in_page(token, build)
-    label_input = next(
-        e
-        for e in client.layout.descendants()
-        if isinstance(e, ui.input) and e.label == "Reviewer Label"
-    )
+    client = await signed_in_page(token, render_review_tokens_panel)
+    label_input, button, create_dialog = _token_dialog(client)
     label_input.value = label
-    button = next(
-        e for e in client.layout.descendants() if isinstance(e, ui.button) and e.text == "Create"
-    )
 
     await fire_click_twice(button, client, monkeypatch)
 
@@ -441,7 +492,6 @@ async def test_a_double_click_creates_exactly_one_review_token(
     assert len(rows) == 1
     assert rows[0].created_by_id == admin.id
     assert button.enabled is True
-    create_dialog = next(e for e in button.ancestors() if isinstance(e, ui.dialog))
     [created] = [e for e in client.layout.descendants() if isinstance(e, ui.dialog) and e.value]
     assert created._props.get("persistent") is True
     # A dialog inside a closed one never shows.
