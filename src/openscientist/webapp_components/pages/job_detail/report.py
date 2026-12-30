@@ -2,12 +2,9 @@
 
 import asyncio
 import logging
-import re
 from pathlib import Path
 
-from markdown import Markdown  # type: ignore[import-untyped]
 from nicegui import ui
-from nicegui.elements.markdown import prepare_content
 from nicegui.elements.tabs import Tab, TabPanel
 from nicegui.events import ValueChangeEventArguments
 
@@ -16,28 +13,15 @@ from openscientist.auth import is_current_user_admin
 from openscientist.job.types import JobStatus
 from openscientist.job_files import (
     job_file_exists,
-    read_job_file_text,
     try_open_job_file,
 )
 from openscientist.report.download import report_source_available
-from openscientist.report.md_figure_ext import FigureExtension
-from openscientist.report.processor import resolve_figure_tags
-from openscientist.webapp_components.components.agent_markdown import render_agent_markdown
-from openscientist.webapp_components.components.badges import transform_pmid_references
+from openscientist.report.renderer import render_report_html
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.pages.job_detail.common import _JobDetailContext
 from openscientist.webapp_components.utils.permissions import admin_access
 
 logger = logging.getLogger(__name__)
-
-#: Sizes for a report shown as a section of the page, whose markdown NiceGUI
-#: otherwise sizes as a page of its own.
-_REPORT_MARKDOWN_CLASSES = (
-    "w-full [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_:is(h4,h5,h6)]:text-base "
-    "[&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold "
-    "[&_figure]:my-6 [&_figure]:mx-0 [&_figure]:text-center [&_figure_img]:mx-auto "
-    "[&_figcaption]:mt-2 [&_figcaption]:text-sm [&_figcaption]:text-gray-600"
-)
 
 
 def _download_artifacts_zip(job_id: str) -> None:
@@ -150,9 +134,7 @@ def _render_report_regeneration_notices(context: _JobDetailContext) -> None:
 
 
 def _report_html_available(job_dir: Path) -> bool:
-    """Whether the report route can serve the job's HTML report, which it
-    refuses when the file exceeds the size cap, so a too large file falls
-    back to the markdown view rather than a frame that 404s."""
+    """Whether the job saved an HTML report of a size the web serves."""
     job_file = try_open_job_file(
         job_dir, "final_report.html", max_size=MAX_ARTIFACT_FILE_SIZE_BYTES
     )
@@ -162,116 +144,83 @@ def _report_html_available(job_dir: Path) -> bool:
     return True
 
 
-def _render_report_html_iframe(job_dir: Path, tabs: ui.tabs, report_tab: ui.tab) -> None:
-    """Render HTML report in an iframe to avoid CSS leakage.
-
-    The frame stays in the page across tab switches, so it gets its source
-    when the Report tab first opens and keeps it, and a page that never shows
-    the report never has the route render it.
-    """
-    if not _report_html_available(job_dir):
-        return
-    frame = (
+def _report_frame() -> ui.element:
+    """An iframe for the report, which keeps its CSS from leaking into the page."""
+    return (
         ui.element("iframe")
         .props('frameborder="0"')
         .style("width: 100%; height: 80vh; border: 1px solid #ddd; border-radius: 8px;")
     )
 
+
+def _load_report(frame: ui.element, job_dir: Path) -> None:
+    frame.props(f'src="/web/jobs/{job_dir.name}/report.html"')
+
+
+def _render_report_html_iframe(job_dir: Path, tabs: ui.tabs, report_tab: ui.tab) -> None:
+    """Frame the report of a job that saved its HTML.
+
+    The frame stays in the page across tab switches, so it gets its source
+    when the Report tab first opens and keeps it, and a page that never shows
+    the report never has the route render it.
+    """
+    frame = _report_frame()
+
     def _load_on_first_visit(e: ValueChangeEventArguments[str | Tab | TabPanel | None]) -> None:
         if e.value == report_tab.props["name"] and "src" not in frame.props:
-            frame.props(f'src="/web/jobs/{job_dir.name}/report.html"')
+            _load_report(frame, job_dir)
 
     tabs.on_value_change(_load_on_first_visit)
 
 
-def _show_figures(markdown: str, job_dir: Path) -> str:
-    """The report's markdown with its figure codes replaced by the figures,
-    linked to the route that serves the job's files."""
-    figures = Markdown(
-        extensions=[
-            FigureExtension(
-                provenance_dir=str(job_dir / "provenance"),
-                files_url=f"/web/jobs/{job_dir.name}/files/",
-            )
-        ]
-    )
-    return resolve_figure_tags(markdown, figures.convert)
+def _report_renders(job_dir: Path) -> bool:
+    try:
+        render_report_html(job_dir / "final_report.md", job_dir)
+    except Exception:
+        logger.warning("The report of job %s cannot be rendered", job_dir.name, exc_info=True)
+        return False
+    return True
 
 
-def _transformed_report_markdown(report_path: Path) -> str | None:
-    """The report's markdown with its figures shown and PMID links transformed,
-    its HTML conversion already computed.
-
-    The conversion is the one NiceGUI's markdown element performs at creation,
-    so precomputing it warms the content cache that the element call then
-    consults, and a large report keeps the event loop free.
-    """
-    report_content = read_job_file_text(
-        report_path.parent, report_path.name, max_size=MAX_ARTIFACT_FILE_SIZE_BYTES
-    )
-    if report_content is None:
-        return None
-    # A PubMed badge is markup, which would break the figure's alt attribute.
-    content = "".join(
-        part if part.startswith("<figure") else transform_pmid_references(part)
-        for part in re.split(
-            r"(<figure\b.*?</figure>)",
-            _show_figures(report_content, report_path.parent),
-            flags=re.DOTALL,
-        )
-    )
-    prepare_content(content, extras=" ".join(ui.markdown.default_extras))
-    return content
-
-
-async def _render_report_markdown(container: ui.column, report_path: Path) -> None:
-    """Convert the markdown off the event loop and render it into ``container``.
-
-    The conversion warms NiceGUI's markdown content cache, so creating the
-    element stays cheap. A client that disconnected during the conversion is
-    skipped.
-    """
-    content = await asyncio.to_thread(_transformed_report_markdown, report_path)
-    if container.is_deleted:
-        return
-    container.clear()
-    if content is None:
-        if job_file_exists(report_path.parent, report_path.name):
-            with container:
-                ui.label("The report is too large to show.").classes("text-gray-500 italic")
-        return
-    with container:
-        render_agent_markdown(content).classes(_REPORT_MARKDOWN_CLASSES)
-
-
-def _render_lazy_markdown_report(tabs: ui.tabs, report_tab: ui.tab, report_path: Path) -> None:
-    """The markdown report view for jobs whose HTML report is missing.
-
-    The page build only places a loading state. The conversion runs when the
-    tab is first shown, so a large report cannot push the build past the
-    response deadline. Reopenings reuse the rendered report.
-    """
-    rendered = {"value": False}
+def _render_report_without_saved_html(
+    context: _JobDetailContext, tabs: ui.tabs, report_tab: ui.tab
+) -> None:
+    """Frame the report of a job that saved no HTML, or say that it cannot be
+    rendered, which nothing has established for such a job. The check runs when
+    the Report tab first opens, off the event loop."""
+    job_dir = context.job_dir
     container = ui.column().classes("w-full")
-    with container:
-        ui.label("Converting the report...").classes("text-sm text-gray-400 italic")
+    visited = False
 
-    async def _activate_report_tab(
+    async def _show_on_first_visit(
         e: ValueChangeEventArguments[str | Tab | TabPanel | None],
     ) -> None:
-        if e.value != report_tab.props["name"] or rendered["value"]:
+        nonlocal visited
+        if e.value != report_tab.props["name"] or visited:
             return
-        rendered["value"] = True
-        try:
-            await _render_report_markdown(container, report_path)
-        except BaseException:
-            rendered["value"] = False
-            raise
+        visited = True
+        renders = await asyncio.to_thread(_report_renders, job_dir)
+        if container.is_deleted:
+            return
+        with container:
+            if renders:
+                _load_report(_report_frame(), job_dir)
+                return
+            _render_report_problem(
+                context,
+                title="This report cannot be shown",
+                reason="The page could not be made from the report's Markdown.",
+            )
+            ui.button(
+                "Download Markdown",
+                on_click=lambda: ui.download(f"/web/jobs/{job_dir.name}/files/final_report.md"),
+                icon="description",
+            ).props("color=primary outline").classes("self-end")
 
-    tabs.on_value_change(_activate_report_tab)
+    tabs.on_value_change(_show_on_first_visit)
 
 
-def _missing_report_next_step(context: _JobDetailContext) -> str:
+def _regeneration_step(context: _JobDetailContext) -> str:
     if _can_regenerate_report(context):
         return "You can regenerate the report from them."
     if context.is_owner:
@@ -282,19 +231,27 @@ def _missing_report_next_step(context: _JobDetailContext) -> str:
     return "An administrator with access to this job can regenerate the report from them."
 
 
+def _render_report_problem(context: _JobDetailContext, *, title: str, reason: str) -> None:
+    render_alert_banner(
+        title=title,
+        message=(
+            f"{reason} The findings are still in the Research Log tab. "
+            f"{_regeneration_step(context)}"
+        ),
+        severity="error",
+        inset=False,
+    )
+
+
 def _render_missing_report_state(context: _JobDetailContext) -> None:
     if context.job_info.status == JobStatus.GENERATING_REPORT:
         ui.label("Report is being generated...").classes("text-gray-500 italic")
         return
     if context.job_info.status is JobStatus.COMPLETED:
-        render_alert_banner(
+        _render_report_problem(
+            context,
             title="This job has no report",
-            message=(
-                "The job completed, but its report file is missing. The findings are still in "
-                f"the Research Log tab. {_missing_report_next_step(context)}"
-            ),
-            severity="error",
-            inset=False,
+            reason="The job completed, but its report file is missing.",
         )
         if _can_regenerate_report(context):
             with ui.row().classes("w-full justify-end"):
@@ -315,12 +272,19 @@ def _render_report_tab(context: _JobDetailContext, tabs: ui.tabs, report_tab: ui
 
     if job_file_exists(context.job_dir, report_path.name):
         _render_report_actions(context)
-        # Prefer HTML report (with embedded figures) over raw markdown, when
-        # the report route can serve it.
         if _report_html_available(context.job_dir):
             _render_report_html_iframe(context.job_dir, tabs, report_tab)
+        elif report_source_available(context.job_dir):
+            _render_report_without_saved_html(context, tabs, report_tab)
         else:
-            _render_lazy_markdown_report(tabs, report_tab, report_path)
+            _render_report_problem(
+                context,
+                title="This report is too large to show",
+                reason=(
+                    "The report file is over the limit of "
+                    f"{MAX_ARTIFACT_FILE_SIZE_BYTES // 2**20} MB."
+                ),
+            )
         return
 
     _render_missing_report_state(context)

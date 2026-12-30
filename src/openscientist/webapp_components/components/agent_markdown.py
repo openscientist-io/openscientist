@@ -63,8 +63,6 @@ _CLEANER = nh3.Cleaner(
         "sup",
         "a",
         "img",
-        "figure",
-        "figcaption",
         "div",
         "span",
         "svg",

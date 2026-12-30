@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, cast
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -809,22 +808,6 @@ class TestWebArtifactRoutes:
         assert _SECRET not in response.content
 
 
-class _ReportContainer:
-    """The report tab's container stand-in; the real element's constructor
-    takes its client context from the page."""
-
-    is_deleted = False
-
-    def clear(self) -> None:
-        pass
-
-    def __enter__(self) -> "_ReportContainer":
-        return self
-
-    def __exit__(self, *exc_info: object) -> Literal[False]:
-        return False
-
-
 class TestUiReportPage:
     """The NiceGUI report tab reads and writes job files in the web process."""
 
@@ -841,29 +824,13 @@ class TestUiReportPage:
         assert refused.value.status_code == 404
         assert not (job_dir / "final_report.pdf").exists()
 
-    @pytest.mark.asyncio
-    async def test_the_markdown_view_refuses_a_symlinked_report(self, tmp_path: Path) -> None:
-        job_dir = tmp_path / "jobs" / "job-1"
-        job_dir.mkdir(parents=True)
-        secret = _plant_secret(tmp_path)
-        (job_dir / "final_report.md").symlink_to(secret)
-
-        container = cast(report.ui.column, _ReportContainer())
-        with patch.object(report, "ui") as ui:
-            await report._render_report_markdown(container, job_dir / "final_report.md")
-
-        ui.markdown.assert_not_called()
-
     def test_the_report_iframe_refuses_a_symlinked_html(self, tmp_path: Path) -> None:
         job_dir = tmp_path / "jobs" / "job-1"
         job_dir.mkdir(parents=True)
         secret = _plant_secret(tmp_path)
         (job_dir / "final_report.html").symlink_to(secret)
 
-        with patch.object(report, "ui") as ui:
-            report._render_report_html_iframe(job_dir, MagicMock(), MagicMock())
-
-        ui.element.assert_not_called()
+        assert not report._report_html_available(job_dir)
 
     async def test_an_oversized_markdown_is_not_downloaded(self, tmp_path: Path) -> None:
         from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
@@ -876,26 +843,6 @@ class TestUiReportPage:
             await report_download_response(job_dir, "job-1")
         assert refused.value.status_code == 404
 
-    @pytest.mark.asyncio
-    async def test_the_markdown_view_shows_a_too_large_report(self, tmp_path: Path) -> None:
-        from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
-
-        job_dir = tmp_path / "jobs" / "job-1"
-        job_dir.mkdir(parents=True)
-        sparse_file(job_dir / "final_report.md", MAX_ARTIFACT_FILE_SIZE_BYTES * 4)
-
-        container = cast(report.ui.column, _ReportContainer())
-        with patch.object(report, "ui") as ui:
-            await report._render_report_markdown(container, job_dir / "final_report.md")
-
-        ui.markdown.assert_not_called()
-        labels = [
-            call.args[0]
-            for call in ui.label.call_args_list
-            if call.args and isinstance(call.args[0], str)
-        ]
-        assert "The report is too large to show." in labels
-
     def test_the_report_iframe_is_skipped_for_an_oversized_html(self, tmp_path: Path) -> None:
         from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
 
@@ -903,10 +850,7 @@ class TestUiReportPage:
         job_dir.mkdir(parents=True)
         sparse_file(job_dir / "final_report.html", MAX_ARTIFACT_FILE_SIZE_BYTES * 4)
 
-        with patch.object(report, "ui") as ui:
-            report._render_report_html_iframe(job_dir, MagicMock(), MagicMock())
-
-        ui.element.assert_not_called()
+        assert not report._report_html_available(job_dir)
 
 
 class TestIterationPlots:
