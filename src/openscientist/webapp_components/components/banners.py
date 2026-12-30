@@ -56,7 +56,7 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
             ui.label("How to resolve:").classes("font-bold text-red-800 mb-2")
             with ui.column().classes("gap-2 mb-4 pl-2"):
                 for step in error_info["steps"]:
-                    with ui.row().classes("gap-2 items-start"):
+                    with ui.row().classes("gap-2 items-start no-wrap"):
                         ui.label("•").classes("text-red-600 font-bold")
                         ui.label(step).classes("text-sm text-red-700")
 
