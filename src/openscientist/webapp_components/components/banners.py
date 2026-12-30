@@ -1,6 +1,5 @@
 """Error and alert banners for the web app."""
 
-import html
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,20 +16,6 @@ from openscientist.admin.approvals import (
 from openscientist.job.types import JobInfo
 from openscientist.job_files import job_file_exists
 from openscientist.webapp_components.components.common import name_icon_button, render_code
-
-
-def render_justified_text(
-    text: str,
-    text_classes: str = "text-sm text-gray-700",
-) -> None:
-    """Render text as a justified paragraph with automatic hyphenation."""
-    if not text:
-        return
-
-    ui.html(
-        f'<p class="{text_classes}" style="text-align:justify;hyphens:auto;'
-        f'text-justify:inter-word;margin:0;">{html.escape(text)}</p>'
-    )
 
 
 def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Path) -> None:

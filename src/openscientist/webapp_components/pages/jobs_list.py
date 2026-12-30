@@ -36,7 +36,6 @@ from openscientist.webapp_components.components.banners import (
     render_pending_approval_notice,
 )
 from openscientist.webapp_components.components.common import (
-    DEFAULT_LANGUAGE,
     render_permission_badge_slot,
     render_stat_badges,
 )
@@ -82,9 +81,6 @@ _JOBS_TABLE_STYLES = """
   overflow: hidden;
   white-space: normal;
   overflow-wrap: anywhere;
-  text-align: justify;
-  -webkit-hyphens: auto;
-  hyphens: auto;
   cursor: pointer;
 }
 @media (max-width: 640px) {
@@ -494,7 +490,6 @@ async def _load_shared_jobs(
 def _setup_jobs_table(table: ui.table, *, extra_slots: Mapping[str, str]) -> None:
     """The look, the slots and the view event every jobs table shares."""
     table.classes("os-jobs-table")
-    table.props(f"lang={DEFAULT_LANGUAGE}")
     table.add_slot("body-cell-job_id", render_job_id_slot())
     table.add_slot("body-cell-question", render_question_slot())
     table.add_slot("body-cell-status", render_status_cell_slot())
