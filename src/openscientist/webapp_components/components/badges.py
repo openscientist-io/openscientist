@@ -237,10 +237,6 @@ def render_text_with_pmid_links(
     if last_end < len(text):
         result_parts.append(html.escape(text[last_end:]))
 
-    if not result_parts:
-        ui.html(f'<p class="{text_classes} m-0 wrap-anywhere">{html.escape(text)}</p>')
-        return
-
     html_content = "".join(result_parts)
     ui.html(f'<p class="{text_classes} m-0 wrap-anywhere">{html_content}</p>')
 
