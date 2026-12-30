@@ -542,6 +542,7 @@ async def _show_delete_dialog(
 @require_auth
 async def jobs_page() -> None:
     """Jobs list page."""
+    ui.page_title("Jobs - OpenScientist")
     from openscientist import web_app
 
     job_manager = web_app.get_job_manager()

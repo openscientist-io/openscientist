@@ -102,6 +102,7 @@ DOCS_PAGE_CONTENT_MARKDOWN = dedent(
 @require_auth
 async def docs_page() -> None:
     """Documentation page with user guide."""
+    ui.page_title("Docs - OpenScientist")
     render_navigator(active_page="docs")
 
     with ui.column().classes("w-full max-w-4xl mx-auto mt-8 gap-4"), ui.card().classes("w-full"):
