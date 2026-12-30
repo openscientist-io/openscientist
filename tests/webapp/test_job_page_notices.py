@@ -131,3 +131,12 @@ async def test_a_failed_job_lists_only_steps_its_reader_can_take(
                 "See the Docs",
             )
         ), step
+
+
+@pytest.mark.asyncio
+async def test_a_provider_error_does_not_send_the_owner_to_the_admin_billing_tab(
+    labels_of: LabelsOf,
+) -> None:
+    labels = await labels_of(status="failed", error_message="Billing is disabled")
+    assert "Cloud Provider Error" in labels
+    assert not [text for text in labels if "billing page" in text.lower()]
