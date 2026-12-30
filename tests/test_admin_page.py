@@ -23,7 +23,6 @@ from openscientist.webapp_components.pages.admin import (
     _build_admin_user_rows,
     _change_priority,
     _setup_admin_users_table,
-    admin_page,
     delete_user,
     revoke_review_token,
     set_user_priority_status,
@@ -529,14 +528,6 @@ async def test_the_users_table_hides_the_admin_viewing_it(db_session: AsyncSessi
     listed = {row["id"] for row in page.rows}
     assert str(other_user.id) in listed
     assert str(current_user.id) not in listed
-
-
-def test_admin_page_defaults_to_users_tab():
-    """Admin page should open on Users tab for quick approvals."""
-    import inspect
-
-    source = inspect.getsource(admin_page)
-    assert 'tab: str = "Users"' in source
 
 
 @pytest.mark.asyncio

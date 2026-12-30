@@ -61,10 +61,10 @@ async def _submit_feedback_and_continue(
         return False
     if not resumed:
         ui.notify("This job is no longer waiting for feedback.", type="warning")
-        ui.navigate.to(f"/job/{job_id}")
+        ui.navigate.reload()
         return False
     ui.notify("Continuing to next iteration", type="positive")
-    ui.navigate.to(f"/job/{job_id}")
+    ui.navigate.reload()
     return True
 
 
