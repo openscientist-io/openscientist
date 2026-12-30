@@ -231,7 +231,6 @@ def _setup_orphaned_jobs_table(table: ui.table) -> None:
         "body-cell-actions",
         make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
     )
-    table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
 
     async def handle_assign(e: Any) -> None:
         await show_assign_dialog(e.args["full_id"])
@@ -1194,7 +1193,6 @@ def _setup_dashboard_job_table(table: ui.table) -> None:
     table.add_slot("body-cell-status", render_status_cell_slot())
     table.add_slot("body-cell-spend", _SPEND_SLOT)
     table.add_slot("body-cell-containers", _CONTAINER_LINES_SLOT)
-    table.on("view-job", lambda event: ui.navigate.to(f"/job/{event.args}"))
 
 
 def _setup_dashboard_orphan_table(table: ui.table) -> None:

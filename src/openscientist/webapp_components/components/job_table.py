@@ -11,21 +11,24 @@ from openscientist.webapp_components.components.common import (
 
 
 def render_job_id_slot(field_name: str = "job_id") -> str:
-    """Quasar slot template for a job ID column with clickable badges."""
+    """Quasar slot template for a job ID column, each badge a link to its job.
+
+    The badge leaves out ``data-job-id``, whose click handler would take over
+    Ctrl+click and open the job in the same tab.
+    """
     return f"""
         <q-td :props="props">
-            <span
-                class="job-id-badge"
-                :data-job-id="props.row.{field_name}"
+            <a
+                class="job-id-badge os-table-link"
+                :href="'/job/' + props.row.{field_name}"
                 :title="'View job ' + props.row.{field_name}"
                 style="display:inline-flex;align-items:center;padding:2px 8px;background-color:#f3f4f6;border:1px solid #9ca3af;border-radius:4px;text-decoration:none;color:#374151;font-size:0.8em;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-weight:500;cursor:pointer;white-space:nowrap;"
-                @click="$parent.$emit('view-job', props.row.{field_name})"
             >
                 <svg width="14" height="14" style="display:inline !important;width:14px;height:14px;min-width:14px;min-height:14px;margin-right:4px;fill:currentColor;flex-shrink:0;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
                     <path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 0h-4V4h4v2z"/>
                 </svg>
                 {{{{ props.row.{field_name}.slice(-8) }}}}
-            </span>
+            </a>
         </q-td>
     """
 
@@ -162,14 +165,14 @@ def render_question_slot() -> str:
     The cell wraps the full question and clamps it to three lines, because
     Quasar's table cells keep ``white-space: nowrap`` and a long question
     would otherwise push the table past the screen. The tooltip carries the
-    question as far as the row holds it, and clicking the question opens the
-    job the way the Job ID badge does, which the table hides on narrow screens.
+    question as far as the row holds it, and the question links to the job as
+    the Job ID badge does, which the table hides on narrow screens.
     """
     return r"""
         <q-td :props="props">
-            <span
-                class="os-jobs-question"
-                @click="$parent.$emit('view-job', props.row.job_id)"
+            <a
+                class="os-jobs-question os-table-link"
+                :href="'/job/' + props.row.job_id"
             >
                 {{ props.row.question }}
                 <q-tooltip
@@ -177,7 +180,7 @@ def render_question_slot() -> str:
                     self="bottom left"
                     max-width="420px"
                 >{{ props.row.question }}</q-tooltip>
-            </span>
+            </a>
         </q-td>
     """
 
