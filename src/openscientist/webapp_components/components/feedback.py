@@ -61,7 +61,21 @@ def render_feedback_button() -> None:
             "text-xs text-gray-500"
         )
 
+        sent = False
+
+        def open_dialog() -> None:
+            """Open the dialog on the unsent draft, or empty after a sent message.
+
+            Emptying the field while closing would not last, as in ``empty_on_open``.
+            """
+            nonlocal sent
+            if sent:
+                message_input.value = ""
+                sent = False
+            dialog.open()
+
         async def send() -> None:
+            nonlocal sent
             if not send_button.enabled:
                 return
             message = (message_input.value or "").strip()
@@ -96,7 +110,7 @@ def render_feedback_button() -> None:
                 return
             finally:
                 send_button.enable()
-            message_input.value = ""
+            sent = True
             dialog.close()
             ui.notify("Thank you, your message was sent.", type="positive")
 
@@ -104,6 +118,6 @@ def render_feedback_button() -> None:
             ui.button("Cancel", on_click=dialog.close).props("flat")
             send_button = ui.button("Send", icon="send", on_click=send).props("color=primary")
 
-    ui.button("Feedback", icon="feedback", on_click=dialog.open).props(
+    ui.button("Feedback", icon="feedback", on_click=open_dialog).props(
         "flat dense no-caps color=grey-8"
     ).tooltip("Send a message to the team")
