@@ -613,7 +613,7 @@ async def test_the_catalog_dialog_offers_each_entry_the_action_of_its_state(
 
     assert {name: (row["action"], row["status"], row["error"]) for name, row in rows.items()} == {
         "Absent": ("download", "Not downloaded", ""),
-        "Downloading": ("progress", "Downloading, 2.0 KB of 243.4 MB", ""),
+        "Downloading": ("progress", "2.0 KB of 243.4 MB", ""),
         "Failed": ("download", "Failed", "connection refused"),
         "Present": ("register", "Downloaded", ""),
         "Held": ("registered", "Registered", ""),
@@ -639,14 +639,14 @@ async def test_a_download_from_the_dialog_shows_its_progress_and_ends_registered
         await _open_catalog(browser)
         [row] = (await _catalog_rows(browser, lambda rows: len(rows) == 1)).values()
         browser.find(kind=ui.table, marker="dataset-catalog").trigger("download", row)
-        await browser.should_see(f"Downloading {entry['name']}", retries=200)
+        await _catalog_rows(browser, lambda rows: rows[entry["name"]]["action"] == "progress")
         [download] = await _downloads_of(entry["key"])
         assert (download.state, download.requested_by) == ("running", admin[0])
 
         launcher.move(entry["key"], "downloading", received_bytes=1024)
         await _catalog_rows(
             browser,
-            lambda rows: rows[entry["name"]]["status"] == "Downloading, 1.0 KB of 243.4 MB",
+            lambda rows: rows[entry["name"]]["status"] == "1.0 KB of 243.4 MB",
         )
         launcher.move(entry["key"], "present")
         await _catalog_rows(browser, lambda rows: rows[entry["name"]]["action"] == "registered")

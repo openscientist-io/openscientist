@@ -257,11 +257,16 @@ class CatalogRow:
 def _catalog_row(entry: CatalogEntry, running: bool, held: bool) -> CatalogRow:
     state = entry["state"]
     error = ""
-    if state == "present":
-        status, action = ("Registered", "registered") if held else ("Downloaded", "register")
+    if state == "present" and held:
+        status, action = "Registered", "registered"
+    elif state == "present" and running:
+        # The watcher registers a finished download on its next poll.
+        status, action = "Registering", "progress"
+    elif state == "present":
+        status, action = "Downloaded", "register"
     elif state == "downloading":
         received = format_size(entry["received_bytes"] or 0)
-        status = f"Downloading, {received} of {format_size(entry['download_bytes'])}"
+        status = f"{received} of {format_size(entry['download_bytes'])}"
         action = "progress"
     elif running:
         status, action = "Requested", "progress"

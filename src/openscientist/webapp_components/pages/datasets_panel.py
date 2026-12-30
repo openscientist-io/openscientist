@@ -714,8 +714,6 @@ async def _open_catalog_dialog(on_changed: Reload) -> None:
         except LauncherError as exc:
             logger.error("Cannot download catalog entry %s: %s", key, exc)
             ui.notify(f"Couldn't start the download of {name} ({exc.message})", type="negative")
-        else:
-            ui.notify(f"Downloading {name}", type="positive")
         await catalog.reload()
 
     async def register(event: GenericEventArguments) -> None:
