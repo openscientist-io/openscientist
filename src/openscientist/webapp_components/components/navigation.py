@@ -193,3 +193,10 @@ def render_navigator(
         )
         hamburger.style("display: none").classes("mobile-menu-btn")
         _render_desktop_navigation(nav_items, extra_buttons, active_style, inactive_style)
+        # The header grows when its buttons wrap, and toasts are placed below it.
+        ui.element("q-resize-observer").on(
+            "resize",
+            js_handler="""({ height }) => document.documentElement.style.setProperty(
+                "--os-header-height", `${height}px`
+            )""",
+        )

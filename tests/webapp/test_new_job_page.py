@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from openscientist.database.models import Job, Session, User
 from openscientist.exceptions import BudgetExceededError
 from openscientist.job.types import JobStatus
+from openscientist.webapp_components.components.common import place_toasts_below_header
 from openscientist.webapp_components.pages.new_job import _build_upload_session_id, _submit_job
 from openscientist.webapp_components.utils.session import (
     clear_uploaded_files,
@@ -467,3 +468,40 @@ async def test_starting_without_a_question_marks_the_field_until_the_user_types(
 
     async with AsyncSession(test_engine) as db:
         assert (await db.execute(select(Job).where(Job.owner_id == user.id))).first() is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_start_shows_its_toast_away_from_the_start_button(
+    signed_in_job_user: tuple[User, str],
+    test_engine: AsyncEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openscientist import web_app
+    from openscientist.job_manager import JobManager
+    from openscientist.webapp_components.pages import new_job
+
+    _, token = signed_in_job_user
+    manager = JobManager(jobs_dir=tmp_path)
+    monkeypatch.setattr(web_app, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
+    monkeypatch.setattr(ui.notify, "__kwdefaults__", ui.notify.__kwdefaults__)
+    place_toasts_below_header()
+
+    try:
+        async with user_simulation(root=new_job.new_job_page) as browser:
+            browser.http_client.cookies.set("session_token", token)
+            client = await browser.open("/")
+            await browser.should_see("Start Discovery", retries=50)
+            browser.find(ui.textarea).type("Why do corals bleach?")
+            await set_admin_settings_row(test_engine, max_iterations=1)
+            with patch.object(
+                client.outbox, "enqueue_message", wraps=client.outbox.enqueue_message
+            ) as sent:
+                browser.find(kind=ui.button, content="Start Discovery").click()
+                await browser.should_see("A job may run at most 1 iterations", retries=50)
+    finally:
+        await reset_admin_settings_row(test_engine)
+
+    [toast] = [call.args[1] for call in sent.call_args_list if call.args[0] == "notify"]
+    assert toast["position"] == "top-right"
