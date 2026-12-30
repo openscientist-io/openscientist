@@ -16,6 +16,7 @@ from openscientist.admin.approvals import (
 )
 from openscientist.job.types import JobInfo
 from openscientist.job_files import job_file_exists
+from openscientist.webapp_components.components.common import name_icon_button, render_code
 
 
 def render_justified_text(
@@ -98,15 +99,15 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
                     )
                     ui.notify("Error message copied to clipboard", type="positive")
 
-                with (
+                name_icon_button(
                     ui.button(icon="content_copy", on_click=copy_to_clipboard)
                     .props("flat dense color=primary size=sm")
-                    .classes("flex-shrink-0")
-                ):
-                    ui.tooltip("Copy to clipboard")
+                    .classes("flex-shrink-0"),
+                    "Copy to clipboard",
+                )
 
             with ui.element("div").classes("w-full overflow-x-auto"):
-                ui.code(error_info["raw"], language="text").classes(
+                render_code(error_info["raw"], language="text").classes(
                     "text-xs max-h-[300px] overflow-y-auto p-2 bg-gray-50 rounded"
                 ).style("word-break: break-word; white-space: pre-wrap; max-width: 100%;")
 

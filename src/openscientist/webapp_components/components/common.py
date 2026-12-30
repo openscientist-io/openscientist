@@ -315,6 +315,32 @@ def render_dialog_actions(
         return ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
 
 
+def name_icon_button(button: ui.button, name: str) -> None:
+    """Give an icon-only button its tooltip, which is also the name a screen
+    reader says for it."""
+    button.props["aria-label"] = name
+    with button:
+        ui.tooltip(name)
+
+
+def icon_button_template(attributes: str, name: str) -> str:
+    """An icon-only button for a Quasar slot template. ``name`` is the Vue
+    expression of both its tooltip and the name a screen reader says for it, so
+    a fixed name is quoted, as in ``"'Delete'"``."""
+    return f"""
+    <q-btn {attributes} :aria-label="{name}">
+        <q-tooltip>{{{{ {name} }}}}</q-tooltip>
+    </q-btn>
+"""
+
+
+def render_code(content: str, language: str = "python") -> ui.code:
+    """A code block whose copy button has a name for screen readers."""
+    code = ui.code(content, language=language)
+    code.copy_button.props["aria-label"] = "Copy to clipboard"
+    return code
+
+
 def make_action_button_slot(
     label: str,
     event_name: str,
@@ -324,19 +350,13 @@ def make_action_button_slot(
     """Quasar slot template for an icon-only action button whose tooltip is
     ``label``, emitting ``event_name`` with the row."""
     icon_attr = f'icon="{icon}"' if icon else ""
+    button = icon_button_template(
+        f'flat dense size="sm" color="{color}" {icon_attr} '
+        f"@click=\"$parent.$emit('{event_name}', props.row)\"",
+        f"'{label}'",
+    )
     return f"""
-<q-td :props="props">
-    <q-btn
-        flat
-        dense
-        size="sm"
-        color="{color}"
-        {icon_attr}
-        @click="$parent.$emit('{event_name}', props.row)"
-    >
-        <q-tooltip>{label}</q-tooltip>
-    </q-btn>
-</q-td>
+<q-td :props="props">{button}</q-td>
 """
 
 

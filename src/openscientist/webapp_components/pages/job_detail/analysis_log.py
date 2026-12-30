@@ -17,6 +17,7 @@ from nicegui import ui
 
 from openscientist.database.session import thread_safe_user_session
 from openscientist.knowledge_state_db import load_iteration_analysis_log
+from openscientist.webapp_components.components.common import render_code
 
 #: How much of an action's result the page shows.
 RESULT_PREVIEW_CHARS = 2000
@@ -228,15 +229,15 @@ def _render_action_details(entry: dict[str, Any], inline: str | None) -> None:
     code = entry.get("code")
     if code and "execute_code" in action_type:
         language = entry.get("language")
-        ui.code(str(code), language=language if isinstance(language, str) else "python").classes(
-            "os-action-code"
-        )
+        render_code(
+            str(code), language=language if isinstance(language, str) else "python"
+        ).classes("os-action-code")
 
     output = entry.get("output")
     if output is None or inline is not None:
         return
     output_str = str(output)
-    ui.code(
+    render_code(
         output_str[:RESULT_PREVIEW_CHARS]
         + ("..." if len(output_str) > RESULT_PREVIEW_CHARS else ""),
         language="text",

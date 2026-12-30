@@ -14,6 +14,7 @@ from openscientist.database.session import get_session_ctx
 from openscientist.ntfy import ensure_user_has_topic, get_subscription_url, send_notification
 from openscientist.settings import get_settings
 from openscientist.webapp_components.components.badges import render_job_id_badge
+from openscientist.webapp_components.components.common import name_icon_button
 from openscientist.webapp_components.utils.client_guard import in_page_client
 
 logger = logging.getLogger(__name__)
@@ -66,8 +67,9 @@ def _render_ntfy_topic_details(ntfy_topic: str) -> None:
         with ui.row().classes("items-center gap-2 mt-2"):
             topic_input = ui.input(value=ntfy_topic, label="Your topic").classes("flex-grow")
             topic_input.props("readonly outlined dense")
-            ui.button(icon="content_copy", on_click=copy_topic).props("flat round").tooltip(
-                "Copy topic"
+            name_icon_button(
+                ui.button(icon="content_copy", on_click=copy_topic).props("flat round"),
+                "Copy topic",
             )
 
 

@@ -28,6 +28,7 @@ from openscientist.webapp_components.components.badges import (
     render_text_with_pmid_links,
 )
 from openscientist.webapp_components.components.banners import render_justified_text
+from openscientist.webapp_components.components.common import render_code
 from openscientist.webapp_components.pages.job_detail.analysis_log import (
     _ActionsState,
     _ensure_show_more,
@@ -220,7 +221,7 @@ def _render_iteration_plots(iter_provenance_dir: Path, iter_num: int) -> None:
                 plot_code = metadata.get("code")
                 if plot_code:
                     with ui.expansion("View code", icon="code").classes("w-full mt-1"):
-                        ui.code(plot_code, language="python").classes("text-xs")
+                        render_code(plot_code, language="python").classes("text-xs")
 
 
 def _matching_papers(iter_ks_data: dict[str, Any], query: str, iter_num: int) -> list[Any]:

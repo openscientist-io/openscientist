@@ -156,6 +156,10 @@ Every table has the search box from `render_table_search` in `openscientist.weba
 
 Actions on a table, such as creating a row, are icon buttons at the right end of the search box's row, never labelled buttons or a form above it. Render each with `render_search_action`, or `CountedAction` when it acts on a number of rows, inside `render_search_actions()`, and pass that row to `PagedTable` as `beside_search`. Fields the action needs go in a dialog the button opens.
 
+### Icon Buttons
+
+A button showing only an icon needs a name for screen readers, which is its tooltip's text. `name_icon_button(button, name)` from `openscientist.webapp_components.components.common` sets both, and `icon_button_template(attributes, name)` writes such a button for a Quasar slot template. Show code with `render_code` from the same module instead of `ui.code`, whose copy button has no name.
+
 ### Field Rows
 
 Fields and the buttons acting on them sit in `render_field_row()` from `openscientist.webapp_components.components.common`, with every field `outlined dense`. The row lines its children up with the top of the field boxes and gives its buttons the field height, so the space a field with `validation` keeps for its message never pushes a button down. Never align such a row with `items-end` or `items-center`.

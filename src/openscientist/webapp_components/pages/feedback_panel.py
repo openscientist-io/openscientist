@@ -25,6 +25,7 @@ from openscientist.database.search import contains
 from openscientist.webapp_components.components.common import (
     CountedAction,
     format_relative_time,
+    icon_button_template,
     render_dialog_actions,
     render_search_actions,
 )
@@ -265,17 +266,22 @@ _MESSAGE_SLOT = r"""
 </q-td>
 """
 
-_FEEDBACK_ACTIONS_SLOT = r"""
+_TOGGLE_READ_BUTTON = icon_button_template(
+    """flat dense round :icon="props.row.unread ? 'mark_email_read' : 'mark_email_unread'"
+       @click="$parent.$emit('toggle-read', props.row)" """,
+    "props.row.unread ? 'Mark as read' : 'Mark as unread'",
+)
+
+_DELETE_FEEDBACK_BUTTON = icon_button_template(
+    'flat dense round color="negative" icon="delete" '
+    "@click=\"$parent.$emit('delete-feedback', props.row)\"",
+    "'Delete'",
+)
+
+_FEEDBACK_ACTIONS_SLOT = f"""
 <q-td :props="props" class="align-top">
   <div class="row no-wrap q-gutter-x-xs justify-end">
-    <q-btn flat dense round :icon="props.row.unread ? 'mark_email_read' : 'mark_email_unread'"
-           @click="$parent.$emit('toggle-read', props.row)">
-      <q-tooltip>{{ props.row.unread ? 'Mark as read' : 'Mark as unread' }}</q-tooltip>
-    </q-btn>
-    <q-btn flat dense round color="negative" icon="delete"
-           @click="$parent.$emit('delete-feedback', props.row)">
-      <q-tooltip>Delete</q-tooltip>
-    </q-btn>
+    {_TOGGLE_READ_BUTTON}{_DELETE_FEEDBACK_BUTTON}
   </div>
 </q-td>
 """

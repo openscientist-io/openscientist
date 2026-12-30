@@ -17,6 +17,7 @@ from openscientist.datasets import (
 )
 from openscientist.sizes import format_size
 from openscientist.webapp_components.components.common import (
+    render_code,
     render_error_state,
     render_not_found_state,
 )
@@ -224,5 +225,7 @@ async def dataset_detail_page(slug: str) -> None:
             "up front and reads the rest when the question needs it."
         ).classes("text-xs text-gray-600")
         ui.add_css(".os-wrapped-code pre { white-space: pre-wrap; overflow-wrap: anywhere; }")
-        ui.code(dataset_skill_document(view), language="markdown").classes("w-full os-wrapped-code")
+        render_code(dataset_skill_document(view), language="markdown").classes(
+            "w-full os-wrapped-code"
+        )
     await versions.show_first_page()

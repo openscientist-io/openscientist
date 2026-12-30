@@ -19,6 +19,7 @@ from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session, get_session_ctx
 from openscientist.webapp_components.components.common import (
     format_relative_time,
+    name_icon_button,
     render_dialog_actions,
     render_search_action,
     render_search_actions,
@@ -301,8 +302,9 @@ async def _show_key_created_dialog(full_key: str) -> None:
                 await ui.run_javascript(f"navigator.clipboard.writeText({full_key!r})")
                 ui.notify("Key copied to clipboard", type="positive")
 
-            ui.button(icon="content_copy", on_click=copy_key).props("flat color=primary").tooltip(
-                "Copy to clipboard"
+            name_icon_button(
+                ui.button(icon="content_copy", on_click=copy_key).props("flat color=primary"),
+                "Copy to clipboard",
             )
         ui.markdown(
             "Use this key in the `Authorization` header:\n\n"

@@ -189,7 +189,7 @@ def render_navigator(
     with ui.header().classes("items-center justify-between"):
         _render_navigation_brand()
         hamburger = ui.button(icon="menu", on_click=lambda: drawer.set_value(True)).props(
-            "flat color=white"
+            'flat color=white aria-label="Open navigation menu"'
         )
         hamburger.style("display: none").classes("mobile-menu-btn")
         _render_desktop_navigation(nav_items, extra_buttons, active_style, inactive_style)
