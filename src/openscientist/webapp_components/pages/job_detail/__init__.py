@@ -17,6 +17,7 @@ from openscientist.webapp_components.components.banners import (
     render_alert_banner,
     render_error_card,
 )
+from openscientist.webapp_components.components.common import render_not_found_state
 from openscientist.webapp_components.components.dialogs import (
     PreparedDialog,
     render_delete_dialog,
@@ -55,8 +56,13 @@ logger = logging.getLogger(__name__)
 
 
 def _render_job_not_found() -> None:
-    ui.label("Job not found").classes("text-h5")
-    ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs"))
+    render_navigator()
+    render_not_found_state(
+        title="Job not found",
+        message="It does not exist or you have no access to it.",
+        back_label="Back to Jobs",
+        back_url="/jobs",
+    )
 
 
 async def _load_db_job_for_user(job_id: str, user_id: str) -> JobModel | None:
