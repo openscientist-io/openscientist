@@ -316,7 +316,7 @@ async def _check_and_refresh(
     if snapshot.job.status in _reload_required_statuses():
         context.state["status"] = snapshot.job.status
         _stop_status_poll(stats_timer_holder)
-        ui.navigate.to(f"/job/{context.job_id}")
+        ui.navigate.reload()
         return
 
     if snapshot.job.status != context.state["status"]:

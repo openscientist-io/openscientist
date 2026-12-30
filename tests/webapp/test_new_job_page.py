@@ -381,8 +381,8 @@ async def test_the_form_refuses_more_iterations_than_the_rows_cap(
     monkeypatch: pytest.MonkeyPatch,
     script_page_between_requests: None,
 ) -> None:
-    """The iterations box stops at the admin row's cap, and a value over it is
-    refused with the cap named instead of creating a job."""
+    """A cap the admin lowers while the page is open refuses the job with the
+    new cap named."""
     from openscientist import web_app
     from openscientist.job_manager import JobManager
     from openscientist.webapp_components.pages import new_job
@@ -392,16 +392,16 @@ async def test_the_form_refuses_more_iterations_than_the_rows_cap(
     monkeypatch.setattr(manager, "_run_job", lambda job_id, run_mode="discovery": None)
     monkeypatch.setattr(web_app, "get_job_manager", lambda: manager)
     monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
-    await set_admin_settings_row(test_engine, max_iterations=4)
+    await set_admin_settings_row(test_engine, max_iterations=9)
     try:
         client = await signed_in_page(token, new_job.new_job_page)
         iterations = next(e for e in client.elements.values() if isinstance(e, ui.number))
-        assert iterations.props["max"] == 4
-        assert iterations.value == 4
+        assert iterations.props["max"] == 9
+        assert iterations.value == 9
+        await set_admin_settings_row(test_engine, max_iterations=4)
 
         question = next(e for e in client.elements.values() if isinstance(e, ui.textarea))
         question.value = "Why do corals bleach when the water warms?"
-        iterations.value = 9
         switches = [e for e in client.elements.values() if isinstance(e, ui.switch)]
         with client, patch.object(ui, "notify") as notify:
             await _submit_job(
@@ -419,6 +419,74 @@ async def test_the_form_refuses_more_iterations_than_the_rows_cap(
         notify.call_args.args[0] == "A job may run at most 4 iterations, and this one asks for 9."
     )
     assert notify.call_args.kwargs["type"] == "negative"
+    async with AsyncSession(test_engine) as db:
+        assert (await db.execute(select(Job).where(Job.owner_id == user.id))).first() is None
+
+
+@pytest.mark.parametrize(
+    ("typed", "iterations", "question_error", "iterations_error"),
+    [
+        ("short", 10, "Too short", None),
+        ("  short      ", 10, "Too short", None),
+        ("Why do corals bleach?", 99, None, "At most 20"),
+        ("Why do corals bleach?", 1, None, "At least 2"),
+        ("Why do corals bleach?", 3.5, None, "No decimals"),
+        ("Why do corals bleach?", None, None, "Enter a number"),
+        ("short", 99, "Too short", "At most 20"),
+    ],
+)
+async def test_starting_with_a_field_error_focuses_the_first_one_and_keeps_what_was_typed(
+    test_engine: AsyncEngine,
+    database: Forwarder,
+    signed_in_job_user: tuple[User, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typed: str,
+    iterations: float | None,
+    question_error: str | None,
+    iterations_error: str | None,
+) -> None:
+    from openscientist import web_app
+    from openscientist.job_manager import JobManager
+    from openscientist.webapp_components.pages import new_job
+
+    user, token = signed_in_job_user
+    manager = JobManager(jobs_dir=tmp_path)
+    monkeypatch.setattr(manager, "_run_job", lambda job_id, run_mode="discovery": None)
+    monkeypatch.setattr(web_app, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
+    await set_admin_settings_row(test_engine, max_iterations=20)
+    try:
+        async with user_simulation(root=new_job.new_job_page) as browser:
+            browser.http_client.cookies.set("session_token", token)
+            await browser.open("/")
+            await browser.should_see("Start Discovery", retries=50)
+            [question] = browser.find(ui.textarea).elements
+            [number] = browser.find(ui.number).elements
+            browser.find(ui.textarea).type(typed)
+            number.value = iterations
+            assert number.error is None
+            browser.find(ui.number).trigger("blur")
+            assert number.error == iterations_error
+
+            focused: list[ui.element] = []
+            for field in (question, number):
+                monkeypatch.setattr(
+                    field, "run_method", lambda name, *_, field=field: focused.append(field)
+                )
+            browser.find(kind=ui.button, content="Start Discovery").click()
+            for _ in range(50):
+                if focused or browser.notify.messages:
+                    break
+                await asyncio.sleep(0.1)
+
+            assert focused == [question if question_error else number]
+            assert (question.error, number.error) == (question_error, iterations_error)
+            assert (question.value, number.value) == (typed, iterations)
+            assert browser.notify.messages == []
+    finally:
+        await reset_admin_settings_row(test_engine)
+
     async with AsyncSession(test_engine) as db:
         assert (await db.execute(select(Job).where(Job.owner_id == user.id))).first() is None
 

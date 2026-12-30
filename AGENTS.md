@@ -156,6 +156,10 @@ Every table has the search box from `render_table_search` in `openscientist.weba
 
 Actions on a table, such as creating a row, are icon buttons at the right end of the search box's row, never labelled buttons or a form above it. Render each with `render_search_action`, or `CountedAction` when it acts on a number of rows, inside `render_search_actions()`, and pass that row to `PagedTable` as `beside_search`. Fields the action needs go in a dialog the button opens.
 
+### State in the Address
+
+Tabs and searches a reload, Back or a shared link should return to are kept in the query string with `PageAddress` from `openscientist.webapp_components.utils.address`. Select the default tab, then call `keep_open_tab(tabs)`. A `PagedTable` takes `search=address.get(name)` and `on_search=partial(address.set, name)`. To show such a page again, use `ui.navigate.reload()`, since navigating to its bare path drops the state.
+
 ### Icon Buttons
 
 A button showing only an icon needs a name for screen readers, which is its tooltip's text. `name_icon_button(button, name)` from `openscientist.webapp_components.components.common` sets both, and `icon_button_template(attributes, name)` writes such a button for a Quasar slot template. Show code with `render_code` from the same module instead of `ui.code`, whose copy button has no name.
@@ -170,7 +174,7 @@ A dialog that is built once and opened again calls `empty_on_open(dialog, field)
 
 ### Agent Markdown
 
-Render any markdown written by the agent or an LLM (chat replies, reports) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.
+Render any markdown written by the agent or an LLM (such as chat replies) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.
 
 ### Adding New Components
 

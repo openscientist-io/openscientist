@@ -786,21 +786,21 @@ async def test_a_completed_status_stops_the_poll_and_reloads_the_page(
     test_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A move to completed stops the poll and navigates to the job, where the
-    page is rebuilt for the finished state."""
+    """A move to completed stops the poll and reloads the page, which is
+    rebuilt for the finished state."""
     job = running_job
     client = await _build(served_page, job)
     client.tab_id = "wire-test-socket"
     await drain_outbox(client)
     timer = _timer(client)
 
-    navigated: list[str] = []
-    monkeypatch.setattr(ui.navigate, "to", lambda url: navigated.append(str(url)))
+    reloads: list[None] = []
+    monkeypatch.setattr(ui.navigate, "reload", lambda: reloads.append(None))
 
     await _update_job(test_engine, job["job_id"], status="completed")
     await _tick(client, timer, wire_recorder)
 
-    assert navigated == [f"/job/{job['job_id']}"]
+    assert len(reloads) == 1
     assert timer.active is False
 
 

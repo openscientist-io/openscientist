@@ -163,10 +163,6 @@ async def _load_categories(user_id: UUID) -> list[str]:
 def _setup_skills_table(table: ui.table) -> None:
     table.add_slot("body-cell-name", render_skill_name_slot())
     table.add_slot("body-cell-category", _CATEGORY_SLOT)
-    table.on(
-        "view-skill",
-        lambda e: ui.navigate.to(f"/skill/{e.args['category']}/{e.args['slug']}"),
-    )
 
 
 @ui.page("/skills")

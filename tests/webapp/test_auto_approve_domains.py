@@ -127,11 +127,6 @@ async def test_an_admin_adds_and_removes_domains_each_saved_at_once(
         _add(browser, "Uni.Example")
         await _domains_once(browser, ["uni.example"])
         await browser.should_not_see("No domain is approved")
-        entry = browser.find(kind=ui.input, marker="domain-input").elements.pop()
-        deadline = time.monotonic() + 5
-        while entry.value != "":
-            assert time.monotonic() < deadline, f"the input still holds {entry.value!r}"
-            await asyncio.sleep(0.02)
 
         _add(browser, "lab.uni.example")
         await _domains_once(browser, ["lab.uni.example", "uni.example"])
@@ -147,6 +142,38 @@ async def test_an_admin_adds_and_removes_domains_each_saved_at_once(
         ("uni.example", "lab.uni.example, uni.example"),
         ("lab.uni.example, uni.example", "lab.uni.example"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_domain_dialog_always_opens_empty(signed_in_admin: tuple[UUID, str]) -> None:
+    admin, token = signed_in_admin
+    async with user_simulation(root=_settings_tab(admin)) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        await browser.should_see("No domain is approved", retries=50)
+        opener = browser.find(marker="open-add-domain")
+        opener.click()
+        entry = browser.find(kind=ui.input, marker="domain-input").elements.pop()
+        dialog = next(e for e in entry.ancestors() if isinstance(e, ui.dialog))
+
+        entry.set_value("not a domain")
+        browser.find(marker="add-domain").click()
+        await browser.should_see("is not an email domain", retries=50)
+        assert (dialog.value, entry.value) == (True, "not a domain")
+        dialog.set_value(False)
+        opener.click()
+        assert entry.value == ""
+
+        entry.set_value("uni.example")
+        browser.find(marker="add-domain").click()
+        await browser.should_see("Approved uni.example", retries=50)
+        assert not dialog.value
+        assert browser.client is not None
+        # The browser keeps the added domain until an update after the closing replaces it.
+        browser.client.outbox.updates.clear()
+        opener.click()
+        assert entry.id in browser.client.outbox.updates
+        assert entry.value == ""
 
 
 async def _store_elsewhere(test_engine: AsyncEngine, domains: list[str]) -> None:

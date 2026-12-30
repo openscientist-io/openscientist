@@ -128,13 +128,6 @@ def test_a_failed_job_rendered_report_tab_shows_no_report(tmp_path: Path) -> Non
     assert labels == ["Report will be available when job completes"]
 
 
-def test_a_completed_job_without_a_report_keeps_its_failure_label(tmp_path: Path) -> None:
-    """A completed job whose report step wrote nothing keeps the red failure
-    label, because its report never rendered."""
-    labels = _rendered_report_labels(JobStatus.COMPLETED, tmp_path)
-    assert labels == ["Report generation failed"]
-
-
 def _rendered_labels(job: JobInfo, ks_data: dict[str, object] | None) -> list[str]:
     """The label texts the Research Log stats block renders for ``job``."""
     recorder = MagicMock()

@@ -1,6 +1,7 @@
 """The job page offers an admin the report regeneration of a job whose report
-step failed, and shows an admin why the last regeneration of a completed job
-failed."""
+step failed, shows an admin why the last regeneration of a completed job
+failed, and tells every reader what to do about a completed job without a
+report."""
 
 from __future__ import annotations
 
@@ -41,29 +42,40 @@ def _job_manager(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 async def page_for(
     database: Forwarder, test_engine: AsyncEngine, served_page: ServedPage
 ) -> AsyncIterator[PageFor]:
-    """Builds the page of a job in the given state, owned by an admin or by a
-    signed-in user who is not one."""
+    """Builds the page of a job in the given state for an admin or for a
+    signed-in user who is not one, who owns it or reads it as a public job."""
     users: list[UUID] = []
 
     async def build(
-        *, admin: bool, status: str, failed_phase: str | None, error: str | None
+        *,
+        admin: bool,
+        status: str,
+        failed_phase: str | None = None,
+        error: str | None = None,
+        owned: bool = True,
     ) -> Client:
         async with AsyncSession(test_engine, expire_on_commit=False) as db:
             owner = User(email=f"owner-{uuid4().hex}@regen.test", name="Owner", is_approved=True)
-            db.add(owner)
+            viewer = (
+                owner
+                if owned
+                else User(email=f"viewer-{uuid4().hex}@regen.test", name="Viewer", is_approved=True)
+            )
+            db.add_all([owner, viewer])
             await db.flush()
-            users.append(owner.id)
+            users.extend({owner.id, viewer.id})
             if admin:
-                db.add(Administrator(user_id=owner.id))
+                db.add(Administrator(user_id=viewer.id))
             job = Job(
                 owner_id=owner.id,
                 research_question="Does the report come back?",
                 status=status,
                 failed_phase=failed_phase,
                 error_message=error,
+                is_public=not owned,
             )
             login, token = Session.issue(
-                user_id=owner.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+                user_id=viewer.id, expires_at=datetime.now(UTC) + timedelta(days=1)
             )
             db.add_all([job, login])
             await db.commit()
@@ -137,3 +149,33 @@ async def test_an_owner_who_is_not_an_admin_is_not_shown_a_regeneration_failure(
     texts = _texts(client)
     assert "The last report regeneration failed" not in texts
     assert "Agent container exited with code 1" not in texts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("admin", "owned", "next_step"),
+    [
+        (True, True, "You can regenerate the report from them."),
+        (True, False, "You can regenerate the report from them."),
+        (
+            False,
+            True,
+            "An administrator can regenerate the report from them once you share this job "
+            "with their account.",
+        ),
+        (
+            False,
+            False,
+            "An administrator with access to this job can regenerate the report from them.",
+        ),
+    ],
+)
+async def test_a_completed_job_without_a_report_names_a_next_step_its_reader_has(
+    page_for: PageFor, admin: bool, owned: bool, next_step: str
+) -> None:
+    client = await page_for(admin=admin, status="completed", owned=owned)
+    texts = _texts(client)
+    assert "This job has no report" in texts
+    [message] = [text for text in texts if "Research Log" in text]
+    assert message.endswith(next_step)
+    assert ("Regenerate Report" in texts) is admin

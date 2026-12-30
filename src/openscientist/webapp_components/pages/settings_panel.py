@@ -35,6 +35,7 @@ from openscientist.settings import (
 )
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
+    empty_on_open,
     make_action_button_slot,
     render_dialog_actions,
     render_search_action,
@@ -545,6 +546,7 @@ async def _render_approved_domains(
         render_dialog_actions(
             on_confirm=lambda: add(), on_cancel=dialog.close, confirm_label="Add"
         ).mark("add-domain")
+    empty_on_open(dialog, entry)
 
     with ui.column().classes("w-full gap-1"):
         with ui.row().classes("w-full items-start no-wrap gap-2"):
@@ -612,7 +614,6 @@ async def _render_approved_domains(
             return
         if await store(lambda current: sorted({*current, *new})):
             dialog.close()
-            entry.set_value("")
             ui.notify(f"Approved {', '.join(new)}", type="positive")
 
     async def remove(event: GenericEventArguments) -> None:

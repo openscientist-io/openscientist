@@ -611,7 +611,7 @@ async def test_submitting_feedback_resumes_a_paused_job(
         )
     assert await _status(test_engine, job_id) == "running"
     mock_ui.notify.assert_called_once_with("Continuing to next iteration", type="positive")
-    mock_ui.navigate.to.assert_called_once_with(f"/job/{job_id}")
+    mock_ui.navigate.reload.assert_called_once_with()
 
 
 async def test_feedback_for_a_job_that_ended_while_paused_keeps_its_ending(
@@ -634,7 +634,7 @@ async def test_feedback_for_a_job_that_ended_while_paused_keeps_its_ending(
     mock_ui.notify.assert_called_once_with(
         "This job is no longer waiting for feedback.", type="warning"
     )
-    mock_ui.navigate.to.assert_called_once_with(f"/job/{job_id}")
+    mock_ui.navigate.reload.assert_called_once_with()
 
 
 def _job_info(status: JobStatus) -> JobInfo:

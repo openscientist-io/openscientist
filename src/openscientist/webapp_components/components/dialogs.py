@@ -368,6 +368,11 @@ class _ShareDialogController:
         _render_selected_share_user(self.selected_user_container, email, name, self.clear_selection)
         self.share_action_row.classes(remove="hidden")
 
+    async def prepare_opening(self) -> None:
+        """Forget the last typed email or selected user and load the stored shares."""
+        self.clear_selection()
+        await self.refresh_shares()
+
     async def refresh_shares(self) -> None:
         """Reload current shares list and visibility from the database."""
         await self.refresh_public_switch()
@@ -553,7 +558,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
         with ui.row().classes("w-full justify-end gap-2 mt-4"):
             ui.button("Close", on_click=dialog.close)
 
-    return PreparedDialog(dialog, controller.refresh_shares)
+    return PreparedDialog(dialog, controller.prepare_opening)
 
 
 _Callback = Callable[[], None | Awaitable[None]]

@@ -1,22 +1,20 @@
 """Navigation header, mobile drawer and responsive CSS for the web app."""
 
-from collections.abc import Callable
-from typing import Any, cast
-
 from nicegui import app, ui
 
 from openscientist.webapp_components.components.common import OPENSCIENTIST_DOCS_URL
+from openscientist.webapp_components.utils.job_draft import CLEAR_DRAFT
 
 
 def _inject_navigation_responsive_css() -> None:
     """Inject responsive CSS toggling mobile drawer button vs desktop nav."""
     ui.add_css(
         """
-        @media (max-width: 1023px) {
+        @media (max-width: 1279px) {
             .mobile-menu-btn { display: inline-flex !important; }
             .desktop-nav { display: none !important; }
         }
-        @media (min-width: 1024px) {
+        @media (min-width: 1280px) {
             .mobile-menu-btn { display: none !important; }
             .desktop-nav { display: flex !important; }
         }
@@ -49,63 +47,43 @@ def _build_navigation_items(
     return nav_items
 
 
-def _drawer_click_handler(drawer: ui.element, callback: Callable[[], None]) -> Callable[[], None]:
-    """Wrap drawer click callbacks to close the drawer first."""
-
-    def handler() -> None:
-        cast(Any, drawer).set_value(False)
-        callback()
-
-    return handler
-
-
-def navigate_to_route(route: str) -> None:
-    """Open an in-app route in place and an external (http/https) URL in a new tab."""
-    ui.navigate.to(route, new_tab=route.startswith("http"))
-
-
-def _drawer_route_handler(drawer: ui.element, route: str) -> Callable[[], None]:
-    """Create navigation handler for drawer route buttons."""
-
-    def handler() -> None:
-        cast(Any, drawer).set_value(False)
-        navigate_to_route(route)
-
-    return handler
+def _render_navigation_link(
+    label: str, icon: str, route: str, is_active: bool, style: str
+) -> ui.button:
+    """Render an entry as a link, an external (http/https) one opening a new tab."""
+    link = ui.button(label, icon=icon).props(f'{style} href="{route}"')
+    if route.startswith("http"):
+        link.props("target=_blank")
+    if is_active:
+        link.props("aria-current=page")
+    return link
 
 
 def sign_out() -> None:
     """Sign out with a same-origin POST, then land on the login page."""
     ui.run_javascript(
         "fetch('/auth/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, "
-        "body: '{}'}).then(() => { window.location.assign('/login'); });"
+        f"body: '{{}}'}}).then(() => {{ {CLEAR_DRAFT} window.location.assign('/login'); }});"
     )
 
 
 def _render_mobile_drawer(
-    drawer: ui.element,
+    drawer: ui.right_drawer,
     nav_items: list[tuple[str, str, str, bool]],
-    extra_buttons: list[tuple[str, str, Callable[[], None], str]] | None,
     active_style: str,
 ) -> None:
     """Render right-side mobile drawer navigation."""
     drawer.classes("bg-primary")
-    with ui.column().classes("w-full gap-2 p-4"):
+    with (
+        ui.element("nav").props('aria-label="Main"').classes("w-full"),
+        ui.column().classes("w-full gap-2 p-4"),
+    ):
         ui.label("Navigation").classes("text-white text-h6 font-bold mb-2")
-        for label, icon, on_click, _props in extra_buttons or []:
-            ui.button(
-                label,
-                on_click=_drawer_click_handler(drawer, on_click),
-                icon=icon,
-            ).props("flat color=white align=left").classes("w-full justify-start")
-
         for label, icon, route, is_active in nav_items:
             style = active_style if is_active else "flat color=white"
-            ui.button(
-                label,
-                on_click=_drawer_route_handler(drawer, route),
-                icon=icon,
-            ).props(f"{style} align=left").classes("w-full justify-start")
+            _render_navigation_link(label, icon, route, is_active, f"{style} align=left").on_click(
+                drawer.hide
+            ).classes("w-full justify-start")
 
         ui.separator().classes("bg-white/30 my-2")
         ui.button(
@@ -143,25 +121,17 @@ def _render_navigation_brand() -> None:
 
 def _render_desktop_navigation(
     nav_items: list[tuple[str, str, str, bool]],
-    extra_buttons: list[tuple[str, str, Callable[[], None], str]] | None,
     active_style: str,
     inactive_style: str,
 ) -> None:
     """Render desktop navigation button row."""
-    nav_row = ui.row().classes("gap-5 desktop-nav")
-    nav_row.style("display: flex")
-    with nav_row:
-        for label, icon, on_click, props in extra_buttons or []:
-            btn = ui.button(label, on_click=on_click, icon=icon)
-            if props:
-                btn.props(props)
+    with (
+        ui.element("nav").props('aria-label="Main"').classes("desktop-nav"),
+        ui.row().classes("gap-5"),
+    ):
         for label, icon, route, is_active in nav_items:
             style = active_style if is_active else inactive_style
-            ui.button(
-                label,
-                on_click=lambda r=route: navigate_to_route(r),
-                icon=icon,
-            ).props(style)
+            _render_navigation_link(label, icon, route, is_active, style)
         ui.button(
             "Logout",
             on_click=sign_out,
@@ -172,7 +142,6 @@ def _render_desktop_navigation(
 def render_navigator(
     active_page: str | None = None,
     show_new_job: bool = True,
-    extra_buttons: list[tuple[str, str, Callable[[], None], str]] | None = None,
 ) -> None:
     """Render the standard navigation header for all authenticated pages."""
     _inject_navigation_responsive_css()
@@ -184,7 +153,7 @@ def render_navigator(
     nav_items = _build_navigation_items(active_page, show_new_job, can_start_jobs, show_admin)
 
     with ui.right_drawer(value=False).props("overlay behavior=mobile bordered") as drawer:
-        _render_mobile_drawer(drawer, nav_items, extra_buttons, active_style)
+        _render_mobile_drawer(drawer, nav_items, active_style)
 
     with ui.header().classes("items-center justify-between"):
         _render_navigation_brand()
@@ -192,4 +161,4 @@ def render_navigator(
             'flat color=white aria-label="Open navigation menu"'
         )
         hamburger.style("display: none").classes("mobile-menu-btn")
-        _render_desktop_navigation(nav_items, extra_buttons, active_style, inactive_style)
+        _render_desktop_navigation(nav_items, active_style, inactive_style)

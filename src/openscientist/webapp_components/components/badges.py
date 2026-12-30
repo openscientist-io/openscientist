@@ -10,13 +10,13 @@ def render_skill_name_slot() -> str:
     """Quasar slot template rendering skill names as links to the detail page."""
     return r"""
         <q-td :props="props">
-            <span
-                class="skill-name-link"
-                style="color:#0891b2;cursor:pointer;font-weight:500;"
-                @click="$parent.$emit('view-skill', {category: props.row.category, slug: props.row.slug})"
+            <a
+                class="os-table-link"
+                style="color:#0891b2;font-weight:500;text-decoration:none;"
+                :href="'/skill/' + encodeURIComponent(props.row.category) + '/' + encodeURIComponent(props.row.slug)"
             >
                 {{ props.row.name }}
-            </span>
+            </a>
             <div v-if="props.row.description" class="text-caption text-grey-7" style="max-width:400px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                 {{ props.row.description }}
             </div>
@@ -104,7 +104,7 @@ def _inject_pubmed_badge_styles() -> None:
 
 
 def _inject_job_id_badge_styles() -> None:
-    """Register CSS and JS for job ID badges in the app-wide page head.
+    """Register CSS and JS for job ID badges and table links in the app-wide page head.
 
     Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
     """
@@ -137,6 +137,10 @@ def _inject_job_id_badge_styles() -> None:
             height: 14px;
             margin-right: 4px;
             fill: currentColor;
+        }
+        .os-table-link:focus-visible {
+            outline: 2px solid #0891b2;
+            outline-offset: 2px;
         }
         </style>
         <script>

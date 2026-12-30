@@ -78,6 +78,7 @@ from openscientist.webapp_components.pages.queue_panel import render_queue_panel
 from openscientist.webapp_components.pages.settings_panel import render_settings_panel
 from openscientist.webapp_components.pages.usage_panel import render_usage_panel
 from openscientist.webapp_components.utils import in_page_client, session_checked_timer
+from openscientist.webapp_components.utils.address import PageAddress
 from openscientist.webapp_components.utils.permissions import admin_access, admin_user_id
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ async def set_user_priority_status(
 @ui.page("/admin")
 @require_auth
 @require_admin
-async def admin_page(tab: str = "Users") -> None:
+async def admin_page() -> None:
     """Admin page for managing orphaned jobs and user assignments."""
     ui.page_title("Admin - OpenScientist")
     # Before the page is sent, so the links go into the first HTML the
@@ -128,7 +129,7 @@ async def admin_page(tab: str = "Users") -> None:
 
     with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-0"):
         # Tabs for different admin functions
-        with ui.tabs().classes("w-full mb-4") as tabs:
+        with ui.tabs().props("outside-arrows").classes("w-full mb-4") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
             users_tab = ui.tab("Users", icon="people")
             with users_tab:
@@ -146,8 +147,9 @@ async def admin_page(tab: str = "Users") -> None:
             usage_tab = ui.tab("Usage", icon="insights")
             settings_tab = ui.tab("Settings", icon="tune")
 
-        names = {candidate.props["name"] for candidate in tabs.default_slot.children}
-        with ui.tab_panels(tabs, value=tab if tab in names else "Users").classes("w-full"):
+        tabs.set_value("Users")
+        PageAddress().keep_open_tab(tabs)
+        with ui.tab_panels(tabs, value=tabs.value).classes("w-full"):
             # Orphaned Jobs Panel (deferred, filled below)
             orphaned_panel = ui.tab_panel(orphaned_tab)
 
@@ -229,7 +231,6 @@ def _setup_orphaned_jobs_table(table: ui.table) -> None:
         "body-cell-actions",
         make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
     )
-    table.on("view-job", lambda e: ui.navigate.to(f"/job/{e.args}"))
 
     async def handle_assign(e: Any) -> None:
         await show_assign_dialog(e.args["full_id"])
@@ -1192,7 +1193,6 @@ def _setup_dashboard_job_table(table: ui.table) -> None:
     table.add_slot("body-cell-status", render_status_cell_slot())
     table.add_slot("body-cell-spend", _SPEND_SLOT)
     table.add_slot("body-cell-containers", _CONTAINER_LINES_SLOT)
-    table.on("view-job", lambda event: ui.navigate.to(f"/job/{event.args}"))
 
 
 def _setup_dashboard_orphan_table(table: ui.table) -> None:

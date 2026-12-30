@@ -22,7 +22,7 @@ _PHONE_STEPS_WIDTH = 282
 
 @pytest.fixture
 def step_rows() -> Iterator[list[ui.row]]:
-    """The step rows of the card an unrecognised error renders."""
+    """The step rows of the card a data file error renders."""
     job = JobInfo(
         job_id="j1",
         research_question="Q?",
@@ -31,7 +31,7 @@ def step_rows() -> Iterator[list[ui.row]]:
     )
     client = Client(page(""))
     with client:
-        render_error_card(get_user_friendly_error("boom"), job, Path("/nonexistent"))
+        render_error_card(get_user_friendly_error("Malformed CSV"), job, Path("/nonexistent"))
         rows = [
             e
             for e in client.elements.values()

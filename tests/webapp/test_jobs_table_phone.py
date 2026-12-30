@@ -182,8 +182,8 @@ def test_the_question_cell_aligns_left_and_breaks_a_long_word() -> None:
         "</style>"
     )
     boxes = layout(fragment, _JOBS_TABLE_STYLES, shim, quasar=True, page_width=390)
-    span = box_by_id(boxes, "question-span")
-    assert span.style["text_align_all"] in ("start", "left")
+    link = box_by_id(boxes, "question-link")
+    assert link.style["text_align_all"] in ("start", "left")
     assert box_by_id(boxes, "table").width <= 390 - 2 * _CONTENT_PAD
 
 
@@ -229,7 +229,7 @@ def _cell(column: dict[str, str], row: dict[str, str]) -> str:
     if name == "job_id":
         content = '<span style="white-space:nowrap;display:inline-block;width:90px">abcd1234</span>'
     elif name == "question":
-        content = f'<span id="question-span" class="os-jobs-question">{row["question"]}</span>'
+        content = f'<a id="question-link" class="os-jobs-question">{row["question"]}</a>'
     elif name == "status":
         content = f'<span style="white-space:nowrap">✓ {row["status"]}</span>'
     elif name == "actions":

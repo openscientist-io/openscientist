@@ -166,7 +166,9 @@ def render_empty_state(message: str) -> None:
 
 
 def render_table_search(
-    placeholder: str, on_search: Callable[[str], Awaitable[None]] | None = None
+    placeholder: str,
+    on_search: Callable[[str], Awaitable[None]] | None = None,
+    value: str = "",
 ) -> ui.input:
     """The search box placed directly above a table, hidden until the caller
     shows it once the table has rows to search.
@@ -176,7 +178,8 @@ def render_table_search(
     them in the browser with ``table.bind_filter_from(search, "value")``. The box
     lives outside whatever the table is rebuilt in, so a rebuild keeps the text.
     """
-    search = ui.input(placeholder=placeholder).props("clearable outlined dense debounce=300")
+    search = ui.input(placeholder=placeholder, value=value)
+    search.props("clearable outlined dense debounce=300")
     search.classes("w-full max-w-md")
     search.set_visibility(False)
     with search.add_slot("prepend"):

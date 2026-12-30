@@ -44,6 +44,15 @@ async def submit_feedback(user_id: UUID, message: str) -> None:
         await session.commit()
 
 
+def _length_error(message: str | None) -> str | None:
+    length = len((message or "").strip())
+    if length < FEEDBACK_MIN_LENGTH:
+        return f"Please write at least {FEEDBACK_MIN_LENGTH} characters"
+    if length > FEEDBACK_MAX_LENGTH:
+        return f"Please keep the message under {FEEDBACK_MAX_LENGTH} characters"
+    return None
+
+
 def render_feedback_button() -> None:
     """A quiet button that opens the dialog in which a user writes to the admins."""
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg"):
@@ -53,27 +62,42 @@ def render_feedback_button() -> None:
             "went wrong, something that was hard to understand, or an idea."
         ).classes("text-sm text-gray-600")
         message_input = (
-            ui.textarea(placeholder=f"Your message, at least {FEEDBACK_MIN_LENGTH} characters")
+            ui.textarea(
+                placeholder=f"Your message, at least {FEEDBACK_MIN_LENGTH} characters",
+                validation=_length_error,
+            )
+            .without_auto_validation()
             .props(f"outlined autogrow counter maxlength={FEEDBACK_MAX_LENGTH}")
             .classes("w-full")
         )
+        # The warning waits for Send, then follows the typing until the message fits.
+        message_input.on_value_change(lambda: message_input.error and message_input.validate())
         ui.label("The administrators see your name with the message.").classes(
             "text-xs text-gray-500"
         )
 
+        sent = False
+
+        def open_dialog() -> None:
+            """Open the dialog on the unsent draft, or empty after a sent message.
+
+            Emptying the field while closing would not last, as in ``empty_on_open``.
+            """
+            nonlocal sent
+            if sent:
+                message_input.value = ""
+                sent = False
+            message_input.error = None
+            dialog.open()
+
         async def send() -> None:
+            nonlocal sent
             if not send_button.enabled:
                 return
+            if not message_input.validate():
+                message_input.run_method("focus")
+                return
             message = (message_input.value or "").strip()
-            if len(message) < FEEDBACK_MIN_LENGTH:
-                ui.notify(f"Please write at least {FEEDBACK_MIN_LENGTH} characters", type="warning")
-                return
-            if len(message) > FEEDBACK_MAX_LENGTH:
-                ui.notify(
-                    f"Please keep the message under {FEEDBACK_MAX_LENGTH} characters",
-                    type="warning",
-                )
-                return
             send_button.disable()
             try:
                 user_info = await revalidate_session()
@@ -96,7 +120,7 @@ def render_feedback_button() -> None:
                 return
             finally:
                 send_button.enable()
-            message_input.value = ""
+            sent = True
             dialog.close()
             ui.notify("Thank you, your message was sent.", type="positive")
 
@@ -104,6 +128,6 @@ def render_feedback_button() -> None:
             ui.button("Cancel", on_click=dialog.close).props("flat")
             send_button = ui.button("Send", icon="send", on_click=send).props("color=primary")
 
-    ui.button("Feedback", icon="feedback", on_click=dialog.open).props(
+    ui.button("Feedback", icon="feedback", on_click=open_dialog).props(
         "flat dense no-caps color=grey-8"
     ).tooltip("Send a message to the team")

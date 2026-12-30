@@ -121,7 +121,8 @@ class PagedTable:
     ``selection`` the ticked rows stay ticked across pages. ``beside_search``
     moves next to the search box. With ``sort`` the table starts in that
     order, and a click on the header of a column marked ``sortable`` reorders
-    every page by it."""
+    every page by it. The search box starts with the text ``search``, and
+    ``on_search`` hears every later one."""
 
     def __init__(
         self,
@@ -138,21 +139,28 @@ class PagedTable:
         selection: Literal["single", "multiple"] | None = None,
         beside_search: ui.element | None = None,
         sort: TableSort | None = None,
+        search: str = "",
+        on_search: Callable[[str], None] | None = None,
     ) -> None:
         self._load = load
+        self._on_search = on_search
         self._sort = sort
         self._sortable = {column["name"] for column in columns if column.get("sortable")}
         self._page = 1
         self._total = 0
         self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
-        self._search = ""
+        self._search = search.strip()
         self._loads = 0
         self._search_box: ui.input | None = None
         if search_placeholder is not None and beside_search is None:
-            self._search_box = render_table_search(search_placeholder, on_search=self.search)
+            self._search_box = render_table_search(
+                search_placeholder, on_search=self.search, value=self._search
+            )
         elif search_placeholder is not None and beside_search is not None:
             with render_field_row() as search_row:
-                self._search_box = render_table_search(search_placeholder, on_search=self.search)
+                self._search_box = render_table_search(
+                    search_placeholder, on_search=self.search, value=self._search
+                )
             beside_search.move(search_row)
         self._error_message = error_message
         self._filled: set[int] = set()
@@ -188,6 +196,8 @@ class PagedTable:
     async def search(self, text: str) -> None:
         """Show the first page of the rows matching ``text``."""
         self._search = text.strip()
+        if self._on_search is not None:
+            self._on_search(self._search)
         await self.show_first_page()
 
     async def show_first_page(self) -> None:
