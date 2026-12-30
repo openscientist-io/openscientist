@@ -170,7 +170,7 @@ A dialog that is built once and opened again calls `empty_on_open(dialog, field)
 
 ### Agent Markdown
 
-Render any markdown written by the agent or an LLM (chat replies, reports) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.
+Render any markdown written by the agent or an LLM (such as chat replies) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.
 
 ### Adding New Components
 

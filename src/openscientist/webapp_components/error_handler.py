@@ -210,98 +210,73 @@ def get_actionable_steps(category: str, error_msg: str) -> list[str]:
     return _get_steps_for_category(category, error_lower)
 
 
+_NEW_JOB = "Start a new job with the same question and files"
+_NEW_JOB_ONCE_FIXED = f"{_NEW_JOB} once this is fixed"
+_CONTACT_IF_PERSISTS = (
+    "If the problem persists, contact your administrator with the error details below"
+)
+
+
 def _configuration_steps(error_lower: str) -> list[str]:
     """Get actionable steps for configuration errors."""
-    if "gcp-credentials.json" in error_lower or "credentials.json" in error_lower:
-        return [
-            "Contact your system administrator to configure Google Cloud authentication",
-            "Ensure GCP credentials file is mounted at /app/gcp-credentials.json",
-            "See https://docs.openscientist.io/getting-started/#option-4-google-vertex-ai for setup instructions",
-        ]
-    if ".env" in error_lower:
-        return [
-            "Check that the .env file exists and contains required configuration",
-            "Verify environment variables are properly set",
-            "See https://docs.openscientist.io/deployment/#environment-variables for required environment variables",
-        ]
-    if "permission denied" in error_lower:
-        return [
-            "Check file and directory permissions in the container",
-            "Verify the application has write access to the jobs directory",
-            "Contact your system administrator if running in restricted environment",
-        ]
-    return [
-        "Verify all required configuration files are present",
-        "Check the documentation for setup requirements",
-        "Contact your system administrator for assistance",
-    ]
+    if "credentials.json" in error_lower:
+        contact = "Contact your administrator to set up the Google Cloud credentials"
+    elif ".env" in error_lower:
+        contact = "Contact your administrator to check the server's .env file"
+    elif "permission denied" in error_lower:
+        contact = "Contact your administrator to check the file permissions on the server"
+    else:
+        contact = "Contact your administrator with the error details below"
+    return [contact, _NEW_JOB_ONCE_FIXED]
 
 
 def _provider_steps(error_lower: str) -> list[str]:
     """Get actionable steps for cloud provider errors."""
     if "budget" in error_lower or "quota" in error_lower:
         return [
-            "Check the billing page to see your current usage",
-            "Contact your administrator to increase budget limits",
-            "Consider optimizing your research questions to use fewer resources",
+            "Contact your administrator to increase the budget limits",
+            "Start a new job with fewer iterations once there is budget",
         ]
     if "api key" in error_lower or "authentication" in error_lower:
         return [
-            "Verify your API credentials are correctly configured",
-            "Check that your API key has not expired",
-            "Contact your administrator to update credentials",
+            "Contact your administrator to update the API credentials",
+            _NEW_JOB_ONCE_FIXED,
         ]
     if "rate limit" in error_lower:
         return [
-            "Wait a few minutes before retrying the job",
-            "Consider reducing max_iterations to lower API usage",
+            "Wait a few minutes, then start a new job with the same question and files",
+            "If the problem persists, start a new job with fewer iterations",
             "Contact your administrator about rate limit increases",
         ]
     return [
-        "Check your cloud provider configuration",
-        "Verify API credentials and billing status",
-        "Contact your system administrator",
+        "Contact your administrator to check the cloud provider's credentials and billing",
+        _NEW_JOB_ONCE_FIXED,
     ]
 
 
 def _runtime_steps(error_lower: str) -> list[str]:
     """Get actionable steps for runtime errors."""
-    if "mcp" in error_lower:
+    if "timeout" in error_lower and "mcp" not in error_lower:
         return [
-            "This is likely a temporary issue with the MCP server",
-            "Try restarting the job",
-            "If the problem persists, contact your administrator",
+            "Start a new job with a simpler question or fewer iterations",
+            _CONTACT_IF_PERSISTS,
         ]
-    if "timeout" in error_lower:
-        return [
-            "The operation took too long to complete",
-            "Try with a simpler research question or fewer iterations",
-            "Check your network connection if using remote services",
-        ]
-    return [
-        "This appears to be a runtime issue",
-        "Try restarting the job",
-        "If the problem persists, contact your administrator with the error details below",
-    ]
+    return [_NEW_JOB, _CONTACT_IF_PERSISTS]
 
 
 def _research_steps() -> list[str]:
     """Get actionable steps for research/data errors."""
     return [
-        "Check that your uploaded data files are properly formatted",
-        "Ensure data files match the expected format (CSV, Excel, etc.)",
-        "Try providing a more detailed description of your data in the research question",
-        "See the documentation for supported data formats",
+        "Check that your data files open correctly",
+        "See the Docs for the supported file formats",
+        "Start a new job with the corrected files",
+        "If the problem persists, describe your data in more detail in the research question",
     ]
 
 
 def _unknown_steps() -> list[str]:
     """Get actionable steps for unknown errors."""
-    return [
-        "An unexpected error occurred",
-        "Try restarting the job",
-        "If the problem persists, contact your administrator with the error details below",
-    ]
+    return [_NEW_JOB, _CONTACT_IF_PERSISTS]
 
 
 def _get_steps_for_category(category: str, error_lower: str) -> list[str]:
@@ -357,7 +332,9 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         message = "OpenScientist could not start due to missing or incorrect configuration. This typically requires administrator intervention to resolve."
     elif category == CATEGORY_PROVIDER:
         title = "Cloud Provider Error"
-        message = "There was an issue with your cloud provider (authentication, billing, or quotas). Check the billing page or contact your administrator."
+        message = (
+            "There was an issue with your cloud provider (authentication, billing, or quotas)."
+        )
     elif category == CATEGORY_RUNTIME:
         title = "Runtime Error"
         message = "OpenScientist encountered an error during execution. This may be temporary - try running the job again."

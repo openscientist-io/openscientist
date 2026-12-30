@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -89,3 +90,53 @@ async def test_a_finding_that_cannot_be_read_is_reported(
     )
     labels = await labels_of(finding, status="completed")
     assert (_UNAVAILABLE in labels) is unavailable
+
+
+_NEW_JOB = "Start a new job with the same question and files"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "new_job_step"),
+    [
+        ("Agent container exited with code 1", _NEW_JOB),
+        ("The connection was closed", _NEW_JOB),
+        ("MCP failed", _NEW_JOB),
+        ("Request timeout", "Start a new job with a simpler question or fewer iterations"),
+        ("credentials.json is missing", f"{_NEW_JOB} once this is fixed"),
+        (".env is missing", f"{_NEW_JOB} once this is fixed"),
+        ("Permission denied", f"{_NEW_JOB} once this is fixed"),
+        ("The model was not found", f"{_NEW_JOB} once this is fixed"),
+        ("Monthly budget reached", "Start a new job with fewer iterations once there is budget"),
+        ("Invalid API key", f"{_NEW_JOB} once this is fixed"),
+        ("Rate limit reached", f"Wait a few minutes, then {_NEW_JOB[0].lower()}{_NEW_JOB[1:]}"),
+        ("Billing is disabled", f"{_NEW_JOB} once this is fixed"),
+        ("Malformed CSV", "Start a new job with the corrected files"),
+    ],
+)
+async def test_a_failed_job_lists_only_steps_its_reader_can_take(
+    labels_of: LabelsOf, error: str, new_job_step: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
+    assert new_job_step in steps
+    for step in steps:
+        assert step.startswith(
+            (
+                "Start a new job",
+                "Contact your",
+                "If the problem",
+                "Wait a few",
+                "Check that your data",
+                "See the Docs",
+            )
+        ), step
+
+
+@pytest.mark.asyncio
+async def test_a_provider_error_does_not_send_the_owner_to_the_admin_billing_tab(
+    labels_of: LabelsOf,
+) -> None:
+    labels = await labels_of(status="failed", error_message="Billing is disabled")
+    assert "Cloud Provider Error" in labels
+    assert not [text for text in labels if "billing page" in text.lower()]
