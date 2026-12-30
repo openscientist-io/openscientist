@@ -19,6 +19,8 @@ _TEXT_PATTERN = r'"text"\s*:\s*"([^"]+)"'
 _ERROR_PATTERN = r'(?:API Error|Error):\s*(.+?)(?:\.|$|")'
 _RESULT_PATTERN = r'"result"\s*:\s*"([^"]+)"'
 _CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
+_RATE_LIMIT_PATTERN = r"rate[ _-]limit"
+_REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
 _COMMON_ERROR_INDICATORS = [
     "does not exist",
     "not found",
@@ -142,13 +144,12 @@ def categorize_error(error_msg: str) -> str:
             return CATEGORY_CONFIGURATION
 
     # Provider errors: API keys, quotas, billing
-    if re.search(_CREDENTIALS_PATTERN, error_lower):
+    if re.search(_REFUSED_CALL_PATTERN, error_lower):
         return CATEGORY_PROVIDER
     provider_patterns = [
         "quota",
         "budget",
         "billing",
-        "rate limit",
         "exceeded",
         "insufficient",
         "unauthorized",
@@ -243,7 +244,7 @@ def _provider_steps(error_lower: str) -> list[str]:
             "Contact your administrator to update the API credentials",
             _NEW_JOB_ONCE_FIXED,
         ]
-    if "rate limit" in error_lower:
+    if re.search(_RATE_LIMIT_PATTERN, error_lower):
         return [
             "Wait a few minutes, then start a new job with the same question and files",
             "If the problem persists, start a new job with fewer iterations",
@@ -327,8 +328,8 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     # Categorize the error
     category = categorize_error(error_msg)
     steps = get_actionable_steps(category, error_msg)
-    # The extracted message can stop before the part of an API error naming the credentials
-    if category == CATEGORY_UNKNOWN and re.search(_CREDENTIALS_PATTERN, raw_error, re.IGNORECASE):
+    # The extracted message can leave out the part of an API error naming its type
+    if category == CATEGORY_UNKNOWN and re.search(_REFUSED_CALL_PATTERN, raw_error, re.IGNORECASE):
         category = CATEGORY_PROVIDER
         steps = get_actionable_steps(category, raw_error)
 
