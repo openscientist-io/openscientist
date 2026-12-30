@@ -4,7 +4,10 @@ job page builds the dialog only for the owner."""
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -14,11 +17,13 @@ import pytest_asyncio
 from nicegui import core, ui
 from nicegui.client import Client
 from nicegui.page import page
+from nicegui.testing import user_simulation
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.auth import middleware as auth_middleware
-from openscientist.database.models import Job, JobShare, User
+from openscientist.auth.middleware import require_auth
+from openscientist.database.models import Job, JobShare, Session, User
 from openscientist.job_manager import JobManager
 from openscientist.webapp_components.components.dialogs import (
     _load_job_shares,
@@ -225,6 +230,59 @@ async def test_the_dialog_shows_no_shares_when_a_non_owner_opens_it(
         rows = _share_rows(dialog.dialog)
     assert rows == []
     assert "No shares yet" in labels
+
+
+@pytest.mark.asyncio
+async def test_a_reopened_dialog_forgets_the_typed_email_and_the_selected_user(
+    database: Forwarder,
+    seed_world: Callable[..., Awaitable[SimpleNamespace]],
+    test_engine: AsyncEngine,
+) -> None:
+    world = await seed_world()
+    async with AsyncSession(test_engine) as session:
+        owner = await session.get_one(User, world.owner.id)
+        owner.is_approved = True
+        login, token = Session.issue(
+            user_id=owner.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+        )
+        session.add(login)
+        await session.commit()
+
+    async def job_page() -> None:
+        dialog = render_share_dialog(str(world.job.id))
+        ui.button("Open sharing", on_click=dialog.open)
+
+    async with user_simulation(root=require_auth(job_page)) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        opener = browser.find(kind=ui.button, content="Open sharing")
+        [email] = browser.find(kind=ui.input, content="Email").elements
+        dialog = next(e for e in email.ancestors() if isinstance(e, ui.dialog))
+
+        async def open_dialog() -> None:
+            opener.click()
+            deadline = time.monotonic() + 5
+            while not dialog.value:
+                assert time.monotonic() < deadline, "the dialog never opened"
+                await asyncio.sleep(0.02)
+
+        async def reopen() -> None:
+            browser.find(kind=ui.button, content="Close").click()
+            assert not dialog.value
+            await open_dialog()
+
+        await open_dialog()
+        email.set_value("nobody@share.test")
+        await reopen()
+        assert email.value == ""
+
+        email.set_value(world.caller.email)
+        browser.find(kind=ui.button, content="Add").click()
+        await browser.should_see(kind=ui.label, content=world.caller.email, retries=50)
+        assert not email.visible
+        await reopen()
+        assert (email.visible, email.value) == (True, "")
+        await browser.should_not_see(kind=ui.label, content=world.caller.email)
 
 
 @pytest.mark.asyncio

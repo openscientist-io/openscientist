@@ -124,6 +124,34 @@ async def test_a_user_sends_feedback_from_the_dialog(
 
 
 @pytest.mark.asyncio
+async def test_a_reopened_dialog_keeps_a_draft_but_not_a_sent_message(people: _People) -> None:
+    async with user_simulation(root=render_feedback_button) as browser:
+        browser.http_client.cookies.set("session_token", people.sender_token)
+        await browser.open("/")
+        opener = browser.find(kind=ui.button, content="Feedback")
+        opener.click()
+        [message] = browser.find(kind=ui.textarea).elements
+        message.set_value("The plots are too small to read")
+        browser.find(kind=ui.button, content="Cancel").click()
+        opener.click()
+        assert message.value == "The plots are too small to read"
+
+        browser.find(kind=ui.button, content="Send").click()
+        await browser.should_see("Thank you", retries=50)
+        assert browser.client is not None
+        # The browser keeps the sent text until an update after the closing replaces it.
+        browser.client.outbox.updates.clear()
+        opener.click()
+        assert message.id in browser.client.outbox.updates
+        assert message.value == ""
+
+        message.set_value("Another draft about the plots")
+        browser.find(kind=ui.button, content="Cancel").click()
+        opener.click()
+        assert message.value == "Another draft about the plots"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("message", ["   ", "  " + "x" * (FEEDBACK_MIN_LENGTH - 1) + "  "])
 async def test_an_empty_or_short_message_is_not_sent(
     people: _People, test_engine: AsyncEngine, message: str
