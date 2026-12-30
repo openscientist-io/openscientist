@@ -225,6 +225,8 @@ class _ChatTabController:
         self._pending_bubbles: list[ui.row] = []
         # The empty state or the load failure, shown while no message is.
         self._placeholder: ui.column | None = None
+        # Says that a stored answer could not be read back.
+        self._unread_notice: ui.column | None = None
 
     async def render(self) -> None:
         """Build the chat tab, loading the committed history before the page is sent."""
@@ -386,29 +388,63 @@ class _ChatTabController:
 
     def _render_load_failure(self, chat_scroll: ui.scroll_area) -> None:
         with self._new_placeholder(chat_scroll):
-            render_alert_banner(
-                title="The chat messages could not be loaded",
-                message="They are not lost. Try again in a moment.",
-                inset=False,
+            self._render_retry_banner(
+                "The chat messages could not be loaded",
+                "They are not lost. Try again in a moment.",
+                chat_scroll,
             )
-            ui.button(
-                "Try again", icon="refresh", on_click=lambda: self._retry_load(chat_scroll)
-            ).props("flat dense").classes("text-indigo-600 normal-case self-center")
+
+    def _render_retry_banner(self, title: str, message: str, chat_scroll: ui.scroll_area) -> None:
+        render_alert_banner(title=title, message=message, inset=False)
+        ui.button(
+            "Try again", icon="refresh", on_click=lambda: self._retry_load(chat_scroll)
+        ).props("flat dense").classes("text-indigo-600 normal-case self-center")
 
     async def _retry_load(self, chat_scroll: ui.scroll_area) -> None:
         # Rendering deletes the pressed button, so the panel holds the context.
         with chat_scroll:
-            await self._render_messages()
+            if self._unread_notice is None:
+                await self._render_messages()
+            else:
+                await self._show_answer(chat_scroll)
 
-    async def _append_new_messages(self, chat_scroll: ui.scroll_area) -> list[JobChatMessage]:
-        """Append the committed messages newer than the newest one shown and
-        return them. Nothing already shown is replaced."""
+    def _remove_unread_notice(self) -> None:
+        if self._unread_notice is not None:
+            self._unread_notice.delete()
+            self._unread_notice = None
+
+    async def _show_answer(self, chat_scroll: ui.scroll_area) -> None:
+        """Append a stored turn, or say that it could not be read back."""
         guard = ClientGuard()
+        messages = await self._append_new_messages(chat_scroll)
+        if messages is not None or not guard.is_connected:
+            return
+        self._remove_unread_notice()
+        with chat_scroll, ui.column().classes("w-full") as self._unread_notice:
+            self._render_retry_banner(
+                "The answer could not be loaded",
+                "It is not lost. Try again in a moment.",
+                chat_scroll,
+            )
+        self._scroll_to_bottom()
+
+    async def _append_new_messages(
+        self, chat_scroll: ui.scroll_area
+    ) -> list[JobChatMessage] | None:
+        """Append the committed messages newer than the newest one shown and
+        return them, or None when they cannot be read. Nothing already shown
+        is replaced."""
+        guard = ClientGuard()
+        newest_shown = self._newest_shown
         try:
-            messages, has_older = await self._load_chat_messages(after=self._newest_shown)
+            messages, has_older = await self._load_chat_messages(after=newest_shown)
+            if self._newest_shown is not newest_shown:
+                # A retry or a send showed some of these messages meanwhile.
+                return await self._append_new_messages(chat_scroll)
             if not guard.is_connected or not messages:
                 return []
 
+            self._remove_unread_notice()
             # The bubbles a send showed before its turn was committed give way
             # to the committed rows, which arrive in this window.
             for bubble in self._pending_bubbles:
@@ -426,7 +462,7 @@ class _ChatTabController:
             return messages
         except Exception as exc:
             logger.error("Failed to append new chat messages: %s", exc)
-            return []
+            return None
 
     async def _load_earlier(self) -> None:
         """Load the page of messages older than the oldest one shown."""
@@ -557,7 +593,7 @@ class _ChatTabController:
                 return
             self._toggle_typing_indicator(False)
             self._play_sound("sound-receive")
-            await self._append_new_messages(self.chat_scroll)
+            await self._show_answer(self.chat_scroll)
         except (
             BudgetExceededError,
             ChatAdmissionError,
@@ -582,7 +618,7 @@ class _ChatTabController:
                 # A failure while the commit is acknowledged leaves the turn stored.
                 stored = await self._append_new_messages(self.chat_scroll)
                 if not guard.is_connected or any(
-                    row.role == "user" and row.content == message for row in stored
+                    row.role == "user" and row.content == message for row in stored or []
                 ):
                     return
                 self._return_unsent_message(message, bubble, self.chat_input, self.chat_scroll)

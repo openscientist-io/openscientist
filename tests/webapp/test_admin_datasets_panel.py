@@ -558,6 +558,17 @@ async def _downloads_of(key: str) -> list[DatasetDownload]:
         )
 
 
+async def _download_requested(key: str) -> DatasetDownload:
+    """The one request for ``key``, which is committed only after the launcher
+    has started and the dialog may already show progress."""
+    deadline = time.monotonic() + 5
+    while not (downloads := await _downloads_of(key)):
+        assert time.monotonic() < deadline, f"no download of {key} was recorded"
+        await asyncio.sleep(0.02)
+    [download] = downloads
+    return download
+
+
 @pytest.mark.parametrize(
     ("available", "airgapped", "shown"),
     [(True, False, True), (False, False, False), (True, True, False)],
@@ -640,7 +651,7 @@ async def test_a_download_from_the_dialog_shows_its_progress_and_ends_registered
         [row] = (await _catalog_rows(browser, lambda rows: len(rows) == 1)).values()
         browser.find(kind=ui.table, marker="dataset-catalog").trigger("download", row)
         await _catalog_rows(browser, lambda rows: rows[entry["name"]]["action"] == "progress")
-        [download] = await _downloads_of(entry["key"])
+        download = await _download_requested(entry["key"])
         assert (download.state, download.requested_by) == ("running", admin[0])
 
         launcher.move(entry["key"], "downloading", received_bytes=1024)
