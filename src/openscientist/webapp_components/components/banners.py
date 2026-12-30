@@ -38,12 +38,18 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
     ``error_info`` is the dict from ``get_user_friendly_error()`` (category, title,
     message, extracted_error, steps, raw, contact_admin).
     """
-    with ui.card().classes("w-full bg-red-50 border-2 border-red-300 mb-4 p-6"):
-        with ui.row().classes("items-center gap-2 mb-3"):
-            ui.icon("error", size="lg").classes("text-red-600")
-            ui.label(error_info["title"]).classes("text-h6 font-bold text-red-800")
-
-        ui.label(error_info["message"]).classes("text-red-700 mb-4")
+    # Wrapper div with padding avoids the w-full + margin overflow on mobile
+    with (
+        ui.element("div").classes("w-full px-4 mt-4 box-border"),
+        ui.card().classes("w-full bg-red-50 border-l-4 border-red-500"),
+    ):
+        with ui.row().classes("items-start gap-3 flex-wrap"):
+            ui.icon("error", color="red", size="md").classes("flex-shrink-0 mt-1")
+            with ui.column().classes("gap-1 flex-1 min-w-0"):
+                ui.label(error_info["title"]).classes("text-red-800 font-bold text-base sm:text-lg")
+                ui.label(error_info["message"]).classes(
+                    "text-red-700 text-sm sm:text-base break-words"
+                )
 
         if error_info.get("steps"):
             ui.label("How to resolve:").classes("font-bold text-red-800 mb-2")
@@ -163,8 +169,12 @@ def render_alert_banner(
     severity: str = "error",
     details: list[str] | None = None,
     expansion_title: str = "Details",
+    inset: bool = True,
 ) -> None:
-    """Render a generic alert banner for error, warning or info severity."""
+    """Render a generic alert banner for error, warning or info severity.
+
+    ``inset=False`` drops the outer spacing, for a banner that fills its container.
+    """
     colors = {
         "error": {
             "bg": "bg-red-50",
@@ -196,7 +206,7 @@ def render_alert_banner(
 
     # Wrapper div with padding avoids the w-full + margin overflow on mobile
     with (
-        ui.element("div").classes("w-full px-4 mt-4 box-border"),
+        ui.element("div").classes("w-full px-4 mt-4 box-border" if inset else "w-full"),
         ui.card().classes(f"w-full {c['bg']} border-l-4 {c['border']}"),
     ):
         with ui.row().classes("items-start gap-3 flex-wrap"):

@@ -44,7 +44,11 @@ from openscientist.job_container.launcher_client import (
     LauncherNotFoundError,
 )
 from openscientist.sizes import format_size
-from openscientist.webapp_components.components.common import render_dialog_actions
+from openscientist.webapp_components.components.common import (
+    render_dialog_actions,
+    render_search_action,
+    render_search_actions,
+)
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
@@ -789,19 +793,27 @@ async def render_datasets_panel() -> None:
     with ui.row().classes("w-full items-center gap-2 text-sm text-gray-600 mb-2"):
         ui.label(DATASET_ACCESS_LABELS[current.dataset_access])
         ui.link("Change it in Settings", "/admin?tab=Settings").classes("text-cyan-700")
-    with ui.row().classes("w-full items-center justify-between gap-4 mb-2"):
-        ui.label(
-            "Copy dataset directories into the dataset source outside OpenScientist, "
-            "then register each one here. Every version is one directory of the source."
-        ).classes("text-sm text-gray-600")
-        with ui.row().classes("items-center gap-2 no-wrap"):
-            catalog_button = (
-                ui.button("Catalog", icon="travel_explore")
-                .props("outline color=primary")
-                .mark("catalog")
+    ui.label(
+        "Copy dataset directories into the dataset source outside OpenScientist, "
+        "then register each one here. Every version is one directory of the source."
+    ).classes("text-sm text-gray-600 mb-2")
+    offered = await catalog_offered()
+    with render_search_actions() as actions:
+        if offered:
+            render_search_action(
+                "catalog",
+                "travel_explore",
+                "primary",
+                "Download a public dataset from the catalog",
+                lambda: _open_catalog_dialog(datasets.reload),
             )
-            register_button = ui.button("Register dataset", icon="add").props("color=primary")
-    catalog_button.set_visibility(await catalog_offered())
+        render_search_action(
+            "open-register",
+            "add",
+            "primary",
+            "Register a directory of the dataset source",
+            lambda: _open_register_dialog(datasets.reload),
+        )
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         admin_id = await admin_user_id()
@@ -860,7 +872,6 @@ async def render_datasets_panel() -> None:
         error_message="Couldn't load the datasets. Check server logs.",
         marker="datasets",
         setup=setup,
+        beside_search=actions,
     )
-    register_button.on_click(lambda: _open_register_dialog(datasets.reload))
-    catalog_button.on_click(lambda: _open_catalog_dialog(datasets.reload))
     await datasets.show_first_page()

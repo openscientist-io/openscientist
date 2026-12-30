@@ -27,7 +27,7 @@ from openscientist.settings import (
     FileSettings,
     Settings,
 )
-from openscientist.webapp_components.components import paged_table
+from openscientist.webapp_components.components import common, paged_table
 from openscientist.webapp_components.pages import settings_panel
 from openscientist.webapp_components.utils import permissions
 from openscientist.webapp_components.utils.permissions import AdminAccess
@@ -411,6 +411,7 @@ async def test_the_airgap_switch_is_disabled_exactly_when_the_floor_locks_it(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
@@ -441,6 +442,7 @@ async def test_each_field_shows_the_description_from_settings(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
@@ -584,6 +586,7 @@ async def test_a_load_failure_shows_an_error_banner_instead_of_the_form(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", banner),
         patch.object(paged_table, "render_empty_state", MagicMock()),
@@ -613,6 +616,7 @@ async def test_a_successful_save_stores_the_values_and_writes_history(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
@@ -654,6 +658,7 @@ async def test_a_missing_value_changes_nothing(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
@@ -688,6 +693,7 @@ async def test_a_rejected_save_changes_nothing(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
@@ -747,6 +753,7 @@ async def test_the_change_history_lists_each_change_with_its_changer(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", MagicMock()),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),
@@ -775,6 +782,7 @@ async def test_an_empty_history_shows_the_empty_state(
     with (
         patch.object(settings_panel, "ui", mock_ui),
         patch.object(paged_table, "ui", mock_ui),
+        patch.object(common, "ui", mock_ui),
         patch.object(paged_table, "render_table_search", MagicMock()),
         patch.object(paged_table, "render_empty_state", empty),
         patch.object(settings_panel, "render_alert_banner", MagicMock()),

@@ -13,9 +13,11 @@ import pytest_asyncio
 from nicegui import app, ui
 from nicegui.client import Client
 from nicegui.element_filter import ElementFilter
+from nicegui.testing import user_simulation
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.auth.middleware import require_auth
 from openscientist.database.models import (
     Administrator,
     CostRecord,
@@ -26,7 +28,11 @@ from openscientist.database.models import (
 )
 from openscientist.database.models.session import hash_session_token
 from openscientist.job_container.launcher_client import ContainerEntry, StatsResponse
-from openscientist.webapp_components.pages.admin import admin_page, render_containers_panel
+from openscientist.webapp_components.pages.admin import (
+    admin_page,
+    render_containers_panel,
+    render_review_tokens_panel,
+)
 from openscientist.webapp_components.utils import container_dashboard
 from openscientist.webapp_components.utils.container_dashboard import (
     ContainerInfo,
@@ -35,7 +41,14 @@ from openscientist.webapp_components.utils.container_dashboard import (
 )
 from openscientist.webapp_components.utils.permissions import AdminAccess
 from tests.db_outage import Forwarder
-from tests.webapp.conftest import OpenPage, ServedPage, WireMessage, drain_outbox, fire_click_twice
+from tests.webapp.conftest import (
+    OpenPage,
+    ServedPage,
+    WireMessage,
+    drain_outbox,
+    fire_click_twice,
+    fire_clicks,
+)
 
 
 @pytest_asyncio.fixture
@@ -401,6 +414,59 @@ async def test_a_signout_before_the_deferred_containers_render_renders_nothing(
     assert _timers_with_interval(client, 3.0) == []
 
 
+def _token_dialog(client: Client) -> tuple[ui.input, ui.button, ui.dialog]:
+    """The label field, the Create button and the dialog holding both."""
+    page = list(client.layout.descendants())
+    label = next(e for e in page if isinstance(e, ui.input) and e.label == "Reviewer Label")
+    create = next(e for e in page if isinstance(e, ui.button) and e.text == "Create")
+    return label, create, next(e for e in create.ancestors() if isinstance(e, ui.dialog))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "signed_out", "notice"),
+    [
+        ("   ", False, "Reviewer label is required"),
+        ("Signed out reviewer", True, "You must be signed in"),
+        # PostgreSQL stores no NUL in text, so the insert itself fails.
+        ("Unstorable\x00reviewer", False, "Failed to create token. Please try again."),
+    ],
+    ids=["blank label", "signed out", "failed insert"],
+)
+async def test_a_refused_review_token_keeps_the_dialog_open_with_its_label(
+    label: str,
+    signed_out: bool,
+    notice: str,
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    signed_in_admin: tuple[User, str],
+    signed_in_page: OpenPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal says why, creates nothing and leaves the admin where they
+    were, able to correct the label and try again."""
+    admin, token = signed_in_admin
+    client = await signed_in_page(token, render_review_tokens_panel)
+    label_input, button, dialog = _token_dialog(client)
+    dialog.open()
+    label_input.value = label
+    if signed_out:
+        with client:
+            app.storage.user.clear()
+
+    await fire_clicks(button, client, monkeypatch)
+
+    notices = [data["message"] for _, kind, data in client.outbox.messages if kind == "notify"]
+    assert notices == [notice]
+    async with AsyncSession(test_engine) as db:
+        created = await db.scalars(select(ReviewToken).where(ReviewToken.created_by_id == admin.id))
+        assert created.all() == []
+    shown = [e for e in client.layout.descendants() if isinstance(e, ui.dialog) and e.value]
+    assert shown == [dialog]
+    assert label_input.value == label
+    assert button.enabled is True
+
+
 @pytest.mark.asyncio
 async def test_a_double_click_creates_exactly_one_review_token(
     database: Forwarder,
@@ -411,24 +477,11 @@ async def test_a_double_click_creates_exactly_one_review_token(
 ) -> None:
     """Two clicks racing on the event loop commit exactly one review token
     and re-enable the Create button when the first call finishes."""
-    from openscientist.webapp_components.pages import admin as admin_module
-
     admin, token = signed_in_admin
     label = f"Double click {uuid4().hex}"
-
-    async def build() -> None:
-        await admin_module.render_review_tokens_panel()
-
-    client = await signed_in_page(token, build)
-    label_input = next(
-        e
-        for e in client.layout.descendants()
-        if isinstance(e, ui.input) and e.label == "Reviewer Label"
-    )
+    client = await signed_in_page(token, render_review_tokens_panel)
+    label_input, button, create_dialog = _token_dialog(client)
     label_input.value = label
-    button = next(
-        e for e in client.layout.descendants() if isinstance(e, ui.button) and e.text == "Create"
-    )
 
     await fire_click_twice(button, client, monkeypatch)
 
@@ -441,9 +494,50 @@ async def test_a_double_click_creates_exactly_one_review_token(
     assert len(rows) == 1
     assert rows[0].created_by_id == admin.id
     assert button.enabled is True
-    dialogs = [e for e in client.layout.descendants() if isinstance(e, ui.dialog)]
-    assert len(dialogs) == 1
-    assert dialogs[0]._props.get("persistent") is True
+    [created] = [e for e in client.layout.descendants() if isinstance(e, ui.dialog) and e.value]
+    assert created._props.get("persistent") is True
+    # A dialog inside a closed one never shows.
+    assert create_dialog not in created.ancestors()
+
+
+@pytest.mark.asyncio
+async def test_the_token_dialog_always_opens_empty_and_without_an_error(
+    database: Forwarder, signed_in_admin: tuple[User, str]
+) -> None:
+    async with user_simulation(root=require_auth(render_review_tokens_panel)) as browser:
+        browser.http_client.cookies.set("session_token", signed_in_admin[1])
+        await browser.open("/")
+        await browser.should_see(marker="open-create-token", retries=50)
+        assert browser.client is not None
+        label, _, dialog = _token_dialog(browser.client)
+        opener = browser.find(marker="open-create-token")
+        opener.click()
+        create = browser.find(kind=ui.button, content="Create")
+
+        def reopened() -> tuple[bool, str | None, str | None]:
+            opener.click()
+            return dialog.value, label.value, label.error
+
+        create.click()
+        await browser.should_see("Reviewer label is required", retries=50)
+        assert label.error == "Required"
+        browser.find(kind=ui.button, content="Cancel").click()
+        assert not dialog.value
+        assert reopened() == (True, "", None)
+
+        label.set_value("Unstorable\x00reviewer")
+        create.click()
+        await browser.should_see("Failed to create token. Please try again.", retries=50)
+        assert (dialog.value, label.value) == (True, "Unstorable\x00reviewer")
+        # A click outside only reports the dialog as closed.
+        dialog.set_value(False)
+        assert reopened() == (True, "", None)
+
+        label.set_value("Reviewer 1")
+        create.click()
+        await browser.should_see("Review Token Created", retries=50)
+        assert not dialog.value
+        assert reopened() == (True, "", None)
 
 
 @pytest.mark.asyncio

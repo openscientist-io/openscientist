@@ -13,7 +13,10 @@ from openscientist.auth import get_current_user_id, is_current_user_admin, requi
 from openscientist.database.models.job import Job as JobModel
 from openscientist.job.repository import get_job, get_share_permission
 from openscientist.job.types import JobInfo, JobStatus
-from openscientist.webapp_components.components.banners import render_error_card
+from openscientist.webapp_components.components.banners import (
+    render_alert_banner,
+    render_error_card,
+)
 from openscientist.webapp_components.components.common import render_not_found_state
 from openscientist.webapp_components.components.dialogs import (
     PreparedDialog,
@@ -213,15 +216,15 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
 
 
 def _render_cancelled_notice(job_info: JobInfo) -> None:
-    with ui.card().classes("w-full bg-orange-50 border border-orange-300 mb-4 p-4"):
-        ui.label("Job Cancelled").classes("text-subtitle2 font-bold text-orange-800")
-        ui.label(job_info.cancellation_reason or "No reason provided").classes("text-orange-700")
+    render_alert_banner(
+        title="Job Cancelled",
+        message=job_info.cancellation_reason or "No reason provided",
+        severity="warning",
+    )
 
 
 def _render_ks_loading_notice(ks_load_error: str) -> None:
-    with ui.card().classes("w-full bg-yellow-50 border border-yellow-300 mb-4 p-4"):
-        ui.label("Loading...").classes("text-subtitle2 font-bold text-yellow-800")
-        ui.label(ks_load_error).classes("text-yellow-700")
+    render_alert_banner(title="Loading...", message=ks_load_error, severity="warning")
 
 
 def _render_job_status_notices(context: _JobDetailContext) -> None:

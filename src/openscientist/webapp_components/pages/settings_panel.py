@@ -34,7 +34,12 @@ from openscientist.settings import (
     get_settings,
 )
 from openscientist.webapp_components.components.banners import render_alert_banner
-from openscientist.webapp_components.components.common import make_action_button_slot
+from openscientist.webapp_components.components.common import (
+    make_action_button_slot,
+    render_dialog_actions,
+    render_search_action,
+    render_search_actions,
+)
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
@@ -525,28 +530,36 @@ async def _render_approved_domains(
     stored: Sequence[str], on_change: Callable[[], Awaitable[None]]
 ) -> None:
     """The auto-approve domains in a paged table, each with a button removing
-    it, under an input that adds one, each change saved at once, then
+    it and a dialog that adds one, each change saved at once, then
     ``on_change`` awaited."""
     domains = list(stored)
 
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        ui.label("Approve Email Domain").classes("text-h6")
+        entry = (
+            ui.input(label="Email domain to approve", placeholder="example.edu")
+            .props("outlined dense autofocus")
+            .classes("w-full")
+            .mark("domain-input")
+        )
+        render_dialog_actions(
+            on_confirm=lambda: add(), on_cancel=dialog.close, confirm_label="Add"
+        ).mark("add-domain")
+
     with ui.column().classes("w-full gap-1"):
-        with ui.row().classes("w-full items-center no-wrap gap-2"):
-            entry = (
-                ui.input(label="Email domain to approve", placeholder="example.edu")
-                .props("outlined dense")
-                .classes("flex-1")
-                .mark("domain-input")
+        with ui.row().classes("w-full items-start no-wrap gap-2"):
+            _setting_icon(_AUTO_APPROVE[0])
+            ui.label(
+                "Accounts signing in with a provider-verified email at one of these domains are "
+                "approved without waiting for an admin, and pending ones at their next sign-in "
+                "unless an admin rejected them or removed their approval. A domain matches "
+                "exactly, so lab.example.edu needs its own entry. Adding or removing one saves "
+                "it at once."
+            ).classes("text-xs text-gray-500")
+        with render_search_actions() as actions:
+            render_search_action(
+                "open-add-domain", "add", "primary", "Approve an email domain", dialog.open
             )
-            with entry.add_slot("before"):
-                _setting_icon(_AUTO_APPROVE[0])
-            add_button = ui.button("Add", icon="add").props("outline").mark("add-domain")
-        ui.label(
-            "Accounts signing in with a provider-verified email at one of these domains are "
-            "approved without waiting for an admin, and pending ones at their next sign-in "
-            "unless an admin rejected them or removed their approval. A domain matches "
-            "exactly, so lab.example.edu needs its own entry. Adding or removing one saves "
-            "it at once."
-        ).classes("text-xs text-gray-500")
 
         async def load(search: str, offset: int, limit: int) -> TablePage:
             wanted = search.casefold()
@@ -571,6 +584,7 @@ async def _render_approved_domains(
             marker="approved-domains",
             setup=setup,
             dense=True,
+            beside_search=actions,
         )
 
     async def store(edit: Callable[[list[str]], list[str]]) -> bool:
@@ -597,6 +611,7 @@ async def _render_approved_domains(
             ui.notify(f"{', '.join(typed)} is already approved.", type="negative")
             return
         if await store(lambda current: sorted({*current, *new})):
+            dialog.close()
             entry.set_value("")
             ui.notify(f"Approved {', '.join(new)}", type="positive")
 
@@ -606,7 +621,6 @@ async def _render_approved_domains(
             ui.notify(f"Removed {domain}", type="positive")
 
     listing.table.on("remove", remove)
-    add_button.on_click(add)
     entry.on("keydown.enter", add)
     await listing.reload()
 

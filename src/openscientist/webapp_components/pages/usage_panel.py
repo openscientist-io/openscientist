@@ -101,6 +101,18 @@ def chart_options(histogram: Histogram, now: datetime) -> dict[str, object]:
             }
             for name, values in histogram.series.items()
         ],
+        # On a phone the note wraps, the plot starts below it, and axis labels
+        # that would collide are dropped.
+        "media": [
+            {
+                "query": {"maxWidth": 447},
+                "option": {
+                    "title": {"subtextStyle": {"width": 220, "overflow": "break"}},
+                    "grid": {"top": 100},
+                    "xAxis": {"axisLabel": {"hideOverlap": True}},
+                },
+            }
+        ],
     }
 
 
@@ -131,10 +143,8 @@ async def render_usage_panel(page_user_id: str) -> None:
         caption = ui.label().classes("text-sm text-gray-600")
         download = ui.button("Download all", icon="download").props("flat dense")
     failure = ui.column().classes("w-full")
-    grid = (
-        ui.element("div")
-        .classes("w-full gap-4")
-        .style("display: grid; grid-template-columns: repeat(auto-fill, minmax(28rem, 1fr))")
+    grid = ui.element("div").classes(
+        "w-full grid gap-4 grid-cols-[repeat(auto-fill,minmax(min(28rem,100%),1fr))]"
     )
     charts: dict[str, ui.echart] = {}
     # The heading and file name of the last good read, for the all-charts download.
