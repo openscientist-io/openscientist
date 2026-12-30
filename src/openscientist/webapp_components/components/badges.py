@@ -12,7 +12,7 @@ def render_skill_name_slot() -> str:
         <q-td :props="props">
             <a
                 class="os-table-link"
-                style="color:#0891b2;font-weight:500;text-decoration:none;"
+                style="color:#0891b2;font-weight:500;"
                 :href="'/skill/' + encodeURIComponent(props.row.category) + '/' + encodeURIComponent(props.row.slug)"
             >
                 {{ props.row.name }}
@@ -137,6 +137,9 @@ def _inject_job_id_badge_styles() -> None:
             height: 14px;
             margin-right: 4px;
             fill: currentColor;
+        }
+        .os-table-link:hover {
+            text-decoration: underline;
         }
         .os-table-link:focus-visible {
             outline: 2px solid #0891b2;
