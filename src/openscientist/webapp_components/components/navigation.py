@@ -162,3 +162,10 @@ def render_navigator(
         )
         hamburger.style("display: none").classes("mobile-menu-btn")
         _render_desktop_navigation(nav_items, active_style, inactive_style)
+        # Toasts are placed below the header, whatever its height.
+        ui.element("q-resize-observer").on(
+            "resize",
+            js_handler="""({ height }) => document.documentElement.style.setProperty(
+                "--os-header-height", `${height}px`
+            )""",
+        )
