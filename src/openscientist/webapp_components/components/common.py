@@ -109,7 +109,7 @@ CATEGORY_COLORS: dict[str, str] = {
     "chemistry": "orange",
     "bioinformatics": "cyan",
     "machine-learning": "indigo",
-    "data-science": "violet",
+    "data-science": "deep-purple",
     "genomics": "pink",
     "metabolomics": "amber",
     "proteomics": "lime",
