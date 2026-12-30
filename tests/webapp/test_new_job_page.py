@@ -1,5 +1,6 @@
 """Tests for new job page helpers."""
 
+import asyncio
 import inspect
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from nicegui.elements.upload_files import SmallFileUpload
 from nicegui.events import GenericEventArguments, UploadEventArguments, handle_event
 from nicegui.page import page
 from nicegui.slot import Slot
+from nicegui.testing import user_simulation
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -417,5 +419,51 @@ async def test_the_form_refuses_more_iterations_than_the_rows_cap(
         notify.call_args.args[0] == "A job may run at most 4 iterations, and this one asks for 9."
     )
     assert notify.call_args.kwargs["type"] == "negative"
+    async with AsyncSession(test_engine) as db:
+        assert (await db.execute(select(Job).where(Job.owner_id == user.id))).first() is None
+
+
+@pytest.mark.parametrize("blank", ["", "   \n"])
+async def test_starting_without_a_question_marks_the_field_until_the_user_types(
+    test_engine: AsyncEngine,
+    database: Forwarder,
+    signed_in_job_user: tuple[User, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blank: str,
+) -> None:
+    from openscientist import web_app
+    from openscientist.job_manager import JobManager
+    from openscientist.webapp_components.pages import new_job
+
+    user, token = signed_in_job_user
+    manager = JobManager(jobs_dir=tmp_path)
+    monkeypatch.setattr(manager, "_run_job", lambda job_id, run_mode="discovery": None)
+    monkeypatch.setattr(web_app, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(new_job, "check_provider_config", lambda: (True, "Mock", None))
+    message = "Please enter a research question"
+
+    async with user_simulation(root=new_job.new_job_page) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        await browser.should_see("Start Discovery", retries=50)
+        [question] = browser.find(ui.textarea).elements
+        assert question.error is None
+
+        if blank:
+            browser.find(ui.textarea).type(blank)
+        with patch.object(question, "run_method", wraps=question.run_method) as run_method:
+            browser.find(kind=ui.button, content="Start Discovery").click()
+            for _ in range(50):
+                if run_method.called or browser.notify.messages:
+                    break
+                await asyncio.sleep(0.1)
+        assert question.error == message
+        run_method.assert_called_once_with("focus")
+        assert browser.notify.messages == []
+
+        browser.find(ui.textarea).type("Why do corals bleach?")
+        assert question.error is None
+
     async with AsyncSession(test_engine) as db:
         assert (await db.execute(select(Job).where(Job.owner_id == user.id))).first() is None
