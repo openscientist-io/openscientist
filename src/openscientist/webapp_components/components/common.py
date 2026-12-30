@@ -90,13 +90,13 @@ DEFAULT_LANGUAGE = "en"
 
 
 STATUS_COLORS = {
-    JobStatus.PENDING: "gray",
+    JobStatus.PENDING: "grey-8",
     JobStatus.QUEUED: "blue",
     JobStatus.RUNNING: "teal",
     JobStatus.GENERATING_REPORT: "teal",
     JobStatus.COMPLETED: "green",
     JobStatus.FAILED: "red",
-    JobStatus.CANCELLED: "gray",
+    JobStatus.CANCELLED: "grey-8",
     JobStatus.AWAITING_FEEDBACK: "orange",
 }
 
@@ -118,7 +118,7 @@ CATEGORY_COLORS: dict[str, str] = {
 
 def get_category_color(category: str) -> str:
     """Quasar/Tailwind color for a skill category, case-insensitive."""
-    return CATEGORY_COLORS.get(category.lower(), "gray")
+    return CATEGORY_COLORS.get(category.lower(), "grey-8")
 
 
 def render_stat_badges(
@@ -154,7 +154,7 @@ def render_stat_badges(
 
     with ui.row().classes("w-full gap-1 flex-wrap items-center mb-1") as badges_row:
         for label, value, color in stats:
-            badge_color = color if color else "gray"
+            badge_color = color if color else "grey-8"
             icon = icons.get(label, "tag")
             with (
                 ui.badge(color=badge_color).props("outline").classes("px-2 py-0.5 text-xs"),
