@@ -163,8 +163,12 @@ def render_alert_banner(
     severity: str = "error",
     details: list[str] | None = None,
     expansion_title: str = "Details",
+    inset: bool = True,
 ) -> None:
-    """Render a generic alert banner for error, warning or info severity."""
+    """Render a generic alert banner for error, warning or info severity.
+
+    ``inset=False`` drops the outer spacing, for a banner that fills its container.
+    """
     colors = {
         "error": {
             "bg": "bg-red-50",
@@ -196,7 +200,7 @@ def render_alert_banner(
 
     # Wrapper div with padding avoids the w-full + margin overflow on mobile
     with (
-        ui.element("div").classes("w-full px-4 mt-4 box-border"),
+        ui.element("div").classes("w-full px-4 mt-4 box-border" if inset else "w-full"),
         ui.card().classes(f"w-full {c['bg']} border-l-4 {c['border']}"),
     ):
         with ui.row().classes("items-start gap-3 flex-wrap"):
