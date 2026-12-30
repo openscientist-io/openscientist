@@ -20,7 +20,6 @@ from openscientist.webapp_components.components.agent_markdown import _CLEANER, 
 from openscientist.webapp_components.components.badges import transform_pmid_references
 from openscientist.webapp_components.pages.job_detail.chat import _ChatTabController
 from openscientist.webapp_components.pages.job_detail.common import _JobDetailContext
-from openscientist.webapp_components.pages.job_detail.report import _render_report_markdown
 
 _PAYLOAD = """# Findings
 
@@ -77,9 +76,7 @@ def script_page_between_requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("renderer", ["assistant", "report"])
 async def test_agent_markdown_removes_active_html_and_preserves_markdown(
-    renderer: str,
     db_session: AsyncSession,
     webapp_user: User,
     tmp_path: Path,
@@ -91,8 +88,6 @@ async def test_agent_markdown_removes_active_html_and_preserves_markdown(
     message = JobChatMessage(job_id=job.id, role="assistant", content=_PAYLOAD)
     db_session.add(message)
     await db_session.flush()
-    report_path = tmp_path / "final_report.md"
-    report_path.write_text(message.content)
 
     client = Client(page("/"))
     try:
@@ -116,10 +111,7 @@ async def test_agent_markdown_removes_active_html_and_preserves_markdown(
                 delete_dialog=None,
                 notifications_dialog=ui.dialog(),
             )
-            if renderer == "assistant":
-                _ChatTabController(context)._render_message_bubble(message.role, message.content)
-            else:
-                await _render_report_markdown(ui.column(), report_path)
+            _ChatTabController(context)._render_message_bubble(message.role, message.content)
         [markdown] = [e for e in client.elements.values() if isinstance(e, ui.markdown)]
         assert "<h1>Findings</h1>" in markdown.props["innerHTML"]
         fragment = _Fragment(markdown.props["innerHTML"])

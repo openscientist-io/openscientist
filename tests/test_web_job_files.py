@@ -460,17 +460,17 @@ async def test_the_report_the_page_frames_reaches_its_owner(
 
 
 @pytest.mark.asyncio
-async def test_a_job_without_a_report_frames_nothing_and_serves_nothing(
+async def test_a_report_without_saved_html_is_rendered_and_a_missing_one_is_not_found(
     shared_job: _SharedJob, request_as
 ) -> None:
-    from openscientist.webapp_components.pages.job_detail import report
-
+    url = f"/web/jobs/{shared_job.job_id}/report.html"
     (shared_job.job_dir / "final_report.html").unlink()
-    with patch.object(report, "ui") as ui:
-        report._render_report_html_iframe(shared_job.job_dir, MagicMock(), MagicMock())
-    ui.element.assert_not_called()
+    response = await request_as(shared_job.owner, url)
+    assert response.status_code == 200
+    assert "Water boils." in response.text
 
-    response = await request_as(shared_job.owner, f"/web/jobs/{shared_job.job_id}/report.html")
+    (shared_job.job_dir / "final_report.md").unlink()
+    response = await request_as(shared_job.owner, url)
     assert response.status_code == 404
 
 

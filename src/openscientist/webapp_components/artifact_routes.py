@@ -20,7 +20,7 @@ from openscientist.artifact_packager import (
 from openscientist.database.models import Job, User
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
-from openscientist.job_files import job_file_exists, read_job_file_text, serve_job_file
+from openscientist.job_files import read_job_file_text, serve_job_file
 from openscientist.report.download import report_download_response, report_pdf_for_archive
 from openscientist.run_environment import run_environment_text
 from openscientist.share_service import viewer_has_direct_access
@@ -172,8 +172,6 @@ def _report_html(
     artifacts ZIP withholds from them. Both the on-disk HTML and the markdown
     are read through the symlink-safe walk, so a link the agent plants at
     either name is a missing report."""
-    if not job_file_exists(job_dir, "final_report.html"):
-        return None
     try:
         from openscientist.report.renderer import render_report_html
 
