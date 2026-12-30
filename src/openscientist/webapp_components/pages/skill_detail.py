@@ -95,7 +95,7 @@ async def skill_detail_page(category: str, slug: str) -> None:
                             if skill.tags:
                                 with ui.row().classes("gap-2 flex-wrap"):
                                     for tag in skill.tags:
-                                        ui.badge(tag, color="gray").props("outline dense")
+                                        ui.badge(tag, color="grey-8").props("outline dense")
 
                         # Metadata sidebar
                         with ui.column().classes("gap-2 sm:ml-4"):

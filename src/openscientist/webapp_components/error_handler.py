@@ -18,6 +18,7 @@ CATEGORY_UNKNOWN = "unknown"
 _TEXT_PATTERN = r'"text"\s*:\s*"([^"]+)"'
 _ERROR_PATTERN = r'(?:API Error|Error):\s*(.+?)(?:\.|$|")'
 _RESULT_PATTERN = r'"result"\s*:\s*"([^"]+)"'
+_CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
 _COMMON_ERROR_INDICATORS = [
     "does not exist",
     "not found",
@@ -141,9 +142,9 @@ def categorize_error(error_msg: str) -> str:
             return CATEGORY_CONFIGURATION
 
     # Provider errors: API keys, quotas, billing
+    if re.search(_CREDENTIALS_PATTERN, error_lower):
+        return CATEGORY_PROVIDER
     provider_patterns = [
-        "api key",
-        "authentication",
         "quota",
         "budget",
         "billing",
@@ -237,7 +238,7 @@ def _provider_steps(error_lower: str) -> list[str]:
             "Contact your administrator to increase the budget limits",
             "Start a new job with fewer iterations once there is budget",
         ]
-    if "api key" in error_lower or "authentication" in error_lower:
+    if re.search(_CREDENTIALS_PATTERN, error_lower):
         return [
             "Contact your administrator to update the API credentials",
             _NEW_JOB_ONCE_FIXED,
@@ -325,6 +326,11 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
 
     # Categorize the error
     category = categorize_error(error_msg)
+    steps = get_actionable_steps(category, error_msg)
+    # The extracted message can stop before the part of an API error naming the credentials
+    if category == CATEGORY_UNKNOWN and re.search(_CREDENTIALS_PATTERN, raw_error, re.IGNORECASE):
+        category = CATEGORY_PROVIDER
+        steps = get_actionable_steps(category, raw_error)
 
     # Generate user-friendly title and message based on category
     if category == CATEGORY_CONFIGURATION:
@@ -344,9 +350,6 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     else:
         title = "Unexpected Error"
         message = "An unexpected error occurred during job execution."
-
-    # Get actionable steps
-    steps = get_actionable_steps(category, error_msg)
 
     # Determine if admin contact is needed
     contact_admin = category in [

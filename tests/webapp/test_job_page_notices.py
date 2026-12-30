@@ -140,3 +140,19 @@ async def test_a_provider_error_does_not_send_the_owner_to_the_admin_billing_tab
     labels = await labels_of(status="failed", error_message="Billing is disabled")
     assert "Cloud Provider Error" in labels
     assert not [text for text in labels if "billing page" in text.lower()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Error code: 401 - authentication_error: invalid x-api-key",
+        "Failed to authenticate. API Error: 401 invalid x-api-key",
+        'API Error: 401 {"type":"error","error":{"type":"authentication_error",'
+        '"message":"invalid x-api-key"}}',
+    ],
+)
+async def test_a_rejected_api_key_asks_for_new_credentials(labels_of: LabelsOf, error: str) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    assert "Cloud Provider Error" in labels
+    assert "Contact your administrator to update the API credentials" in labels
