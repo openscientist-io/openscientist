@@ -114,6 +114,7 @@ async def set_user_priority_status(
 @require_admin
 async def admin_page(tab: str = "Users") -> None:
     """Admin page for managing orphaned jobs and user assignments."""
+    ui.page_title("Admin - OpenScientist")
     # Before the page is sent, so the links go into the first HTML the
     # browser receives and the settings icons render without a flash.
     ui.add_head_html(FONTAWESOME_HEAD_HTML)

@@ -539,6 +539,7 @@ async def _render_datasets_line(user_id: uuid.UUID) -> None:
 @require_auth
 async def new_job_page() -> None:
     """Job submission form."""
+    ui.page_title("New - OpenScientist")
     from openscientist import web_app
 
     job_manager = web_app.get_job_manager()
