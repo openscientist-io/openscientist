@@ -51,7 +51,7 @@ class ChatStoppedError(OpenScientistError, RuntimeError):
 
 
 class IterationLimitError(OpenScientistError, ValueError):
-    """Raised when a job asks for more iterations than the admin cap allows. A
+    """Raised when a job asks for fewer or more iterations than allowed. A
     ValueError, so the API returns it like any other create-job refusal."""
 
 

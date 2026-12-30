@@ -752,7 +752,7 @@ class TestJobManagerCreationSafety:
         job_id = str(uuid4())
         created_job = JobInfo(
             job_id=job_id,
-            research_question="Start me",
+            research_question="Start me now",
             status=JobStatus.PENDING,
             created_at="2026-01-01T00:00:00",
         )
@@ -786,7 +786,7 @@ class TestJobManagerCreationSafety:
         ):
             info = await manager.create_job(
                 job_id=job_id,
-                research_question="Start me",
+                research_question="Start me now",
                 data_files=[],
                 auto_start=True,
             )

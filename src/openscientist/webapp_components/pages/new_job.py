@@ -23,6 +23,7 @@ from openscientist.datasets import (
     picker_datasets,
 )
 from openscientist.exceptions import BudgetExceededError, IterationLimitError
+from openscientist.job.rules import MIN_QUESTION_LENGTH, default_iterations, fewest_iterations
 from openscientist.prior_jobs import (
     MAX_PRIOR_JOBS,
     PRIOR_JOBS_MOUNT,
@@ -54,8 +55,6 @@ from openscientist.webapp_components.utils.session import (
 )
 
 logger = logging.getLogger(__name__)
-
-MIN_QUESTION_LENGTH = 10
 
 app.on_startup(clear_upload_storage)
 app.on_shutdown(clear_upload_storage)
@@ -99,11 +98,11 @@ def _question_error(value: str) -> str | None:
 
 class _IterationsInput(ui.number):
     def __init__(self, iteration_cap: int) -> None:
-        self._lowest = min(2, iteration_cap)
+        self._lowest = fewest_iterations(iteration_cap)
         self._highest = iteration_cap
         super().__init__(
             label="Max Iterations",
-            value=min(10, iteration_cap),
+            value=default_iterations(iteration_cap),
             min=self._lowest,
             max=iteration_cap,
             step=1,
