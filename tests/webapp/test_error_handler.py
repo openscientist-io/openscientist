@@ -197,14 +197,14 @@ class TestGetActionableSteps:
         error = "MCP server failed to start"
         steps = get_actionable_steps(CATEGORY_RUNTIME, error)
         assert len(steps) > 0
-        assert any("mcp" in step.lower() for step in steps)
+        assert any("new job" in step for step in steps)
 
     def test_timeout_error(self):
         """Test actionable steps for timeout error."""
         error = "Operation timeout"
         steps = get_actionable_steps(CATEGORY_RUNTIME, error)
         assert len(steps) > 0
-        assert any("timeout" in step.lower() or "took too long" in step.lower() for step in steps)
+        assert any("fewer iterations" in step for step in steps)
 
     def test_research_error(self):
         """Test actionable steps for research/data error."""
@@ -218,9 +218,7 @@ class TestGetActionableSteps:
         error = "Unknown problem"
         steps = get_actionable_steps(CATEGORY_UNKNOWN, error)
         assert len(steps) > 0
-        assert any(
-            "unexpected" in step.lower() or "administrator" in step.lower() for step in steps
-        )
+        assert any("administrator" in step for step in steps)
 
 
 class TestGetUserFriendlyError:
