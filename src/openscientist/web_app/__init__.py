@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +30,7 @@ from nicegui import app, core, ui
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 
 from openscientist.container_manager import get_container_manager
@@ -53,7 +55,9 @@ from openscientist.webapp_components.components.badges import register_badge_hea
 from openscientist.webapp_components.components.common import (
     _inject_density_styles,
     _inject_thinking_status_styles,
+    render_not_found_state,
 )
+from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.socket_transport import DisconnectedSessionMiddleware
 
 _PACKAGE_DIR = Path(__file__).parent.parent
@@ -107,10 +111,44 @@ def _replace_nicegui_500() -> None:
     app.add_exception_handler(Exception, _page_500)
 
 
+def _replace_nicegui_404() -> None:
+    """The internal app's 404 page in the site's own style, with a way back."""
+    from nicegui.client import Client
+    from nicegui.page import page
+
+    from openscientist.auth.middleware import load_signed_in_user
+
+    async def _page_404(request: Request, exception: Exception) -> Response:
+        # NiceGUI's mount leaves itself as the endpoint when no route matched.
+        endpoint = request.scope.get("endpoint")
+        if (
+            isinstance(exception, HTTPException)
+            and endpoint not in (None, app)
+            and not request.scope.get("nicegui_page_path")
+        ):
+            # A route or static file that raised its own 404 answers with JSON.
+            return await http_exception_handler(request, exception)
+        logger.warning("%s not found", request.url)
+        with Client(page(""), request=request) as client:
+            signed_in = await load_signed_in_user()
+            if signed_in:
+                render_navigator()
+            render_not_found_state(
+                title="Page not found",
+                message="There is no page at this address.",
+                back_label="Back to Jobs" if signed_in else "Go to Sign In",
+                back_url="/jobs" if signed_in else "/login",
+            )
+        return client.build_response(request, 404)
+
+    app.add_exception_handler(404, _page_404)
+
+
 def _configure_nicegui_app() -> None:
-    """The NiceGUI app's own patches, error page and middleware, set up before it starts."""
+    """The NiceGUI app's own patches, error pages and middleware, set up before it starts."""
     _patch_nicegui_timer()
     _replace_nicegui_500()
+    _replace_nicegui_404()
     app.add_middleware(DisconnectedSessionMiddleware)
 
 

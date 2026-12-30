@@ -19,7 +19,7 @@ from starlette.responses import RedirectResponse
 from openscientist.auth.access import user_access_allowed
 from openscientist.database.models import Session, User
 from openscientist.database.models.session import hash_session_token
-from openscientist.database.retry import is_connection_error
+from openscientist.database.retry import DatabaseUnavailableError, is_connection_error
 from openscientist.database.session import get_admin_session
 
 logger = logging.getLogger(__name__)
@@ -183,6 +183,43 @@ def _show_database_unavailable() -> None:
         ui.button("Retry", icon="refresh", on_click=ui.navigate.reload)
 
 
+async def _validate_within_page_deadline(session_token: str) -> dict[str, Any] | None:
+    """``validate_session`` raising ``DatabaseUnavailableError`` when the
+    database has not answered just inside the page's ``response_timeout``."""
+    page = ui.context.client.page
+    deadline = page.response_timeout - _OUTAGE_PAGE_SECONDS
+    check = asyncio.create_task(validate_session(session_token))
+    try:
+        done, _ = await asyncio.wait({check}, timeout=deadline)
+    except asyncio.CancelledError:
+        _abandon(check)
+        raise
+    if not done:
+        _abandon(check)
+        raise DatabaseUnavailableError(f"no answer within {deadline:.1f} s for {page.path}")
+    return check.result()
+
+
+async def load_signed_in_user() -> bool:
+    """Whether the page's visitor is signed in, storing who they are for the
+    navigation. For a page open to everyone, so an unreachable database reads
+    as signed out."""
+    session_token = get_session_token()
+    if not session_token:
+        return False
+    try:
+        user_info = await _validate_within_page_deadline(session_token)
+    except Exception as e:
+        if not is_connection_error(e):
+            raise
+        logger.error("Database unreachable while checking a session: %s", e)
+        return False
+    if user_info is None:
+        return False
+    _store_authenticated_user(user_info)
+    return True
+
+
 def require_auth(func: Callable[..., Any]) -> Callable[..., Any]:
     """Require authentication for an async page.
 
@@ -206,26 +243,8 @@ def require_auth(func: Callable[..., Any]) -> Callable[..., Any]:
             logger.debug("No session token, redirecting to login")
             return _redirect_to_login()
 
-        page = ui.context.client.page
-        deadline = page.response_timeout - _OUTAGE_PAGE_SECONDS
-        check = asyncio.create_task(validate_session(session_token))
         try:
-            done, _ = await asyncio.wait({check}, timeout=deadline)
-        except asyncio.CancelledError:
-            _abandon(check)
-            raise
-        if not done:
-            _abandon(check)
-            logger.error(
-                "The database did not answer within %.1f s while checking a session for %s",
-                deadline,
-                page.path,
-            )
-            ui.context.client.content.clear()
-            _show_database_unavailable()
-            return None
-        try:
-            user_info = check.result()
+            user_info = await _validate_within_page_deadline(session_token)
         except Exception as e:
             if not is_connection_error(e):
                 raise
