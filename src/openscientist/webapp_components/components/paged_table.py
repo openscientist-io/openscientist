@@ -97,6 +97,28 @@ def requested_rows_per_page(pagination: object, current: int) -> int:
     return current
 
 
+_HIDDEN_BELOW = {
+    "phone": "",
+    "tablet": "max-md:hidden",
+    "laptop": "max-lg:hidden",
+    "desktop": "max-xl:hidden",
+}
+
+
+def shown_from(
+    screen: Literal["phone", "tablet", "laptop", "desktop"], *, wraps: bool = False
+) -> dict[str, str]:
+    """The part of a column's definition that shows it from ``screen`` on, a
+    tablet starting at 768px, a laptop at 1024px and a desktop at 1280px.
+
+    With ``wraps`` long text breaks into lines instead of widening the table."""
+    hidden = _HIDDEN_BELOW[screen]
+    return {
+        "classes": f"{hidden} whitespace-normal wrap-anywhere".strip() if wraps else hidden,
+        "headerClasses": hidden,
+    }
+
+
 EmptyState = str | Callable[[], None]
 """The message shown, or the renderer of what is shown, while a table has no rows at all."""
 
@@ -170,7 +192,7 @@ class PagedTable:
             rows=[],
             row_key=row_key,
             pagination=self._pagination(1, 0),
-        ).classes("w-full")
+        ).classes("w-full max-md:[&_td]:px-2 max-md:[&_th]:px-2 max-md:[&_th]:whitespace-normal")
         self._table.props(f':rows-per-page-options="{list(ROWS_PER_PAGE_OPTIONS)}"')
         self._table.props("loading")
         if sort is not None:

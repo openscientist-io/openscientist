@@ -30,6 +30,7 @@ from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
     TableSort,
+    shown_from,
 )
 from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import revalidate_session
@@ -65,20 +66,41 @@ _ACTIONS_SLOT = r"""
 def _api_key_columns(is_admin: bool) -> list[dict[str, Any]]:
     """Return table column definitions, including User column for admins."""
     columns = [
-        {"name": "name", "label": "Name", "field": "name", "align": "left", "sortable": True},
+        {
+            "name": "name",
+            "label": "Name",
+            "field": "name",
+            "align": "left",
+            "sortable": True,
+            **shown_from("phone", wraps=True),
+        },
     ]
     if is_admin:
         columns.append(
-            {"name": "user", "label": "User", "field": "user", "align": "left", "sortable": True}
+            {
+                "name": "user",
+                "label": "User",
+                "field": "user",
+                "align": "left",
+                "sortable": True,
+                **shown_from("tablet", wraps=True),
+            }
         )
     columns.extend(
         [
-            {"name": "created_at", "label": "Created", "field": "created_at", "align": "left"},
+            {
+                "name": "created_at",
+                "label": "Created",
+                "field": "created_at",
+                "align": "left",
+                **shown_from("laptop" if is_admin else "tablet"),
+            },
             {
                 "name": "last_used_at",
                 "label": "Last Used",
                 "field": "last_used_at",
                 "align": "left",
+                **shown_from("tablet"),
             },
             {
                 "name": "usage_count",
@@ -86,6 +108,7 @@ def _api_key_columns(is_admin: bool) -> list[dict[str, Any]]:
                 "field": "usage_count",
                 "align": "center",
                 "sortable": True,
+                **shown_from("tablet"),
             },
             {"name": "status", "label": "Status", "field": "status", "align": "center"},
             {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},

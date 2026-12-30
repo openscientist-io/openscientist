@@ -57,6 +57,7 @@ from openscientist.webapp_components.components.navigation import render_navigat
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    shown_from,
 )
 from openscientist.webapp_components.components.queue import queue_explanation
 from openscientist.webapp_components.utils import session_checked_timer
@@ -69,11 +70,6 @@ logger = logging.getLogger(__name__)
 
 _QUESTION_CHARS = 500
 
-#: The research question wraps and clamps to three lines, the Job ID and the
-#: stat columns drop out under 640px, so the table never runs past a phone
-#: screen. The question cell opens the job, which stands in for the Job ID
-#: badge on narrow screens, and its tooltip carries the question as far as
-#: the row holds it.
 _JOBS_TABLE_STYLES = """
 <style>
 .os-jobs-question {
@@ -89,66 +85,90 @@ _JOBS_TABLE_STYLES = """
   color: inherit;
   text-decoration: none;
 }
-@media (max-width: 640px) {
-  .os-jobs-table .os-hide-phone { display: none; }
-}
 </style>
 """
 
-#: A column that drops out on a phone, its cells and its header alike.
-_HIDE_ON_PHONE = {"classes": "os-hide-phone", "headerClasses": "os-hide-phone"}
+_JOB_ID_COLUMN = {
+    "name": "job_id",
+    "label": "Job ID",
+    "field": "job_id",
+    "align": "left",
+    **shown_from("laptop"),
+}
+_QUESTION_COLUMN = {
+    "name": "question",
+    "label": "Research Question",
+    "field": "question",
+    "align": "left",
+}
+_STATUS_COLUMN = {"name": "status", "label": "Status", "field": "status", "align": "center"}
+_FINDINGS_COLUMN = {
+    "name": "findings",
+    "label": "Findings",
+    "field": "findings",
+    "align": "center",
+    **shown_from("laptop"),
+}
+_COST_COLUMN = {
+    "name": "cost",
+    "label": "Cost",
+    "field": "cost",
+    "align": "center",
+    **shown_from("laptop"),
+}
+_ACTIONS_COLUMN = {"name": "actions", "label": "Actions", "field": "actions", "align": "center"}
 
 _OWNED_COLUMNS = [
-    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left", **_HIDE_ON_PHONE},
-    {"name": "question", "label": "Research Question", "field": "question", "align": "left"},
-    {"name": "status", "label": "Status", "field": "status", "align": "center"},
+    _JOB_ID_COLUMN,
+    _QUESTION_COLUMN,
+    _STATUS_COLUMN,
     {
         "name": "iterations",
         "label": "Iterations",
         "field": "iterations",
         "align": "center",
-        **_HIDE_ON_PHONE,
+        **shown_from("tablet"),
     },
+    _FINDINGS_COLUMN,
+    _COST_COLUMN,
     {
-        "name": "findings",
-        "label": "Findings",
-        "field": "findings",
-        "align": "center",
-        **_HIDE_ON_PHONE,
+        "name": "created",
+        "label": "Created",
+        "field": "created",
+        "align": "left",
+        **shown_from("tablet"),
     },
-    {"name": "cost", "label": "Cost", "field": "cost", "align": "center", **_HIDE_ON_PHONE},
-    {"name": "created", "label": "Created", "field": "created", "align": "left", **_HIDE_ON_PHONE},
-    {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
+    _ACTIONS_COLUMN,
 ]
 
 _SHARED_COLUMNS = [
-    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left", **_HIDE_ON_PHONE},
-    {"name": "question", "label": "Research Question", "field": "question", "align": "left"},
-    {"name": "owner", "label": "Owner", "field": "owner", "align": "left", **_HIDE_ON_PHONE},
+    _JOB_ID_COLUMN,
+    _QUESTION_COLUMN,
+    {
+        "name": "owner",
+        "label": "Owner",
+        "field": "owner",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
     {
         "name": "permission",
         "label": "Permission",
         "field": "permission",
         "align": "center",
-        **_HIDE_ON_PHONE,
+        **shown_from("tablet"),
     },
-    {"name": "status", "label": "Status", "field": "status", "align": "center"},
+    _STATUS_COLUMN,
     {
         "name": "iterations",
         "label": "Iterations",
         "field": "iterations",
         "align": "center",
-        **_HIDE_ON_PHONE,
+        **shown_from("laptop"),
     },
-    {
-        "name": "findings",
-        "label": "Findings",
-        "field": "findings",
-        "align": "center",
-        **_HIDE_ON_PHONE,
-    },
-    {"name": "cost", "label": "Cost", "field": "cost", "align": "center", **_HIDE_ON_PHONE},
-    {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
+    _FINDINGS_COLUMN,
+    _COST_COLUMN,
+    _ACTIONS_COLUMN,
 ]
 
 
@@ -495,7 +515,6 @@ async def _load_shared_jobs(
 
 def _setup_jobs_table(table: ui.table, *, extra_slots: Mapping[str, str]) -> None:
     """The look and the slots every jobs table shares."""
-    table.classes("os-jobs-table")
     table.props(f"lang={DEFAULT_LANGUAGE}")
     table.add_slot("body-cell-job_id", render_job_id_slot())
     table.add_slot("body-cell-question", render_question_slot())

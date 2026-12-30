@@ -60,9 +60,11 @@ from openscientist.webapp_components.components.common import (
     render_search_action,
     render_search_actions,
     render_stat_badges,
+    render_user_name_slot,
 )
 from openscientist.webapp_components.components.job_table import (
     render_job_id_slot,
+    render_job_title_slot,
     render_status_cell_slot,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
@@ -70,6 +72,7 @@ from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
     TableSort,
+    shown_from,
 )
 from openscientist.webapp_components.pages.billing import render_billing_panel
 from openscientist.webapp_components.pages.datasets_panel import render_datasets_panel
@@ -202,10 +205,22 @@ async def admin_page() -> None:
 
 
 _ORPHANED_JOB_COLUMNS = [
-    {"name": "id", "label": "Job ID", "field": "id", "align": "left"},
-    {"name": "title", "label": "Title", "field": "title", "align": "left"},
+    {"name": "id", "label": "Job ID", "field": "id", "align": "left", **shown_from("tablet")},
+    {
+        "name": "title",
+        "label": "Title",
+        "field": "title",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
     {"name": "status", "label": "Status", "field": "status", "align": "left"},
-    {"name": "created_at", "label": "Created", "field": "created_at", "align": "left"},
+    {
+        "name": "created_at",
+        "label": "Created",
+        "field": "created_at",
+        "align": "left",
+        **shown_from("tablet"),
+    },
     {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
 
@@ -227,6 +242,7 @@ def _orphaned_job_rows(jobs: list[Job]) -> list[dict[str, Any]]:
 
 def _setup_orphaned_jobs_table(table: ui.table) -> None:
     table.add_slot("body-cell-id", render_job_id_slot(field_name="full_id"))
+    table.add_slot("body-cell-title", render_job_title_slot("title", job_id_field="full_id"))
     table.add_slot(
         "body-cell-actions",
         make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
@@ -269,8 +285,20 @@ async def render_orphaned_jobs_panel() -> None:
 
 
 _ASSIGNEE_COLUMNS: list[dict[str, Any]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left"},
-    {"name": "email", "label": "Email", "field": "email", "align": "left"},
+    {
+        "name": "name",
+        "label": "Name",
+        "field": "name",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
+    {
+        "name": "email",
+        "label": "Email",
+        "field": "email",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
     {"name": "actions", "label": "", "field": "actions", "align": "right"},
 ]
 
@@ -295,6 +323,7 @@ def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
         return TablePage(rows, total)
 
     def setup(table: ui.table) -> None:
+        table.add_slot("body-cell-name", render_user_name_slot())
         table.add_slot(
             "body-cell-actions",
             make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
@@ -425,14 +454,29 @@ def _get_admin_current_user_id() -> str | None:
 
 def _admin_users_columns() -> list[dict[str, Any]]:
     return [
-        {"name": "name", "label": "Name", "field": "name", "align": "left", "sortable": True},
-        {"name": "email", "label": "Email", "field": "email", "align": "left", "sortable": True},
+        {
+            "name": "name",
+            "label": "Name",
+            "field": "name",
+            "align": "left",
+            "sortable": True,
+            **shown_from("phone", wraps=True),
+        },
+        {
+            "name": "email",
+            "label": "Email",
+            "field": "email",
+            "align": "left",
+            "sortable": True,
+            **shown_from("tablet", wraps=True),
+        },
         {
             "name": "providers",
             "label": "Signs in with",
             "field": "providers",
             "align": "left",
             "sortable": True,
+            **shown_from("desktop"),
         },
         {
             "name": "created_at",
@@ -440,6 +484,7 @@ def _admin_users_columns() -> list[dict[str, Any]]:
             "field": "created_at",
             "align": "left",
             "sortable": True,
+            **shown_from("laptop"),
         },
         {
             "name": "waiting",
@@ -447,6 +492,7 @@ def _admin_users_columns() -> list[dict[str, Any]]:
             "field": "waiting",
             "align": "left",
             "sortable": True,
+            **shown_from("laptop"),
         },
         {
             "name": "job_count",
@@ -454,6 +500,7 @@ def _admin_users_columns() -> list[dict[str, Any]]:
             "field": "job_count",
             "align": "center",
             "sortable": True,
+            **shown_from("tablet"),
         },
         {
             "name": "approval_status",
@@ -467,6 +514,7 @@ def _admin_users_columns() -> list[dict[str, Any]]:
             "field": "is_priority",
             "align": "center",
             "sortable": True,
+            **shown_from("tablet"),
         },
         {
             "name": "is_admin",
@@ -474,6 +522,7 @@ def _admin_users_columns() -> list[dict[str, Any]]:
             "field": "is_admin",
             "align": "center",
             "sortable": True,
+            **shown_from("tablet"),
         },
     ]
 
@@ -1141,17 +1190,59 @@ _SPEND_SLOT = r"""
 """
 
 _DASHBOARD_JOB_COLUMNS: list[dict[str, Any]] = [
-    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left"},
-    {"name": "title", "label": "Question", "field": "title", "align": "left"},
+    {
+        "name": "job_id",
+        "label": "Job ID",
+        "field": "job_id",
+        "align": "left",
+        **shown_from("laptop"),
+    },
+    {
+        "name": "title",
+        "label": "Question",
+        "field": "title",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
     {"name": "status", "label": "Status", "field": "status", "align": "center"},
-    {"name": "spend", "label": "Spend", "field": "spend", "align": "center"},
-    {"name": "iteration", "label": "Iteration", "field": "iteration", "align": "left"},
-    {"name": "owner", "label": "Owner", "field": "owner", "align": "left"},
-    {"name": "containers", "label": "Containers", "field": "containers", "align": "left"},
+    {
+        "name": "spend",
+        "label": "Spend",
+        "field": "spend",
+        "align": "center",
+        **shown_from("laptop"),
+    },
+    {
+        "name": "iteration",
+        "label": "Iteration",
+        "field": "iteration",
+        "align": "left",
+        **shown_from("desktop"),
+    },
+    {
+        "name": "owner",
+        "label": "Owner",
+        "field": "owner",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
+    {
+        "name": "containers",
+        "label": "Containers",
+        "field": "containers",
+        "align": "left",
+        **shown_from("tablet"),
+    },
 ]
 
 _DASHBOARD_ORPHAN_COLUMNS: list[dict[str, Any]] = [
-    {"name": "containers", "label": "Container", "field": "containers", "align": "left"},
+    {
+        "name": "containers",
+        "label": "Container",
+        "field": "containers",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
 ]
 
 _ORPHANS_EXPANDED_KEY = "admin_orphan_containers_expanded"
@@ -1190,6 +1281,7 @@ def _dashboard_job_row(card: JobCardView) -> dict[str, Any]:
 
 def _setup_dashboard_job_table(table: ui.table) -> None:
     table.add_slot("body-cell-job_id", render_job_id_slot())
+    table.add_slot("body-cell-title", render_job_title_slot("title"))
     table.add_slot("body-cell-status", render_status_cell_slot())
     table.add_slot("body-cell-spend", _SPEND_SLOT)
     table.add_slot("body-cell-containers", _CONTAINER_LINES_SLOT)
@@ -1517,10 +1609,28 @@ _REVIEW_TOKEN_ACTIONS_SLOT = f"""
 
 def _review_token_columns() -> list[dict[str, Any]]:
     return [
-        {"name": "label", "label": "Label", "field": "label", "align": "left"},
+        {
+            "name": "label",
+            "label": "Label",
+            "field": "label",
+            "align": "left",
+            **shown_from("phone", wraps=True),
+        },
         {"name": "status", "label": "Status", "field": "status", "align": "center"},
-        {"name": "created_at", "label": "Created", "field": "created_at", "align": "left"},
-        {"name": "expires_at", "label": "Expires", "field": "expires_at", "align": "left"},
+        {
+            "name": "created_at",
+            "label": "Created",
+            "field": "created_at",
+            "align": "left",
+            **shown_from("tablet"),
+        },
+        {
+            "name": "expires_at",
+            "label": "Expires",
+            "field": "expires_at",
+            "align": "left",
+            **shown_from("tablet"),
+        },
         {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
     ]
 

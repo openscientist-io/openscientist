@@ -29,6 +29,7 @@ from openscientist.webapp_components.components.common import (
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    shown_from,
 )
 from openscientist.webapp_components.utils.client_guard import in_page_client
 from openscientist.webapp_components.utils.permissions import (
@@ -93,7 +94,13 @@ async def _load_job_shares(
 
 
 _SHARE_COLUMNS: list[dict[str, Any]] = [
-    {"name": "user", "label": "User", "field": "email", "align": "left"},
+    {
+        "name": "user",
+        "label": "User",
+        "field": "email",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
     {"name": "permission", "label": "Permission", "field": "permission", "align": "center"},
     {"name": "actions", "label": "", "field": "id", "align": "right"},
 ]

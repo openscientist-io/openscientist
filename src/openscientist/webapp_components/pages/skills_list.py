@@ -21,15 +21,43 @@ from openscientist.webapp_components.components.common import (
     get_category_color,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    shown_from,
+)
 
 logger = logging.getLogger(__name__)
 
 _SKILL_COLUMNS: list[dict[str, str]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left"},
-    {"name": "category", "label": "Category", "field": "category", "align": "center"},
-    {"name": "source", "label": "Source", "field": "source", "align": "left"},
-    {"name": "last_synced", "label": "Last Synced", "field": "last_synced", "align": "left"},
+    {
+        "name": "name",
+        "label": "Name",
+        "field": "name",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
+    {
+        "name": "category",
+        "label": "Category",
+        "field": "category",
+        "align": "center",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "source",
+        "label": "Source",
+        "field": "source",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
+    {
+        "name": "last_synced",
+        "label": "Last Synced",
+        "field": "last_synced",
+        "align": "left",
+        **shown_from("laptop"),
+    },
 ]
 
 _CATEGORY_SLOT = r"""

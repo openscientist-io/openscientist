@@ -12,6 +12,7 @@ from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
     list_page,
+    shown_from,
 )
 from openscientist.webapp_components.utils import session_checked_timer
 from openscientist.webapp_components.utils.permissions import admin_access
@@ -21,13 +22,55 @@ logger = logging.getLogger(__name__)
 REFRESH_SECONDS = 5.0
 
 _COLUMNS = [
-    {"name": "position", "label": "Place", "field": "position", "align": "right"},
-    {"name": "job_id", "label": "Job ID", "field": "job_id", "align": "left"},
-    {"name": "owner", "label": "Owner", "field": "owner", "align": "left"},
-    {"name": "priority", "label": "Priority user", "field": "priority", "align": "center"},
-    {"name": "slot_hours", "label": "Slot hours", "field": "slot_hours", "align": "right"},
-    {"name": "queued", "label": "Queued since", "field": "queued", "align": "left"},
-    {"name": "waits_on", "label": "Waits on", "field": "waits_on", "align": "left"},
+    {
+        "name": "position",
+        "label": "Place",
+        "field": "position",
+        "align": "right",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "job_id",
+        "label": "Job ID",
+        "field": "job_id",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
+    {
+        "name": "owner",
+        "label": "Owner",
+        "field": "owner",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
+    {
+        "name": "priority",
+        "label": "Priority user",
+        "field": "priority",
+        "align": "center",
+        **shown_from("laptop"),
+    },
+    {
+        "name": "slot_hours",
+        "label": "Slot hours",
+        "field": "slot_hours",
+        "align": "right",
+        **shown_from("desktop"),
+    },
+    {
+        "name": "queued",
+        "label": "Queued since",
+        "field": "queued",
+        "align": "left",
+        **shown_from("laptop"),
+    },
+    {
+        "name": "waits_on",
+        "label": "Waits on",
+        "field": "waits_on",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
 ]
 
 

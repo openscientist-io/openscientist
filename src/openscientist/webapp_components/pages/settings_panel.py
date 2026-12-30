@@ -45,6 +45,7 @@ from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
     list_page,
+    shown_from,
 )
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
@@ -522,7 +523,13 @@ async def _history_page(search: str, offset: int, limit: int) -> TablePage | Non
 
 
 _DOMAIN_COLUMNS: list[dict[str, str]] = [
-    {"name": "domain", "label": "Domain", "field": "domain", "align": "left"},
+    {
+        "name": "domain",
+        "label": "Domain",
+        "field": "domain",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
     {"name": "actions", "label": "", "field": "domain", "align": "right"},
 ]
 
@@ -633,11 +640,41 @@ def _history_table() -> PagedTable:
         return PagedTable(
             _history_page,
             columns=[
-                {"name": "when", "label": "When", "field": "when", "align": "left"},
-                {"name": "who", "label": "Who", "field": "who", "align": "left"},
-                {"name": "setting", "label": "Setting", "field": "setting", "align": "left"},
-                {"name": "old", "label": "Old", "field": "old", "align": "left"},
-                {"name": "new", "label": "New", "field": "new", "align": "left"},
+                {
+                    "name": "when",
+                    "label": "When",
+                    "field": "when",
+                    "align": "left",
+                    **shown_from("tablet"),
+                },
+                {
+                    "name": "who",
+                    "label": "Who",
+                    "field": "who",
+                    "align": "left",
+                    **shown_from("tablet", wraps=True),
+                },
+                {
+                    "name": "setting",
+                    "label": "Setting",
+                    "field": "setting",
+                    "align": "left",
+                    **shown_from("phone", wraps=True),
+                },
+                {
+                    "name": "old",
+                    "label": "Old",
+                    "field": "old",
+                    "align": "left",
+                    **shown_from("phone", wraps=True),
+                },
+                {
+                    "name": "new",
+                    "label": "New",
+                    "field": "new",
+                    "align": "left",
+                    **shown_from("phone", wraps=True),
+                },
             ],
             row_key="id",
             search_placeholder="Search changes by setting, value or admin",
