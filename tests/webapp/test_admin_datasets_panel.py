@@ -842,5 +842,10 @@ async def test_register_adds_a_version_to_the_live_dataset_with_the_entry_path_n
             "register", rows[entry["name"]]
         )
         await browser.should_see("Version 2 of Older MONDO added", retries=200)
-        row = await _row_of(browser, entry["slug"])
-    assert row["version"] == 2
+        await _rows_once(
+            browser,
+            "datasets",
+            lambda rows: any(
+                row.get("slug") == entry["slug"] and row["version"] == 2 for row in rows
+            ),
+        )
