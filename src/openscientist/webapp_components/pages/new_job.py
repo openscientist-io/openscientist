@@ -107,7 +107,12 @@ async def _submit_job(
 
     question = research_question.value.strip()
     if not question:
-        ui.notify("Please enter a research question", type="negative")
+        research_question.validate()
+        # Quasar focuses without scrolling, which on a phone leaves the message out of view.
+        research_question.run_method("focus")
+        ui.run_javascript(
+            f'getHtmlElement({research_question.id}).scrollIntoView({{block: "center"}})'
+        )
         return
 
     current_user_id = user_info["user_id"]
@@ -580,7 +585,10 @@ async def new_job_page() -> None:
             ui.textarea(
                 label="Research Question",
                 placeholder="e.g., What interesting patterns can be found in the attached data, and what biological mechanisms explain them?",
-                validation={"Too short": lambda value: len(value) >= 10},
+                validation={
+                    "Please enter a research question": lambda value: bool(value.strip()),
+                    "Too short": lambda value: len(value) >= 10,
+                },
             )
             .classes("w-full")
             .props("outlined autogrow input-style={'minHeight': '72px'}")
