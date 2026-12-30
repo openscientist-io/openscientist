@@ -13,9 +13,11 @@ import pytest_asyncio
 from nicegui import app, ui
 from nicegui.client import Client
 from nicegui.element_filter import ElementFilter
+from nicegui.testing import user_simulation
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.auth.middleware import require_auth
 from openscientist.database.models import (
     Administrator,
     CostRecord,
@@ -496,6 +498,46 @@ async def test_a_double_click_creates_exactly_one_review_token(
     assert created._props.get("persistent") is True
     # A dialog inside a closed one never shows.
     assert create_dialog not in created.ancestors()
+
+
+@pytest.mark.asyncio
+async def test_the_token_dialog_always_opens_empty_and_without_an_error(
+    database: Forwarder, signed_in_admin: tuple[User, str]
+) -> None:
+    async with user_simulation(root=require_auth(render_review_tokens_panel)) as browser:
+        browser.http_client.cookies.set("session_token", signed_in_admin[1])
+        await browser.open("/")
+        await browser.should_see(marker="open-create-token", retries=50)
+        assert browser.client is not None
+        label, _, dialog = _token_dialog(browser.client)
+        opener = browser.find(marker="open-create-token")
+        opener.click()
+        create = browser.find(kind=ui.button, content="Create")
+
+        def reopened() -> tuple[bool, str | None, str | None]:
+            opener.click()
+            return dialog.value, label.value, label.error
+
+        create.click()
+        await browser.should_see("Reviewer label is required", retries=50)
+        assert label.error == "Required"
+        browser.find(kind=ui.button, content="Cancel").click()
+        assert not dialog.value
+        assert reopened() == (True, "", None)
+
+        label.set_value("Unstorable\x00reviewer")
+        create.click()
+        await browser.should_see("Failed to create token. Please try again.", retries=50)
+        assert (dialog.value, label.value) == (True, "Unstorable\x00reviewer")
+        # A click outside only reports the dialog as closed.
+        dialog.set_value(False)
+        assert reopened() == (True, "", None)
+
+        label.set_value("Reviewer 1")
+        create.click()
+        await browser.should_see("Review Token Created", retries=50)
+        assert not dialog.value
+        assert reopened() == (True, "", None)
 
 
 @pytest.mark.asyncio

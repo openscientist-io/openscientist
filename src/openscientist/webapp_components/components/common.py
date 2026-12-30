@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from nicegui import ui
+from nicegui.events import ValueChangeEventArguments
 
 from openscientist.job.types import JobStatus
 
@@ -313,6 +314,21 @@ def render_dialog_actions(
     with ui.row().classes("w-full justify-end gap-2 mt-4"):
         ui.button(cancel_label, on_click=on_cancel).props("flat")
         return ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
+
+
+def empty_on_open(dialog: ui.dialog, field: ui.input) -> None:
+    """Empty ``field`` and clear its error every time ``dialog`` opens.
+
+    Emptying it as the dialog closes would not last, since the browser then
+    puts the typed text back into the field it removes from the page.
+    """
+
+    def on_change(event: ValueChangeEventArguments[bool]) -> None:
+        if event.value:
+            field.value = ""
+            field.error = None
+
+    dialog.on_value_change(on_change)
 
 
 def make_action_button_slot(

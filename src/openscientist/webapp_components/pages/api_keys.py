@@ -18,6 +18,7 @@ from openscientist.database.rls import set_current_user
 from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session, get_session_ctx
 from openscientist.webapp_components.components.common import (
+    empty_on_open,
     format_relative_time,
     render_dialog_actions,
     render_search_action,
@@ -394,6 +395,7 @@ def _make_create_key_handler(
         key_name = _normalize_key_name(key_name_input.value)
         error = _validate_key_name(key_name)
         if error:
+            key_name_input.validate()
             ui.notify(error, type="negative")
             return
         try:
@@ -406,7 +408,6 @@ def _make_create_key_handler(
             ui.notify("Failed to create key. Please try again.", type="negative")
             return
         dialog.close()
-        key_name_input.value = ""
         await _show_key_created_dialog(full_key)
         await load_keys()
 
@@ -439,6 +440,7 @@ def _create_key_dialog(user_id: str, load_keys: Callable[[], Awaitable[None]]) -
             on_cancel=dialog.close,
             confirm_label="Create",
         ).mark("create-key")
+    empty_on_open(dialog, key_name_input)
     return dialog
 
 
