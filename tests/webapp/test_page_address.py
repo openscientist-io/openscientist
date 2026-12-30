@@ -195,13 +195,12 @@ async def test_a_link_to_a_report_loads_it(visitor: _Visitor, tmp_path: Path, ht
     async with _browsing(visitor.token) as browser:
         await browser.open(f"/job/{visitor.completed}?tab=Report")
         assert _open_tab(browser) == "Report"
-        if html:
-            source = f"/web/jobs/{visitor.completed}/report.html"
-            assert source in {
-                element.props.get("src") for element in _elements(browser, ui.element)
-            }
-        else:
-            await browser.should_see("The written conclusion", retries=50)
+        source = f"/web/jobs/{visitor.completed}/report.html"
+        await _eventually(
+            lambda: (
+                source in {element.props.get("src") for element in _elements(browser, ui.element)}
+            )
+        )
 
 
 @pytest.mark.asyncio
