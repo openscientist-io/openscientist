@@ -68,6 +68,24 @@ def _probe_ollama_context_tokens(base_url: str, model_id: str) -> int | None:
     return None
 
 
+def _probe_ollama_image_input(base_url: str, model_id: str) -> bool | None:
+    """Whether ``/api/show`` lists ``vision`` among the model's capabilities, or None.
+
+    Unlike the served window, this is known for a model not yet in memory.
+    """
+    try:
+        resp = requests.post(
+            f"{_ollama_http_base(base_url)}/api/show", json={"model": model_id}, timeout=5
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.debug("Ollama /api/show probe failed: %s", exc)
+        return None
+    capabilities = payload.get("capabilities") if isinstance(payload, dict) else None
+    return "vision" in capabilities if isinstance(capabilities, list) else None
+
+
 class OllamaProvider(OpenAiWireCompatible):
     """Local Ollama server driven by omp (open-weight models)."""
 
@@ -166,6 +184,10 @@ class OllamaProvider(OpenAiWireCompatible):
             return None
         return _probe_ollama_context_tokens(get_settings().provider.ollama_base_url, model)
 
+    def probe_image_input(self) -> bool | None:
+        s = get_settings().provider
+        return _probe_ollama_image_input(s.ollama_base_url, s.model or _DEFAULT_MODEL)
+
     def omp_model_catalog(self, *, context_window: int) -> OmpModelCatalog | None:
         model_id = self.effective_model_name()
         if not model_id:
@@ -180,5 +202,6 @@ class OllamaProvider(OpenAiWireCompatible):
             base_url=proxy or get_settings().provider.ollama_base_url,
             model_id=model_id,
             context_window=context_window,
+            image_input=bool(get_settings().provider.model_image_input),
             api_key=key,
         )

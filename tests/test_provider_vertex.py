@@ -578,7 +578,7 @@ class TestVertexOmpCatalog:
                 "contextWindow": 128000,
                 "maxTokens": 32768,
                 "reasoning": True,
-                "input": ["text"],
+                "input": ["text", "image"],
             }
         ]
 

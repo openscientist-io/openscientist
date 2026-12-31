@@ -67,6 +67,7 @@ def self_hosted_omp_model_catalog(
     base_url: str,
     model_id: str,
     context_window: int,
+    image_input: bool,
     api_key: str | None,
     max_output_tokens: int = 32768,
 ) -> OmpModelCatalog:
@@ -88,7 +89,7 @@ def self_hosted_omp_model_catalog(
                 "contextWindow": context_window,
                 "maxTokens": max_output_tokens,
                 "reasoning": True,
-                "input": ["text"],
+                "input": ["text", "image"] if image_input else ["text"],
             }
         ],
     }
@@ -529,21 +530,29 @@ class Provider(abc.ABC):
         """Launched context window from a direct probe, or None (hosted APIs do not probe)."""
         return None
 
-    def prelaunch_model_context_env(self) -> dict[str, str]:
-        """Window resolved app-side and injected as ``OPENSCIENTIST_MODEL_CONTEXT_TOKENS``,
-        because the proxied container cannot probe a root path like llama.cpp's ``/props``.
-        Empty only when nothing is pinned and the provider does not probe.
+    def probe_image_input(self) -> bool | None:
+        """Whether the served model reads images, or None when the server does not say."""
+        return None
+
+    def prelaunch_model_env(self) -> dict[str, str]:
+        """The model's window and image input resolved app-side, because the proxied
+        container cannot probe a root path like llama.cpp's ``/props``. A value that
+        is neither pinned nor answered by the server is left out.
         """
-        pinned = get_settings().provider.model_context_tokens
-        if pinned is not None:
-            # Pass the pin on rather than skip it. The container resolves the
-            # window on its own side, so skipping it left the container probing
-            # and silently taking the 8192 fallback.
-            return {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": str(pinned)}
-        window = self.probe_context_window()
-        if not window:
-            return {}
-        return {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": str(window)}
+        settings = get_settings().provider
+        env: dict[str, str] = {}
+        # A pin is passed on too, since the container resolves both on its own side.
+        window = settings.model_context_tokens
+        if window is None:
+            window = self.probe_context_window() or None
+        if window is not None:
+            env["OPENSCIENTIST_MODEL_CONTEXT_TOKENS"] = str(window)
+        image_input = settings.model_image_input
+        if image_input is None:
+            image_input = self.probe_image_input()
+        if image_input is not None:
+            env["OPENSCIENTIST_MODEL_IMAGE_INPUT"] = str(image_input).lower()
+        return env
 
     def llm_upstream(self) -> LlmUpstream | None:
         """Real endpoint and auth headers for the proxy, or None if not proxied."""
@@ -894,6 +903,7 @@ class SelfHostedOpenAiWire(OpenAiWireCompatible, abc.ABC):
             base_url=base_url,
             model_id=model_id,
             context_window=context_window,
+            image_input=bool(get_settings().provider.model_image_input),
             api_key=key,
         )
 

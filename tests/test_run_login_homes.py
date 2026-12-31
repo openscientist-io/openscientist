@@ -64,7 +64,7 @@ class _Provider:
     def proxied_container_env(self, **_: Any) -> dict[str, str]:
         return {}
 
-    def prelaunch_model_context_env(self) -> dict[str, str]:
+    def prelaunch_model_env(self) -> dict[str, str]:
         return {}
 
     def prelaunch_routing_error(self) -> str | None:

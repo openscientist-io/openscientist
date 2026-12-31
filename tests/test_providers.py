@@ -452,9 +452,11 @@ def test_base_provider_does_not_resolve_context_window_app_side() -> None:
     assert stub.probe_context_window() is None
     with patch(
         "openscientist.providers.base.get_settings",
-        return_value=SimpleNamespace(provider=SimpleNamespace(model_context_tokens=None)),
+        return_value=SimpleNamespace(
+            provider=SimpleNamespace(model_context_tokens=None, model_image_input=None)
+        ),
     ):
-        assert stub.prelaunch_model_context_env() == {}
+        assert stub.prelaunch_model_env() == {}
 
 
 # ─── live_check dispatch ─────────────────────────────────────────────────────

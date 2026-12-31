@@ -187,6 +187,15 @@ class ProviderSettings(BaseSettings):
             "looked up for known API models, falling back to a conservative default."
         ),
     )
+    model_image_input: bool | None = Field(
+        default=None,
+        alias="OPENSCIENTIST_MODEL_IMAGE_INPUT",
+        description=(
+            "Whether a self-hosted model reads images, so its agent can look at the "
+            "figures it draws. When unset, Ollama and llama.cpp are asked at job "
+            "launch, and a vLLM model is taken to read text only."
+        ),
+    )
     anthropic_chat_model: str | None = Field(
         default=None,
         alias="ANTHROPIC_CHAT_MODEL",

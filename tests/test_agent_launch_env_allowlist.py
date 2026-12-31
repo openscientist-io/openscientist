@@ -52,6 +52,8 @@ def _filled_value(name: str, annotation: object, tmp_path: Path) -> str:
     """A value the setting accepts, for a field of this name and type."""
     if "int" in str(annotation):
         return "65536"
+    if "bool" in str(annotation):
+        return "true"
     if name.endswith("_base_url"):
         return "http://model.example.test:8000/v1"
     path = tmp_path / name
