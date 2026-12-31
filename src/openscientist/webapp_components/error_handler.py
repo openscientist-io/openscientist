@@ -217,6 +217,11 @@ _NEW_JOB_ONCE_FIXED = f"{_NEW_JOB} once this is fixed"
 _CONTACT_IF_PERSISTS = (
     "If the problem persists, contact your administrator with the error details below"
 )
+_RATE_LIMIT_STEPS = [
+    "Wait a few minutes, then start a new job with the same question and files",
+    "If the problem persists, start a new job with fewer iterations",
+    "Contact your administrator about rate limit increases",
+]
 
 
 def _configuration_steps(error_lower: str) -> list[str]:
@@ -245,11 +250,7 @@ def _provider_steps(error_lower: str) -> list[str]:
             _NEW_JOB_ONCE_FIXED,
         ]
     if re.search(_RATE_LIMIT_PATTERN, error_lower):
-        return [
-            "Wait a few minutes, then start a new job with the same question and files",
-            "If the problem persists, start a new job with fewer iterations",
-            "Contact your administrator about rate limit increases",
-        ]
+        return _RATE_LIMIT_STEPS
     return [
         "Contact your administrator to check the cloud provider's credentials and billing",
         _NEW_JOB_ONCE_FIXED,
@@ -352,8 +353,8 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         title = "Unexpected Error"
         message = "An unexpected error occurred during job execution."
 
-    # Determine if admin contact is needed
-    contact_admin = category in [
+    # Determine if admin contact is needed, which waiting out a rate limit may avoid
+    contact_admin = steps != _RATE_LIMIT_STEPS and category in [
         CATEGORY_CONFIGURATION,
         CATEGORY_PROVIDER,
         CATEGORY_UNKNOWN,
