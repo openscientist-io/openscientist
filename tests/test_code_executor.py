@@ -1,5 +1,7 @@
 """Tests for code_executor module."""
 
+import ast
+import itertools
 import json
 import os
 import shutil
@@ -11,13 +13,18 @@ from unittest.mock import MagicMock, patch
 
 import matplotlib
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import pyoxigraph
 import pytest
+from matplotlib.colors import to_rgb
 from matplotlib.figure import Figure
+from PIL import Image
 
 from openscientist import code_executor
 from openscientist.code_executor import (
+    FIGURE_DPI,
+    FIGURE_STYLE,
     SPARQL_USER_AGENT,
     execute_code,
     execute_rust_code,
@@ -143,6 +150,78 @@ plt.savefig('custom.png')
             "code": code,
         }
         assert pymol._cmd.png is original_png
+
+    def test_reports_only_the_figures_the_run_wrote(self, plots_dir):
+        for name in ("plot_1.png", "kept.png"):
+            (plots_dir / name).write_bytes(b"an earlier figure")
+        code = """
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots()
+ax.plot([1, 2, 3])
+fig.savefig("kept.png")
+fig.savefig("named.png")
+plt.show()
+"""
+        result = execute_code(code, data=None, plots_dir=plots_dir)
+        assert result["success"] is True, result["error"]
+        assert sorted(Path(plot).name for plot in result["plots"]) == [
+            "kept.png",
+            "named.png",
+            "plot_2.png",
+        ]
+
+    def test_a_failed_run_reports_the_figures_it_saved(self, plots_dir):
+        code = "import matplotlib.pyplot as plt\nplt.plot([1, 2])\nplt.show()\n1 / 0"
+        result = execute_code(code, data=None, plots_dir=plots_dir)
+        assert result["success"] is False
+        assert [Path(plot).name for plot in result["plots"]] == ["plot_1.png"]
+
+    def test_every_way_of_saving_uses_the_figure_resolution(self, plots_dir):
+        code = """
+import matplotlib.pyplot as plt
+fig = plt.figure(figsize=(4, 3))
+fig.add_axes((0, 0, 1, 1)).plot([1, 2, 3])
+fig.savefig("own.png", bbox_inches=None)
+plt.savefig("pyplot.png", bbox_inches=None)
+plt.show()
+"""
+        result = execute_code(code, data=None, plots_dir=plots_dir)
+        assert result["success"] is True, result["error"]
+        for name in ("own.png", "pyplot.png", "plot_1.png"):
+            with Image.open(plots_dir / name) as image:
+                assert round(image.info["dpi"][0]) == FIGURE_DPI, name
+
+    def test_default_colours_stay_apart_for_colour_blind_readers(self, plots_dir):
+        """Machado et al. (2009) matrices for full protanopia and deuteranopia."""
+        code = """
+import matplotlib.pyplot as plt
+print(plt.rcParams["axes.prop_cycle"].by_key()["color"])
+"""
+        result = execute_code(code, data=None, plots_dir=plots_dir)
+        colours = np.array([to_rgb(name) for name in ast.literal_eval(result["output"])])
+        linear = np.where(colours <= 0.04045, colours / 12.92, ((colours + 0.055) / 1.055) ** 2.4)
+        blindness = {
+            "protanopia": [
+                [0.152286, 1.052583, -0.204868],
+                [0.114503, 0.786281, 0.099216],
+                [-0.003882, -0.048116, 1.051998],
+            ],
+            "deuteranopia": [
+                [0.367322, 0.860646, -0.227968],
+                [0.280085, 0.672501, 0.047413],
+                [-0.011820, 0.042940, 0.968881],
+            ],
+        }
+        for name, matrix in blindness.items():
+            seen = np.clip(linear @ np.array(matrix).T, 0, 1)
+            seen = np.where(seen <= 0.0031308, seen * 12.92, 1.055 * seen ** (1 / 2.4) - 0.055)
+            gaps = [np.linalg.norm(a - b) for a, b in itertools.combinations(seen, 2)]
+            assert min(gaps) > 0.1, name
+
+    def test_restores_the_matplotlib_style_after_execution(self, plots_dir):
+        before = {name: matplotlib.rcParams[name] for name in FIGURE_STYLE}
+        execute_code("x = 1", data=None, plots_dir=plots_dir)
+        assert {name: matplotlib.rcParams[name] for name in FIGURE_STYLE} == before
 
     def test_cjk_labels_are_drawn_after_a_seaborn_theme(self, plots_dir):
         code = """
@@ -608,13 +687,12 @@ class TestFormatExecutionResult:
         result = {
             "success": True,
             "output": "hello world",
-            "plots": ["/tmp/plot_1.png"],
+            "plots": [],
             "execution_time": 1.23,
         }
         text = format_execution_result(result)
         assert "successfully" in text
         assert "hello world" in text
-        assert "1 plot" in text
         assert "1.23" in text
 
     def test_failure_format(self):

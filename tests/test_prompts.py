@@ -81,6 +81,17 @@ class TestBackendJobDocs:
             assert "plt.show()" in doc
             assert "do not call `plt.savefig()`" in doc
 
+    @pytest.mark.parametrize(
+        ("agent", "image_tool"),
+        [(ClaudeCodeAgent, "`Read`"), (CodexAgent, "`view_image`"), (OmpAgent, "`read`")],
+    )
+    def test_each_backend_looks_at_images_with_its_own_tool(self, agent, image_tool):
+        for doc in (agent.job_doc(), agent.chat_doc()):
+            assert f"viewing copy with {image_tool}" in doc
+            assert 'replaces="plot_' in doc
+            assert "{{" not in doc.replace("{{figure:", "")
+        assert f"`previews/<file name>.jpg` with {image_tool}" in agent.job_doc()
+
     def test_codex_doc_has_no_phantom_skills_dir(self):
         """Codex gets skills via its own ## Skills injection, so the codex prompt
         must not point at a skills directory it does not have."""

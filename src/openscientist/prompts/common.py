@@ -31,6 +31,9 @@ class BackendFragments:
     builtin_read_tool_short: str
     """Shorter form of the same, as it appears in the warning line."""
 
+    image_tool: str
+    """The backend's tool that shows the model an image file, in backticks."""
+
     mcp_tool_prefix: str
     """Prepended to every ``openscientist-tools`` tool name the prompts mention,
     so the prompts name tools exactly as the backend exposes them. Empty for
@@ -59,6 +62,24 @@ These rules apply to everything the scientist reads: chat answers, findings, ite
 - State uncertainty once, where it applies, with its reason. Do not stack "may", "might", "could" and "potentially" on one claim.
 - Connect sentences by their content. Do not open them with "Additionally", "Moreover" or "Furthermore".
 - Keep sentences short and vary their length. Write headings in sentence case."""
+
+
+#: How the agent draws figures and checks them by looking.
+FIGURE_GUIDANCE = """\
+### Figures
+
+Readers see a figure about 17 cm wide on a report page, so draw it to be read at that size.
+
+- Give each figure one message and say it in the title. Two messages are two figures.
+- Keep text panels, summaries and verdict boxes out of a figure. That text belongs in the report. Put p-values and other statistics in a panel title or the caption, never inside the axes.
+- Name the quantity and its unit on every axis.
+- Lay out several panels with `plt.subplots(..., layout="constrained")` and never call `tight_layout`, which can leave a gap under the main title and cut off labels.
+- Text must not touch other text, cover data, or leave its box. Label only the points that matter, and move a legend outside the axes when it covers data.
+- Show the individual data points of small groups and a 95% confidence interval on estimates, and say what the error bars are.
+- Name no colours in matplotlib code, so the default ones apply, which colour-blind readers can tell apart. To give a group the same colour in every panel, use `"C0"`, `"C1"` and so on. Use `viridis` for a scale and `RdBu_r` for one with a midpoint.
+- Never draw a pathway, mechanism or flow chart with matplotlib. Describe it in the finding, and the report draws it as a Graphviz `dot` block.
+
+**Look at each figure meant for the report** before you record its finding. `execute_code` names a small viewing copy of every figure it saves. Open the viewing copy with {{IMAGE_TOOL}} and go through its text one piece at a time, panel by panel. A piece that is cut off, or that touches a point, a bar, a line or other text, is a flaw. So are an empty panel, hidden data and a title the data does not support. Correct a flawed figure by running its code again with `replaces="plot_3.png"` (its file name), which deletes the flawed one. Correct a figure at most twice, then leave it out of the report if it is still hard to read. Figures you only explore with need no look. If opening the copy shows you no picture, your model cannot see images, so go on without looking."""
 
 
 #: Every tool the ``openscientist-tools`` MCP server can expose. The prompt
@@ -250,10 +271,11 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 - `language="python"` (default): your uploaded data files are ALREADY available in this tool's namespace. Access them through:
   - `data`: a pandas DataFrame pre-loaded from the PRIMARY data file.
   - `data_files`: a list of dicts, one per uploaded file, each with a `path` key that already points to the file inside the executor (under `/data`). Read additional files with `pd.read_csv(data_files[i]["path"])`.
-  Do NOT guess or construct file paths, and do NOT reuse `data/`-relative or host paths (such as `data/Brain_Lipids.csv`, `/app/data/...`, or the current working directory) inside `execute_code`. Those paths do not exist in this executor. Libraries available: pandas, polars, numpy, scipy, matplotlib, seaborn, statsmodels, pingouin, sklearn, umap (umap-learn), igraph, leidenalg, networkx, Bio (Biopython), PIL (Pillow), scanpy, h5py, pydeseq2 (always pass `n_cpus=1`), pymol (pictures of protein structures), and more. To create a figure, build it with matplotlib or seaborn and finish with `plt.show()`. The executor saves and embeds it in the report automatically, so do not call `plt.savefig()` or `plt.close()` yourself and do not manage image files.
+  Do NOT guess or construct file paths, and do NOT reuse `data/`-relative or host paths (such as `data/Brain_Lipids.csv`, `/app/data/...`, or the current working directory) inside `execute_code`. Those paths do not exist in this executor. Libraries available: pandas, polars, numpy, scipy, matplotlib, seaborn, statsmodels, pingouin, sklearn, umap (umap-learn), igraph, leidenalg, networkx, Bio (Biopython), PIL (Pillow), scanpy, h5py, pydeseq2 (always pass `n_cpus=1`), pymol (pictures of protein structures), and more. To create a figure, build it with matplotlib or seaborn and finish with `plt.show()`. The executor saves and embeds it in the report automatically, so do not call `plt.savefig()` or `plt.close()` yourself and do not manage image files. The Figures section below says how to draw and check it.
 - `language="rust"`: Compiles and runs Rust via `rustc`. Use for performance-critical computation.
 - `language="sparql"`: Runs a SPARQL SELECT query. Include `# ENDPOINT: <url>` in the query.
 - Always set `description` to explain what you're investigating; it appears alongside saved plots.
+- `replaces`: File name of a flawed figure this run redraws. It is deleted once the new one is saved.
 
 **search_pubmed** - Search scientific literature
 
@@ -393,9 +415,11 @@ Use the correct tool for each file type:
 | Excel (.xlsx)       | `read_document` for a text overview, `execute_code` with pandas for analysis |
 | PDF (.pdf)          | `read_document` MCP tool |
 | Word (.docx)        | `read_document` MCP tool |
-| Image (.png, .jpg, .gif, .webp) | To look at it, `Read` its copy `previews/<file name>.jpg`, scaled to what you see anyway. To measure it, open the original from `data_files` in `execute_code` |
+| Image (.png, .jpg, .gif, .webp) | To look at it, open its copy `previews/<file name>.jpg` with {{IMAGE_TOOL}}, scaled to what you see anyway. To measure it, open the original from `data_files` in `execute_code` |
 
 **WARNING:** Do NOT use Claude's built-in `Read` tool (or any file reader) on PDF, DOCX, XLSX, or other binary files, or on an original image in `data/`. It returns garbled content or a result too large for your session, which corrupts your context and can end the job. For CSV, TSV, TXT, or JSON analysis, do not use a file reader at all. Load them inside `execute_code` as described above.
+
+{{FIGURE_GUIDANCE}}
 
 ### Skills (MUST USE)
 
@@ -485,7 +509,7 @@ types you may encounter (genomics, metabolomics, data-science, etc.).
 - Search literature proactively
 - Learn from both successes and failures
 - Document your reasoning
-- **Visualize every quantitative finding** with a matplotlib or seaborn figure, finished with `plt.show()` so the executor saves and embeds it. A key finding without a supporting figure is incomplete
+- **Visualize every quantitative finding** with a matplotlib or seaborn figure, finished with `plt.show()` so the executor saves and embeds it, and look at it. A key finding without a supporting figure is incomplete
 
 ❌ **DON'T:**
 
@@ -563,6 +587,8 @@ def substitute_fragments(doc: str, frags: BackendFragments) -> str:
     Shared by the discovery job doc and the chat context so they cannot diverge.
     """
     doc = doc.replace("{{WRITING_STYLE}}", WRITING_STYLE)
+    doc = doc.replace("{{FIGURE_GUIDANCE}}", FIGURE_GUIDANCE)
+    doc = doc.replace("{{IMAGE_TOOL}}", frags.image_tool)
     doc = doc.replace("{{AIRGAP_SEARCH_NOTE}}", _airgap_search_note())
     doc = doc.replace("`.claude/skills/`", frags.skills_location)
     doc = doc.replace("Claude's built-in `Read` tool", frags.builtin_read_tool)

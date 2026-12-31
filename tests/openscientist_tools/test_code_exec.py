@@ -4,9 +4,12 @@ In-process tests mock the broker HTTP call. Subprocess tests use a real broker.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Generator
@@ -22,6 +25,7 @@ import uvicorn
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
+from PIL import Image
 from sqlalchemy import delete
 
 from openscientist import container_manager, exec_broker, exec_broker_client
@@ -29,13 +33,15 @@ from openscientist.container_manager import get_container_manager
 from openscientist.database import async_session_local
 from openscientist.database.models.job import Job
 from openscientist.exec_broker_client import BrokerError
+from openscientist.image_previews import FIGURE_VIEW_EDGE_PX
 from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.prompts.claude import CLAUDE_FRAGMENTS
 from openscientist.prompts.common import build_job_doc, build_system_prompt
+from openscientist.report.figures import build_figure_inventory
 from openscientist.settings import clear_settings_cache
 from openscientist_tools import code_exec as code_exec_module
-from openscientist_tools.code_exec import execute_code
+from openscientist_tools.code_exec import MAX_FIGURE_CORRECTIONS, execute_code
 from openscientist_tools.state import STATE
 from tests.launcher import (
     EXECUTOR_IMAGE,
@@ -292,6 +298,136 @@ async def test_execute_code_sparql_happy_path(
     call_kwargs = broker.call_args.kwargs
     assert call_kwargs["language"] == "sparql"
     assert call_kwargs["timeout"] == 240
+
+
+def _run_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the code in the real executor program, reporting plots under the
+    executor container's mount as the broker does."""
+
+    def run(**request: Any) -> dict[str, Any]:
+        done = subprocess.run(
+            [sys.executable, "-m", "openscientist_executor"],
+            input=json.dumps(request),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        result: dict[str, Any] = json.loads(done.stdout)
+        result["plots"] = [f"/output/{Path(plot).name}" for plot in result["plots"]]
+        return result
+
+    _mock_broker(monkeypatch, {}).side_effect = run
+
+
+_DRAW = "plt.figure(figsize=(12, 9))\nplt.plot([1, 2, 3])\nplt.show()"
+
+
+async def test_a_figure_comes_with_a_copy_the_agent_can_open(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+) -> None:
+    _run_locally(monkeypatch)
+    await execute_code(_DRAW)
+
+    result = await execute_code(_DRAW)
+
+    assert "/output/" not in result
+    assert "plot_1.png" not in result
+    assert "provenance/plot_2.png" in result
+    view = ".figure_views/plot_2.png.jpg"
+    assert view in result
+    with Image.open(state_job_dir / view) as image:
+        assert max(image.size) == FIGURE_VIEW_EDGE_PX
+    assert patched_ks_persistence.data["analysis_log"][-1]["plots"] == ["provenance/plot_2.png"]
+
+
+async def test_a_run_without_figures_says_nothing_about_them(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+) -> None:
+    _run_locally(monkeypatch)
+    assert "figure" not in await execute_code("print(1)")
+
+
+async def test_a_corrected_figure_takes_the_place_of_the_flawed_one(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+) -> None:
+    _run_locally(monkeypatch)
+    await execute_code(_DRAW)
+
+    await execute_code(_DRAW, replaces="plot_1.png")
+
+    assert [card.filename for card in build_figure_inventory(state_job_dir)] == ["plot_2.png"]
+    names = {path.name for path in state_job_dir.rglob("plot_*")}
+    assert names == {"plot_2.png", "plot_2.json", "plot_2.png.jpg"}
+
+
+@pytest.mark.parametrize("code", ["print('no figure')", "1 / 0"])
+async def test_a_correction_that_saves_no_figure_keeps_the_old_one(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+    code: str,
+) -> None:
+    _run_locally(monkeypatch)
+    await execute_code(_DRAW)
+
+    result = await execute_code(code, replaces="plot_1.png")
+
+    assert (state_job_dir / "provenance" / "plot_1.png").is_file()
+    assert "plot_1.png was kept" in result
+
+
+@pytest.mark.parametrize("target", ["../data/scan.png", "missing.png", "iter1_transcript.json"])
+async def test_only_a_saved_figure_can_be_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+    target: str,
+) -> None:
+    _run_locally(monkeypatch)
+    kept = [state_job_dir / "data" / "scan.png", state_job_dir / "provenance/iter1_transcript.json"]
+    for path in kept:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"kept")
+
+    result = await execute_code(_DRAW, replaces=target)
+
+    assert "No saved figure" in result
+    assert all(path.is_file() for path in kept)
+
+
+async def test_corrections_of_one_figure_are_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+) -> None:
+    _run_locally(monkeypatch)
+    results = [await execute_code(_DRAW)]
+    for number in range(1, MAX_FIGURE_CORRECTIONS + 1):
+        results.append(await execute_code(_DRAW, replaces=f"plot_{number}.png"))
+
+    assert ["Do not redraw it again" in result for result in results] == [False, False, True]
+
+
+async def test_a_figure_linking_out_of_the_job_gets_no_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+) -> None:
+    outside = tmp_path_factory.mktemp("outside") / "figure.png"
+    Image.new("RGB", (8, 8)).save(outside)
+    _run_locally(monkeypatch)
+
+    result = await execute_code(f"import os\nos.symlink({str(outside)!r}, 'linked.png')")
+
+    assert "linked.png" not in result
+    assert not (state_job_dir / ".figure_views").exists()
 
 
 async def test_execute_code_invalid_language_returns_error(
@@ -584,14 +720,22 @@ async def test_execute_python_with_plot_via_subprocess(
             {"code": code, "language": "python"},
         )
         text = _text(response)
-        assert "plot" in text.lower() or "✅" in text
-
-        plots = sorted((job_dir / "provenance").glob("plot_*.png"))
-        assert plots, "no plot files were written by the executor"
+        assert "provenance/plot_1.png" in text
+        assert (job_dir / "provenance" / "plot_1.png").is_file()
+        assert ".figure_views/plot_1.png.jpg" in text
+        with Image.open(job_dir / ".figure_views" / "plot_1.png.jpg") as image:
+            assert max(image.size) <= FIGURE_VIEW_EDGE_PX
 
         last_log = await last_logged_entry(job_id)
         assert last_log["success"] is True
-        assert len(last_log["plots"]) >= 1
+        assert last_log["plots"] == ["provenance/plot_1.png"]
+
+        response = await mcp.call_tool(
+            "execute_code",
+            {"code": code, "language": "python", "replaces": "plot_1.png"},
+        )
+        assert "provenance/plot_2.png" in _text(response)
+        assert not (job_dir / "provenance" / "plot_1.png").exists()
 
 
 @pytest.mark.requires_executor_image

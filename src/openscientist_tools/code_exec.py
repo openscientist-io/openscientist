@@ -22,9 +22,11 @@ from openscientist.exec_broker_client import (
     requested_timeout,
 )
 from openscientist.file_loader import get_file_info, load_data_file
+from openscientist.image_previews import figure_view_path, write_figure_view
 from openscientist.job_container.utils import to_host_path
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.settings import get_settings
+from openscientist_tools.job_paths import OutsideJobDirError, resolve_job_file
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
 
@@ -33,6 +35,11 @@ logger = logging.getLogger(__name__)
 _DATA_CACHE: dict[str, object] = {}
 _DATA_LOADED: dict[str, bool] = {}
 _DATA_ERROR: dict[str, str | None] = {}
+
+#: How often one figure is redrawn before the agent is told to move on.
+MAX_FIGURE_CORRECTIONS = 2
+#: The corrections behind each figure that replaced another, by file name.
+_CORRECTIONS: dict[str, int] = {}
 
 
 def _ensure_data_loaded() -> str | None:
@@ -75,8 +82,59 @@ def _ensure_data_loaded() -> str | None:
         return err
 
 
+def _saved_figures(reported: list[str], provenance_dir: Path) -> list[Path]:
+    """The figures behind the paths the executor reported, which name its own
+    mount. The executor runs untrusted code, so only its file names are used."""
+    figures: list[Path] = []
+    for name in dict.fromkeys(Path(path).name for path in reported):
+        try:
+            figure = resolve_job_file(provenance_dir / name, STATE.job_dir)
+        except (OutsideJobDirError, OSError):
+            continue
+        if figure.is_file():
+            figures.append(figure)
+    return figures
+
+
+def _replace_figure(replaces: str, figures: list[Path], provenance_dir: Path) -> str:
+    """Delete the flawed figure ``replaces`` now that ``figures`` took its
+    place, and say what was done."""
+    old = provenance_dir / replaces
+    if Path(replaces).name != replaces or old.suffix != ".png" or not old.is_file():
+        return f"No saved figure is named {replaces}, so none was deleted.\n"
+    if not figures:
+        return f"This run saved no figure, so {replaces} was kept.\n"
+    corrections = _CORRECTIONS.pop(replaces, 0) + 1
+    _CORRECTIONS.update((figure.name, corrections) for figure in figures)
+    if old not in figures:
+        for stale in (old, old.with_suffix(".json"), figure_view_path(replaces, STATE.job_dir)):
+            stale.unlink(missing_ok=True)
+    note = f"This figure takes the place of {replaces}.\n"
+    if corrections >= MAX_FIGURE_CORRECTIONS:
+        note += (
+            f"It has been corrected {corrections} times. Do not redraw it again. "
+            "If it is still hard to read, leave it out of the report.\n"
+        )
+    return note
+
+
+def _describe_figures(figures: list[Path]) -> str:
+    """The figures a run saved, each with the viewing copy written for it."""
+    if not figures:
+        return ""
+    lines = ["Saved figures:"]
+    for figure in figures:
+        view = write_figure_view(figure, STATE.job_dir)
+        shown = f", viewing copy {view.relative_to(STATE.job_dir)}" if view else ""
+        lines.append(f"  - provenance/{figure.name}{shown}")
+    lines.append("Look at the viewing copy of each figure meant for the report.")
+    return "\n".join(lines) + "\n"
+
+
 @mcp.tool()
-async def execute_code(code: str, language: str = "python", description: str = "") -> str:
+async def execute_code(
+    code: str, language: str = "python", description: str = "", replaces: str = ""
+) -> str:
     """Execute code to analyze data.
 
     Supported languages:
@@ -102,8 +160,8 @@ async def execute_code(code: str, language: str = "python", description: str = "
       networkx, Bio (Biopython), PIL (Pillow), scanpy, h5py, pydeseq2 (always
       pass `n_cpus=1`), pymol, and more.
       Figures shown with matplotlib's `plt.show()` and pictures PyMOL's
-      `cmd.png()` writes to a bare file name are saved to the job's
-      plots directory. Choose Python unless a specific reason (performance,
+      `cmd.png()` writes to a bare file name are saved, and the result names a
+      small viewing copy of each for you to look at. Choose Python unless a specific reason (performance,
       structured knowledge lookup) justifies another language.
     - "rust": Use when Python is too slow — e.g., tight inner loops over >1M rows,
       custom numerical algorithms, or performance-critical computation. Compiled and
@@ -128,6 +186,8 @@ async def execute_code(code: str, language: str = "python", description: str = "
         code: Code or query to execute
         language: Language to use ("python", "rust", or "sparql"). Default: "python"
         description: Optional description of what you're investigating
+        replaces: File name of a flawed figure this run redraws, such as
+            "plot_3.png". It is deleted once the run has saved the new one.
 
     Returns:
         Formatted execution result with output, plots (Python only), and any errors
@@ -202,6 +262,11 @@ async def execute_code(code: str, language: str = "python", description: str = "
     except BrokerError as exc:
         return f"❌ ERROR: code execution service unavailable: {exc}"
 
+    figures = _saved_figures(result.get("plots", []), provenance_dir)
+    figure_notes = _describe_figures(figures)
+    if replaces:
+        figure_notes += _replace_figure(replaces, figures, provenance_dir)
+
     ks.log_analysis(
         action="execute_code",
         code=code,
@@ -209,8 +274,9 @@ async def execute_code(code: str, language: str = "python", description: str = "
         output=result.get("output", ""),
         success=result["success"],
         execution_time=result["execution_time"],
-        plots=result.get("plots", []),
+        plots=[f"provenance/{figure.name}" for figure in figures],
     )
     await ks.save_to_database(STATE.job_id)
 
-    return format_execution_result(result)
+    formatted = format_execution_result(result)
+    return f"{formatted}\n\n{figure_notes}" if figure_notes else formatted

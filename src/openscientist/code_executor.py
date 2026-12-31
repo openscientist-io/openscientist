@@ -25,6 +25,7 @@ import pandas as pd
 matplotlib.use("Agg")  # Non-interactive backend
 import matplotlib.pyplot as plt
 import seaborn as sns
+from cycler import cycler
 from matplotlib.figure import Figure
 from matplotlib.text import Text
 
@@ -43,6 +44,29 @@ NON_TABULAR_EXTENSIONS = (
 
 # matplotlib loads only the first face of a TTC collection, so SC and KR are unreachable.
 CJK_FALLBACK_FAMILY = "Noto Sans CJK JP"
+
+
+#: Sharp in print at report width, while the PDF of a report with 34 figures
+#: still renders within its CPU limit, which 300 dpi exceeds.
+FIGURE_DPI = 200
+
+#: The look of a figure whose code chooses none. The colours are the
+#: Okabe-Ito palette, without its yellow, which is too pale on white.
+FIGURE_STYLE: dict[str, Any] = {
+    "axes.prop_cycle": cycler(
+        color=["#0072B2", "#E69F00", "#009E73", "#D55E00", "#56B4E9", "#CC79A7", "#000000"]
+    ),
+    "axes.axisbelow": True,
+    "axes.spines.right": False,
+    "axes.spines.top": False,
+    "axes.titlesize": "medium",
+    "axes.titleweight": "bold",
+    "figure.titlesize": "large",
+    "figure.titleweight": "bold",
+    "legend.frameon": False,
+    "savefig.bbox": "tight",
+    "savefig.dpi": FIGURE_DPI,
+}
 
 
 def _add_cjk_fallback(figure: Figure) -> None:
@@ -147,6 +171,18 @@ def _next_plot_number(plots_dir: Path) -> int:
     return max_number
 
 
+def _figure_versions(plots_dir: Path) -> dict[Path, int]:
+    """Each PNG in ``plots_dir`` with the time it was last written."""
+    return {path: path.stat().st_mtime_ns for path in plots_dir.glob("*.png") if path.is_file()}
+
+
+def _figures_written_since(before: dict[Path, int], plots_dir: Path) -> list[str]:
+    """The PNGs saved since ``before`` was taken, oldest first."""
+    now = _figure_versions(plots_dir)
+    written = [path for path, version in now.items() if before.get(path) != version]
+    return [str(path) for path in sorted(written, key=lambda path: (now[path], path.name))]
+
+
 def _set_timeout_alarm(timeout: int) -> None:
     if hasattr(signal, "SIGALRM"):
         signal.signal(signal.SIGALRM, timeout_handler)
@@ -189,12 +225,14 @@ def _plot_hooks(
     save_code_with_plots: bool,
     plot_counter: list[int],
 ) -> Iterator[None]:
-    """Save shown and saved figures into ``plots_dir`` with their metadata, and
-    give every text the CJK fallback font while it is measured and drawn."""
+    """Save shown and saved figures into ``plots_dir`` with their metadata, in
+    ``FIGURE_STYLE`` unless the code sets its own, and give every text the CJK
+    fallback font while it is measured and drawn."""
     original_show = plt.show
     original_savefig = plt.savefig
     original_figure_savefig = Figure.savefig
     original_family_validator = matplotlib.RcParams.validate["font.family"]
+    original_style = {name: matplotlib.rcParams[name] for name in FIGURE_STYLE}
 
     def family_with_cjk_fallback(value: object) -> list[str]:
         families: list[str] = original_family_validator(value)
@@ -204,7 +242,7 @@ def _plot_hooks(
         """Hook to intercept plt.show() and save plots instead."""
         plot_counter[0] += 1
         plot_path = plots_dir / f"plot_{plot_counter[0]}.png"
-        plt.savefig(plot_path, bbox_inches="tight", dpi=150)
+        plt.savefig(plot_path, bbox_inches="tight", dpi=FIGURE_DPI)
         plt.close()
 
         metadata_path = plots_dir / f"plot_{plot_counter[0]}.json"
@@ -245,6 +283,7 @@ def _plot_hooks(
         _add_cjk_fallback(figure)
         original_figure_savefig(figure, *args, **kwargs)
 
+    matplotlib.rcParams.update(FIGURE_STYLE)
     plt.show = save_plot_hook
     plt.savefig = savefig_hook
     # Themes and styles reset font.family, so the fallback rides on its validator.
@@ -255,6 +294,7 @@ def _plot_hooks(
     try:
         yield
     finally:
+        matplotlib.rcParams.update(original_style)
         plt.show = original_show
         plt.savefig = original_savefig
         Figure.savefig = original_figure_savefig  # type: ignore[method-assign]
@@ -354,6 +394,7 @@ def execute_code(
 
     plots_dir.mkdir(parents=True, exist_ok=True)
     plot_counter = [_next_plot_number(plots_dir)]
+    figures_before = _figure_versions(plots_dir)
     start_time = time.time()
     # The container workdir is root-owned, so relative writes must land in
     # the mounted output dir instead.
@@ -388,7 +429,7 @@ def execute_code(
             return {
                 "success": True,
                 "output": stdout_capture.getvalue(),
-                "plots": [str(p) for p in plots_dir.glob("plot_*.png")],
+                "plots": _figures_written_since(figures_before, plots_dir),
                 "error": None,
                 "execution_time": execution_time,
             }
@@ -398,6 +439,7 @@ def execute_code(
                 error=f"Code execution timed out after {timeout} seconds",
                 output=stdout_capture.getvalue(),
                 execution_time=float(timeout),
+                plots=_figures_written_since(figures_before, plots_dir),
             )
 
         except Exception as e:
@@ -405,6 +447,7 @@ def execute_code(
                 error=f"{type(e).__name__}: {e!s}",
                 output=stdout_capture.getvalue(),
                 execution_time=time.time() - start_time,
+                plots=_figures_written_since(figures_before, plots_dir),
                 trace=traceback.format_exc(),
             )
         finally:
@@ -678,14 +721,12 @@ def execute_rust_code(
 
 
 def format_execution_result(result: dict[str, Any]) -> str:
-    """Format execution result for display to the agent."""
+    """Format execution result for display to the agent, without its plots,
+    whose paths only mean something inside the executor."""
     if result["success"]:
         parts = [" Code executed successfully\n"]
         if result["output"]:
             parts.append(f"Output:\n{result['output']}\n")
-        if result["plots"]:
-            parts.append(f"Generated {len(result['plots'])} plot(s):\n")
-            parts.extend(f"  - {plot}\n" for plot in result["plots"])
         parts.append(f"Execution time: {result['execution_time']:.2f}s")
         return "".join(parts)
     parts = ["L Code execution failed\n"]

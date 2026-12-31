@@ -41,6 +41,8 @@ When you do use it:
 
 Always set `description` to explain what you're computing.
 
+{{FIGURE_GUIDANCE}}
+
 ## Reading Data Files
 
 | File Type | Tool |
