@@ -218,7 +218,7 @@ def _render_config_error_page() -> None:
         ui.separator().classes("w-full")
 
         # Instructions card
-        with ui.card().classes("w-full bg-blue-50 border-l-4 border-blue-500"):
+        with ui.card().classes("w-full bg-blue-50 border-l-4 border-l-blue-500"):
             ui.label("What to do").classes("font-bold text-blue-800 mb-2")
             ui.markdown(
                 """

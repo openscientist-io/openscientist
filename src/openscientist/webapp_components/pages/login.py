@@ -105,19 +105,6 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
                 background: linear-gradient(135deg, #ecfeff 0%, #cffafe 50%, #a5f3fc 100%);
                 min-height: 100vh;
             }
-            .login-card {
-                background: white;
-                border-radius: 16px;
-                box-shadow: 0 10px 40px rgba(14, 116, 144, 0.15);
-                border: 1px solid #a5f3fc;
-            }
-            .login-btn {
-                transition: transform 0.2s ease, box-shadow 0.2s ease;
-            }
-            .login-btn:hover {
-                transform: translateY(-2px);
-                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-            }
             .login-btn .nicegui-row {
                 flex-wrap: nowrap;
             }
@@ -137,7 +124,7 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
             with ui.element("div").classes("w-0 min-w-full"):
                 render_alert_banner(title=title, message=message, severity="error", inset=False)
 
-        with ui.card().classes("login-card p-8 max-[385px]:px-4 items-center gap-6"):
+        with ui.card().classes("p-8 max-[385px]:px-4 items-center gap-6"):
             # Animated OpenScientist logo
             ui.html(OPENSCIENTIST_THINKING_SVG, sanitize=False).classes("w-16 h-16").style(
                 "width:64px;height:64px;min-width:64px;min-height:64px;"
@@ -268,7 +255,7 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
                 # Warning if no auth is configured
                 if not oauth_enabled and not mock_enabled:
                     with (
-                        ui.card().classes("w-full bg-yellow-50 border-l-4 border-yellow-500"),
+                        ui.card().classes("w-full bg-yellow-50 border-l-4 border-l-yellow-500"),
                         ui.row().classes("items-center gap-3"),
                     ):
                         ui.icon("warning", color="orange", size="md")
