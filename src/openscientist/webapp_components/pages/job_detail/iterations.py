@@ -16,6 +16,7 @@ from nicegui import ui
 from nicegui.events import ValueChangeEventArguments
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
+from openscientist.code_languages import LANGUAGE_LABELS
 from openscientist.job.types import JobStatus
 from openscientist.job_files import (
     job_file_exists,
@@ -220,7 +221,11 @@ def _render_iteration_plots(iter_provenance_dir: Path, iter_num: int) -> None:
                 plot_code = metadata.get("code")
                 if plot_code:
                     with ui.expansion("View code", icon="code").classes("w-full mt-1"):
-                        render_code(plot_code, language="python").classes("text-xs")
+                        language = str(metadata.get("language"))
+                        render_code(
+                            plot_code,
+                            language=language if language in LANGUAGE_LABELS else "python",
+                        ).classes("text-xs")
 
 
 def _matching_papers(iter_ks_data: dict[str, Any], query: str, iter_num: int) -> list[Any]:

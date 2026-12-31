@@ -136,7 +136,7 @@ class ContainerManager:
             description: Description of what's being investigated
             iteration: Current iteration number
             data_files: List of file metadata dicts, each with a "path"
-            language: Programming language ("python" or "rust")
+            language: One of ``LANGUAGE_LABELS``
             datasets: The datasets the container mounts read-only under /datasets
             prior_jobs: The earlier jobs the container mounts read-only under
                 /agent/prior-jobs

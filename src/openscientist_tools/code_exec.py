@@ -1,6 +1,6 @@
 """Standalone `execute_code` tool.
 
-Dispatches Python/Rust/SPARQL snippets into one-shot Docker
+Dispatches Python/R/Rust/SPARQL snippets into one-shot Docker
 executor containers via the shared `ContainerManager`. Mirrors
 the in-process tool's data-file caching, KS status updates, and
 log_analysis writes.
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from openscientist.code_executor import format_execution_result
+from openscientist.code_languages import LANGUAGE_LABELS
 from openscientist.exec_broker_client import (
     BrokerError,
     execute_code_via_broker,
@@ -29,6 +30,8 @@ from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
 
 logger = logging.getLogger(__name__)
+
+_LANGUAGES_WITH_DATA = frozenset({"python", "r"})
 
 _DATA_CACHE: dict[str, object] = {}
 _DATA_LOADED: dict[str, bool] = {}
@@ -102,8 +105,26 @@ async def execute_code(code: str, language: str = "python", description: str = "
       networkx, Bio (Biopython), PIL (Pillow), scanpy, h5py, pydeseq2 (always
       pass `n_cpus=1`), and more.
       Figures shown with matplotlib's `plt.show()` are saved to the job's
-      plots directory. Choose Python unless a specific reason (performance,
-      structured knowledge lookup) justifies another language.
+      plots directory. Choose Python unless a specific reason (a statistical
+      method R does better, performance, structured knowledge lookup) justifies
+      another language.
+    - "r": Use when R has the better method: mixed models (lme4, lmerTest,
+      glmmTMB, emmeans), survival curves (survival, survminer), meta-analysis
+      and forest plots (metafor), multiple imputation (mice), exact and
+      permutation tests (coin), differential expression (DESeq2, limma, edgeR),
+      or a ggplot2 figure Python cannot match. Also available: dplyr, tidyr,
+      readr, readxl, patchwork, ggrepel, ggpubr, ggbeeswarm, rstatix, broom,
+      broom.mixed, car, pwr, pROC, ComplexHeatmap. No other package can be
+      installed. Load packages with `library()`. Each call is a fresh process.
+        * `data`: a tibble loaded from the primary data file when it is csv,
+          tsv, txt, xlsx, xls, parquet or json, and NULL otherwise.
+        * `data_files`: a list with one entry per uploaded file. Read one with
+          `readr::read_csv(data_files[[i]]$path)`, or a Parquet file with
+          `read_parquet(data_files[[i]]$path)`, which is already defined.
+          Read h5ad and feather files in Python.
+      Every figure left on the default device, such as a ggplot printed at top
+      level, is saved automatically, so do not call `ggsave()` or `png()`. Set its
+      size in inches with `options(repr.plot.width = 7, repr.plot.height = 5)`.
     - "rust": Use when Python is too slow — e.g., tight inner loops over >1M rows,
       custom numerical algorithms, or performance-critical computation. Compiled and
       run with cargo. Pre-seeded crates available without imports or downloads:
@@ -125,22 +146,24 @@ async def execute_code(code: str, language: str = "python", description: str = "
 
     Args:
         code: Code or query to execute
-        language: Language to use ("python", "rust", or "sparql"). Default: "python"
+        language: Language to use ("python", "r", "rust", or "sparql"). Default: "python"
         description: Optional description of what you're investigating
 
     Returns:
-        Formatted execution result with output, plots (Python only), and any errors
+        Formatted execution result with output, plots (Python and R), and any errors
     """
-    if language not in ("python", "rust", "sparql"):
-        return f"❌ ERROR: Unsupported language '{language}'. Supported: 'python', 'rust', 'sparql'"
+    language = language.lower()
+    if language not in LANGUAGE_LABELS:
+        supported = ", ".join(f"'{name}'" for name in LANGUAGE_LABELS)
+        return f"❌ ERROR: Unsupported language '{language}'. Supported: {supported}"
 
     load_error = _ensure_data_loaded()
-    if load_error and language not in ("rust", "sparql"):
+    if load_error and language == "python":
         return f"❌ ERROR: Cannot execute code - data file failed to load.\n\n{load_error}"
 
     ks = await KnowledgeState.load_from_database(STATE.job_id)
 
-    lang_label = {"python": "Python", "rust": "Rust", "sparql": "SPARQL"}.get(language, language)
+    lang_label = LANGUAGE_LABELS[language]
     status_msg = f"Running {lang_label} script" if language != "sparql" else "Running SPARQL query"
     if description:
         suffix = description[:50] + "..." if len(description) > 50 else description
@@ -164,7 +187,7 @@ async def execute_code(code: str, language: str = "python", description: str = "
 
     result: dict[str, Any]
     try:
-        if language == "python":
+        if language in _LANGUAGES_WITH_DATA:
             data_files: list[dict[str, Any]] = []
             for df_path in STATE.data_files:
                 if not df_path.exists():
@@ -178,7 +201,7 @@ async def execute_code(code: str, language: str = "python", description: str = "
             result = await asyncio.to_thread(
                 execute_code_via_broker,
                 code=code,
-                language="python",
+                language=language,
                 job_id=job_id,
                 output_dir=host_output_dir,
                 data_path=primary_data_path,
@@ -204,6 +227,7 @@ async def execute_code(code: str, language: str = "python", description: str = "
     ks.log_analysis(
         action="execute_code",
         code=code,
+        language=language,
         description=description,
         output=result.get("output", ""),
         success=result["success"],

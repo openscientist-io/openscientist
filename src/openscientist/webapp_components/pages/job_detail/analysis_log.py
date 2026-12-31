@@ -15,6 +15,7 @@ from uuid import UUID
 
 from nicegui import ui
 
+from openscientist.code_languages import LANGUAGE_LABELS
 from openscientist.database.session import thread_safe_user_session
 from openscientist.knowledge_state_db import load_iteration_analysis_log
 from openscientist.webapp_components.components.common import render_code
@@ -189,7 +190,7 @@ def _analysis_log_meta_lines(entry: dict[str, Any]) -> list[_AnalysisLogMetaLine
 
     language = entry.get("language")
     if "execute_code" in action_type and isinstance(language, str) and language != "python":
-        lines.append(_AnalysisLogMetaLine(f"Language: {language}"))
+        lines.append(_AnalysisLogMetaLine(f"Language: {LANGUAGE_LABELS.get(language, language)}"))
 
     return lines
 

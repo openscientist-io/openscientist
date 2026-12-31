@@ -586,4 +586,4 @@ async def test_a_failed_short_output_shows_inline_in_red_with_its_language(
         for e in row.descendants()
         if isinstance(e, ui.label) and "os-action-meta" in e.classes
     ]
-    assert metas == ["Language: r"]
+    assert metas == ["Language: R"]

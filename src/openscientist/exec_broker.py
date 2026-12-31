@@ -22,6 +22,7 @@ from starlette.routing import Route
 
 from openscientist.admin_settings import costs_visible, current_admin_settings, hide_cost_amounts
 from openscientist.budget import check_budget
+from openscientist.code_languages import LANGUAGE_LABELS
 from openscientist.container_manager import ContainerManager, get_container_manager
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import get_admin_session
@@ -37,7 +38,6 @@ from openscientist.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_LANGUAGES = frozenset({"python", "rust", "sparql"})
 _EXEC_REQUEST_LIMIT = 1024 * 1024
 _BUDGET_REQUEST_LIMIT = 4096
 
@@ -104,7 +104,7 @@ def create_exec_broker_app(*, manager: Callable[[], ContainerManager]) -> Starle
             return Response("unauthorized", status_code=401)
 
         language = body.get("language", "python")
-        if language not in _SUPPORTED_LANGUAGES:
+        if language not in LANGUAGE_LABELS:
             return JSONResponse({"error": f"unsupported language {language!r}"}, status_code=400)
         code = body.get("code")
         if not isinstance(code, str):
