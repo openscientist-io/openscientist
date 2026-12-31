@@ -8,6 +8,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from openscientist.admin_settings import CostView
 from openscientist.ntfy import (
     generate_topic_for_user,
     get_subscription_url,
@@ -22,7 +23,7 @@ from openscientist.settings import get_settings
 
 @pytest.fixture(autouse=True)
 def visible_costs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("openscientist.ntfy.costs_visible", AsyncMock(return_value=True))
+    monkeypatch.setattr("openscientist.ntfy.cost_view", AsyncMock(return_value=CostView(job=True)))
 
 
 @contextlib.contextmanager
@@ -333,12 +334,12 @@ class TestNotifyJobStatusChange:
                 job_title="Boiling water",
                 new_status="completed",
                 ntfy_topic="topic1",
-                stop_note="Project 24-hour spend limit of $5.00 reached.",
+                stop_note="Job cost limit of $5.00 reached.",
             )
 
         assert result is True
         assert len(requests) == 1
-        assert "Project 24-hour spend limit of $5.00 reached." in requests[0].content.decode()
+        assert "Job cost limit of $5.00 reached." in requests[0].content.decode()
 
     @pytest.mark.asyncio
     async def test_truncates_long_title(self):

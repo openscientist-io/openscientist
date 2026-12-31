@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openscientist.admin_settings import CostView
 from openscientist.agent.base import AgentConfig
 from openscientist.database.models import User
 from openscientist.database.models.job import Job as JobModel
@@ -513,7 +514,7 @@ class TestStatsBadgesHypotheses:
             llm_model="m",
             stop_note="Job cost limit of $5.00 reached: the job has spent $5.00.",
         )
-        badges = _stats_badges(job, lit_count=0)
+        badges = _stats_badges(job, lit_count=0, costs=CostView(job=True))
         badge = next((b for b in badges if b[0] == "Stopped early"), None)
         assert badge is not None
         assert badge[1] == "Job cost limit of $5.00 reached: the job has spent $5.00."

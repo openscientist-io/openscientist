@@ -5,7 +5,7 @@ from uuid import UUID
 
 from nicegui import ui
 
-from openscientist.admin_settings import costs_visible, hide_cost_amounts
+from openscientist.admin_settings import cost_view
 from openscientist.auth import is_current_user_admin
 from openscientist.database.models import JobChatMessage
 from openscientist.database.rls import set_current_user
@@ -606,10 +606,9 @@ class _ChatTabController:
                 self._return_unsent_message(message, bubble, self.chat_input, self.chat_scroll)
                 self._play_sound("sound-error")
                 refusal_message = str(exc)
-                if isinstance(exc, BudgetExceededError) and not await costs_visible(
-                    is_current_user_admin()
-                ):
-                    refusal_message = hide_cost_amounts(refusal_message) or "Budget limit reached."
+                if isinstance(exc, BudgetExceededError):
+                    costs = await cost_view(is_current_user_admin())
+                    refusal_message = costs.redact(refusal_message)
                 ui.notify(refusal_message, type="negative")
         except Exception as exc:
             logger.error("Chat error: %s", exc, exc_info=True)

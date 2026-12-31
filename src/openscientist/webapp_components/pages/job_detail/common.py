@@ -9,6 +9,7 @@ from uuid import UUID
 from nicegui import ui
 from sqlalchemy import select
 
+from openscientist.admin_settings import NO_COSTS, CostView
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.models.job_data_file import JobDataFile
 from openscientist.database.paging import count_rows
@@ -189,4 +190,4 @@ class _JobDetailContext:
     share_dialog: PreparedDialog | None
     delete_dialog: PreparedDialog | None
     notifications_dialog: ui.dialog
-    show_costs: bool = True
+    costs: CostView = NO_COSTS

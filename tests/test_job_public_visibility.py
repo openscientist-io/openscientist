@@ -28,6 +28,7 @@ from PIL import Image
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.admin_settings import CostView
 from openscientist.artifact_packager import (
     EXCLUDED_FILES_MANIFEST,
     ITERATION_LOG_FILE,
@@ -1025,7 +1026,7 @@ def test_stats_content_shows_the_owner_label_to_viewers() -> None:
         owner_name=owner,
         spend=0.0,
         direct_access=False,
-        show_costs=True,
+        costs=CostView(job=True),
         action_counts={},
     )
     with (

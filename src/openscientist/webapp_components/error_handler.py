@@ -22,7 +22,7 @@ _API_ERROR_BODY_PATTERN = r"(API Error: \d{3}) (?={)"
 _RESULT_PATTERN = r'"result"\s*:\s*"([^"]+)"'
 _CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
 _RATE_LIMIT_PATTERN = r"rate[ _-]limit"
-# As budget.py words it, or hide_cost_amounts for a reader who may not see costs
+# As budget.py words it, or CostView.redact for a reader who may not see the amounts
 _PROJECT_LIMIT_PATTERN = r"project (?:monthly|24-hour) spend limit|the project reached its (?:monthly|24-hour) cost limit"
 _REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
 _COMMON_ERROR_INDICATORS = [

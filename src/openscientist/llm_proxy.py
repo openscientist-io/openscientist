@@ -29,7 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
-from openscientist.admin_settings import costs_visible, hide_cost_amounts
+from openscientist.admin_settings import cost_view
 from openscientist.agent.base import TokenUsage
 from openscientist.budget import check_budget, unpriced_model_violation
 from openscientist.job_container.secrets import RunKind, proxy_run
@@ -220,8 +220,7 @@ _BUDGET_REFUSAL_STATUS = 400
 
 
 async def _budget_refusal_body(message: str | None) -> bytes:
-    if not await costs_visible(False):
-        message = hide_cost_amounts(message)
+    message = (await cost_view(is_admin=False)).redact(message)
     return json.dumps(
         {
             "type": "error",
@@ -1061,9 +1060,7 @@ class _ResponsesWebsocketTerminator:
                 buckets=buckets,
             )
             if isinstance(result, ModelCallRefused):
-                message = result.message
-                if not await costs_visible(False):
-                    message = hide_cost_amounts(message)
+                message = (await cost_view(is_admin=False)).redact(result.message)
                 return _BUDGET_REFUSAL_STATUS, message or "Budget exhausted"
             admission.reservation = result
             if stream in active:

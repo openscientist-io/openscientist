@@ -19,6 +19,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
+from openscientist.admin_settings import CostView
 from openscientist.database.models import Job, Session, User
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.job_manager import JobManager
@@ -137,7 +138,7 @@ def _rendered_labels(job: JobInfo, ks_data: dict[str, object] | None) -> list[st
         owner_name=None,
         spend=0.0,
         direct_access=False,
-        show_costs=True,
+        costs=CostView(job=True),
         action_counts={},
     )
     with (

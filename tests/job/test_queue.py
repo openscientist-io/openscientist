@@ -16,6 +16,7 @@ import pytest_asyncio
 from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.admin_settings import CostView
 from openscientist.database.models import Job, User
 from openscientist.job.queue import MIN_WAIT_SAMPLES, SlotHolds, read_queue, rough_wait
 from openscientist.job.repository import set_queue_reason
@@ -181,7 +182,7 @@ async def test_a_standing_counts_the_busy_slots_and_skips_the_started_jobs(
     standing = state.standing(queue.light)
     assert standing is not None
     assert (standing.position, standing.busy, standing.slots) == (2, 1, 1)
-    assert queue_explanation(standing, show_costs=True)[:2] == [
+    assert queue_explanation(standing, CostView())[:2] == [
         "Waiting for a free slot.",
         "1 of 1 slots busy.",
     ]
@@ -218,10 +219,10 @@ async def test_a_budget_held_head_keeps_its_reason_and_holds_the_jobs_behind_it(
     standing = state.standing(queue.newcomer)
     assert standing is not None and standing.held_by == reason
     assert standing.wait is None
-    assert queue_explanation(standing, show_costs=True)[0] == (
+    assert queue_explanation(standing, CostView(job=True, project=True))[0] == (
         f"The queue waits on a budget limit. {reason}"
     )
-    assert queue_explanation(standing, show_costs=False)[0] == (
+    assert queue_explanation(standing, CostView(job=True))[0] == (
         "The queue waits on a budget limit. The project reached its monthly cost limit."
     )
     assert {row["waits_on"] for row in queue_rows(state)} == {reason}

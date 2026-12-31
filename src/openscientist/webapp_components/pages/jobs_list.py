@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql import Subquery
 
-from openscientist.admin_settings import costs_visible, hide_cost_amounts
+from openscientist.admin_settings import CostView, cost_view
 from openscientist.auth import (
     can_current_user_start_jobs,
     get_current_user_id,
@@ -341,10 +341,10 @@ async def _queue_standings(
     }
 
 
-def _queue_cells(standing: QueueStanding | None, show_costs: bool) -> dict[str, object]:
+def _queue_cells(standing: QueueStanding | None, costs: CostView) -> dict[str, object]:
     if standing is None:
         return {}
-    cells: dict[str, object] = {"queue_note": queue_explanation(standing, show_costs)}
+    cells: dict[str, object] = {"queue_note": queue_explanation(standing, costs)}
     if standing.wait is not None:
         cells["queue_wait"] = standing.wait.figure
     return cells
@@ -354,7 +354,7 @@ def _job_cells(
     job: _ListedJob,
     findings_counts: Mapping[UUID, int],
     spends: Mapping[UUID, float],
-    show_costs: bool,
+    costs: CostView,
     standings: Mapping[UUID, QueueStanding],
 ) -> dict[str, object]:
     """The cells the owned and the shared tables share."""
@@ -362,13 +362,13 @@ def _job_cells(
         "job_id": str(job.id),
         "question": job.question,
         "status": job.status,
-        "error": (job.error_message if show_costs else hide_cost_amounts(job.error_message)) or "",
+        "error": costs.redact(job.error_message) or "",
         "iterations": f"{completed_iterations(job.status, job.current_iteration)}/{job.max_iterations}",
         "findings": findings_counts.get(job.id, 0),
-        **({"cost": format_spend(spends.get(job.id, 0.0))} if show_costs else {}),
+        **({"cost": format_spend(spends.get(job.id, 0.0))} if costs.job else {}),
         "created": job.created_at.isoformat()[:19],
         "is_public": job.is_public,
-        **_queue_cells(standings.get(job.id), show_costs),
+        **_queue_cells(standings.get(job.id), costs),
     }
 
 
@@ -376,14 +376,14 @@ def _shared_rows(
     shared_jobs: Sequence[tuple[_ListedJob, str, str]],
     findings_counts: Mapping[UUID, int],
     spends: Mapping[UUID, float],
-    show_costs: bool = True,
+    costs: CostView,
     *,
     standings: Mapping[UUID, QueueStanding],
 ) -> list[dict[str, object]]:
     """Build shared-jobs table rows."""
     return [
         {
-            **_job_cells(job, findings_counts, spends, show_costs, standings),
+            **_job_cells(job, findings_counts, spends, costs, standings),
             "owner": owner,
             "permission": permission,
         }
@@ -391,16 +391,16 @@ def _shared_rows(
     ]
 
 
-def _show_cost_column(table: ui.table, columns: list[dict[str, str]], show_costs: bool) -> None:
+def _show_cost_column(table: ui.table, columns: list[dict[str, str]], costs: CostView) -> None:
     """Show or hide the cost column, taking the hidden amounts out of the rows
     already shown, so they leave the browser even when the next load fails."""
-    if any(column["name"] == "cost" for column in table.columns) == show_costs:
+    if any(column["name"] == "cost" for column in table.columns) == costs.job:
         return
-    table.columns = [column for column in columns if show_costs or column["name"] != "cost"]
-    if not show_costs:
+    table.columns = [column for column in columns if costs.job or column["name"] != "cost"]
+    if not costs.job:
         for row in table.rows:
             row.pop("cost", None)
-            row["error"] = hide_cost_amounts(row.get("error")) or ""
+            row["error"] = costs.redact(row.get("error")) or ""
     table.update()
 
 
@@ -416,9 +416,9 @@ async def _load_owned_jobs(
 ) -> TablePage:
     """One page of the owned jobs, refreshing the counters above the table."""
     owner_id = UUID(current_user_id)
-    show_costs = await costs_visible(is_current_user_admin())
-    _show_cost_column(table, _OWNED_COLUMNS, show_costs)
-    if not show_costs:
+    costs = await cost_view(is_current_user_admin())
+    _show_cost_column(table, _OWNED_COLUMNS, costs)
+    if not costs.job:
         badges.hide_spend()
     async with get_session_ctx() as session:
         await set_current_user(session, owner_id)
@@ -430,16 +430,16 @@ async def _load_owned_jobs(
         jobs = await _owned_page(session, owner_id, search, offset, limit)
         job_ids = [job.id for job in jobs]
         findings_counts = await _batch_findings_counts(session, job_ids)
-        spends = await job_spends(session, job_ids) if show_costs else {}
+        spends = await job_spends(session, job_ids) if costs.job else {}
         spend = (
             await owned_jobs_spend(session, owner_id)
-            if show_costs and badges.needs_spend(status_counts)
+            if costs.job and badges.needs_spend(status_counts)
             else None
         )
     standings = await _queue_standings(jobs, busy_job_ids)
-    badges.show(status_counts, spend, show_costs)
+    badges.show(status_counts, spend, costs.job)
     return TablePage(
-        [_job_cells(job, findings_counts, spends, show_costs, standings) for job in jobs],
+        [_job_cells(job, findings_counts, spends, costs, standings) for job in jobs],
         total,
         unsearched_total=sum(status_counts.values()),
     )
@@ -456,8 +456,8 @@ async def _load_shared_jobs(
 ) -> TablePage:
     """One page of the jobs shared with the user."""
     user_id = UUID(current_user_id)
-    show_costs = await costs_visible(is_current_user_admin())
-    _show_cost_column(table, _SHARED_COLUMNS, show_costs)
+    costs = await cost_view(is_current_user_admin())
+    _show_cost_column(table, _SHARED_COLUMNS, costs)
     # The owner's name is outside the recipient's RLS view.
     async with get_admin_session() as session:
         total = await count_rows(session, _shared_jobs(user_id, search))
@@ -468,9 +468,9 @@ async def _load_shared_jobs(
     # recipient's own RLS session.
     async with get_session_ctx() as session:
         await set_current_user(session, user_id)
-        spends = await job_spends(session, job_ids) if show_costs else {}
+        spends = await job_spends(session, job_ids) if costs.job else {}
     standings = await _queue_standings((job for job, _, _ in shared_jobs), busy_job_ids)
-    rows = _shared_rows(shared_jobs, findings_counts, spends, show_costs, standings=standings)
+    rows = _shared_rows(shared_jobs, findings_counts, spends, costs, standings=standings)
     return TablePage(rows, total)
 
 
