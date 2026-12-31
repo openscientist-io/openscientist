@@ -20,6 +20,7 @@ from openscientist.drawings.svg import (
     inline_shapes,
     state_mask_regions,
 )
+from openscientist_tools.drawings import find_drawings
 
 _SVG = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
 _SPHERE = f"""<svg {_SVG} viewBox="0 0 20 20" fill="none">
@@ -326,3 +327,24 @@ def test_the_build_fetches_the_pinned_commit_and_checks_its_files(tmp_path: Path
     tampered = build.Source(upstream.as_uri(), commit, ("icons",), "0" * 64)
     with pytest.raises(ValueError, match="checksum"):
         build.fetch(tampered, tmp_path / "tampered")
+
+
+@pytest.mark.usefixtures("archive")
+def test_the_tool_gives_what_a_node_needs_to_name_a_drawing() -> None:
+    reply = find_drawings("senile plaques")
+    assert 'icon="reactome:Amyloid Beta Plaque"' in reply
+    assert "A drawing of Amyloid Beta Plaque" in reply
+    assert "Astrocyte" not in reply
+
+
+@pytest.mark.usefixtures("archive")
+def test_the_tool_answers_a_search_without_a_match_with_a_plain_node() -> None:
+    reply = find_drawings("microglia")
+    assert "icon=" not in reply
+    assert "without an icon" in reply
+
+
+@pytest.mark.usefixtures("archive")
+def test_the_tool_says_so_when_only_a_description_has_the_words() -> None:
+    assert "None is named" in find_drawings("drawing of T cell")
+    assert "None is named" not in find_drawings("T cell")
