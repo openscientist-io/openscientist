@@ -31,6 +31,12 @@ docker compose -f docker-compose.yml run --rm db-bootstrap
 uv run alembic upgrade head
 ```
 
+The images carry the drawings that report diagrams can use. In a checkout every node stays plain until you fetch them once:
+
+```bash
+uv run python -m openscientist.drawings.build
+```
+
 See [Model providers](https://docs.openscientist.io/getting-started/#model-providers) for provider-specific settings if you need to configure Claude API access.
 
 ## Local Development
