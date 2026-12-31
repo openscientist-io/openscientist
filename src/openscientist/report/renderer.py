@@ -1,9 +1,9 @@
 """HTML report renderer.
 
 Converts markdown report (with figure tags) to styled HTML via:
-1. Convert markdown → HTML via the ``markdown`` library (with FigureExtension)
-2. Apply PMID badge transforms
-3. Wrap in Jinja2 template with professional CSS
+1. Convert markdown → HTML via the ``markdown`` library (with FigureExtension),
+   with PMIDs outside code and diagrams turned into badges
+2. Wrap in Jinja2 template with professional CSS
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from pathlib import Path
 
 import jinja2
 import markdown as md  # type: ignore[import-untyped]
+from markdown.extensions import Extension  # type: ignore[import-untyped]
+from markdown.preprocessors import Preprocessor  # type: ignore[import-untyped]
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
 from openscientist.job_files import read_job_file_text
@@ -40,6 +42,18 @@ def _badge_pmids_outside_captions(markdown: str) -> str:
     parts = _CAPTION_RE.split(markdown)
     parts[::2] = [transform_pmid_references(part) for part in parts[::2]]
     return "".join(parts)
+
+
+class _PmidBadgePreprocessor(Preprocessor):  # type: ignore[misc]
+    def run(self, lines: list[str]) -> list[str]:
+        return _badge_pmids_outside_captions("\n".join(lines)).split("\n")
+
+
+class _PmidBadgeExtension(Extension):  # type: ignore[misc]
+    def extendMarkdown(self, markdown: md.Markdown) -> None:  # noqa: N802
+        # Behind fenced_code (25) and the diagrams, whose source a badge would
+        # break, and ahead of html_block (20), which takes in the badges.
+        markdown.preprocessors.register(_PmidBadgePreprocessor(markdown), "pmid_badges", 22)
 
 
 def _load_css() -> str:
@@ -89,12 +103,9 @@ def render_report_html(
         raise FileNotFoundError(f"Markdown report not found: {markdown_path}")
     provenance_dir = job_dir / "provenance"
 
-    # 1. Apply PMID badge transforms (before markdown conversion,
-    #    since transform_pmid_references works on text/markdown)
-    processed = _badge_pmids_outside_captions(raw_markdown)
-    # 1b. Put inline {{figure:...}} tags on their own line so the block-level
-    #     FigureExtension can convert them (the model often appends them inline).
-    processed = isolate_figure_tags(processed)
+    # 1. Put inline {{figure:...}} tags on their own line so the block-level
+    #    FigureExtension can convert them (the model often appends them inline).
+    processed = isolate_figure_tags(raw_markdown)
 
     # 2. Convert markdown → HTML
     #    FigureExtension handles {{figure:...}} tags and image path resolution
@@ -105,6 +116,7 @@ def render_report_html(
             "fenced_code",
             "toc",
             "attr_list",
+            _PmidBadgeExtension(),
             FigureExtension(
                 provenance_dir=str(provenance_dir),
                 use_base64=embed_images,
@@ -114,7 +126,7 @@ def render_report_html(
         ],
     )
 
-    # 4. Wrap in styled template
+    # 3. Wrap in styled template
     css = _load_css() + (f"\n{icon_css()}" if uses_icons(body_html) else "")
     template = _load_template()
     return template.render(

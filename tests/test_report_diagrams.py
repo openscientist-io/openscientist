@@ -120,6 +120,17 @@ def test_the_report_prompt_asks_for_dot_and_never_ascii() -> None:
 
 
 @pytest.mark.requires_graphviz
+def test_a_diagram_that_cites_a_paper_is_drawn(tmp_path: Path) -> None:
+    html = _render(
+        tmp_path,
+        '```dot\ndigraph { a -> b [label="PMID:28099414"] }\n```\n\nAs in PMID: 28602351.\n',
+    )
+    assert "The diagram could not be drawn" not in html
+    assert ">PMID:28099414</text>" in html
+    assert 'href="https://pubmed.ncbi.nlm.nih.gov/28602351/"' in html
+
+
+@pytest.mark.requires_graphviz
 def test_report_caps_graphviz_calls(tmp_path: Path) -> None:
     markdown = "\n".join(f"```dot\ndigraph {{ cap{i} -> b }}\n```" for i in range(12))
     with patch.object(subprocess, "run", wraps=subprocess.run) as run:
