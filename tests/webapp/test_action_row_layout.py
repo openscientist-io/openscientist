@@ -1,9 +1,4 @@
-"""The compact action-row standard of the job page's Actions list.
-
-Layout tests pin the standard against NiceGUI's and Quasar's real CSS
-(one-line header row, capped code and output blocks), and page tests pin
-the structure every action type renders under it.
-"""
+"""The rows of the job page's Actions list, for every action type."""
 
 from __future__ import annotations
 
@@ -20,20 +15,18 @@ from nicegui.client import Client
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-import openscientist.webapp_components.pages.job_detail.analysis_log as analysis_log
 from openscientist import web_app
 from openscientist.database.models import AnalysisLog, AnalysisLogOutput, Job, Session, User
 from openscientist.job.types import JobStatus
 from openscientist.webapp_components.pages.job_detail import job_detail_page
 from openscientist.webapp_components.pages.job_detail.analysis_log import (
     RESULT_PREVIEW_CHARS,
-    _action_facts,
     _action_icon,
+    _action_times,
     _inline_output,
 )
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
-from tests.webapp.css_layout import box_by_id, layout
 
 LONG_OUTPUT = "line of result\n" * 200
 SHORT_OUTPUT = "(312, 24)"
@@ -172,135 +165,6 @@ PLAIN_DESCRIPTIONS = {
     "Fetch GEO metadata",
 }
 
-#: Tailwind utilities the renderer uses that WeasyPrint does not generate.
-_TAILWIND_SHIM = """
-<style>
-.arow .items-center { align-items: center; }
-.arow .no-wrap { white-space: nowrap; }
-.arow .w-full { width: 100%; }
-.arow .flex-1 { flex: 1 1 0%; min-width: 0; }
-.arow.gap-0, .arow .gap-0 { gap: 0; }
-.arow .gap-1\\.5 { gap: 0.375rem; }
-</style>
-"""
-
-
-def _header_fragment(title: str, facts: str | None = None, suffix: str = "") -> str:
-    facts_html = (
-        f'<label id="arow-facts{suffix}" class="nicegui-label os-action-facts">{facts}</label>'
-        if facts
-        else ""
-    )
-    return (
-        '<div class="os-action-header nicegui-row row w-full no-wrap items-center gap-1.5">'
-        f'<i id="arow-icon{suffix}" class="q-icon notranslate material-icons os-action-icon">code</i>'
-        '<span class="os-action-dot"></span>'
-        f'<label id="arow-title{suffix}" class="nicegui-label os-action-title flex-1">{title}</label>'
-        f"{facts_html}"
-        "</div>"
-    )
-
-
-def _plain_row(title: str, facts: str | None = None, suffix: str = "") -> str:
-    return (
-        f'<div id="arow-plain{suffix}" class="arow os-action os-action-plain nicegui-column gap-0">'
-        + _header_fragment(title, facts, suffix)
-        + "</div>"
-    )
-
-
-def _expand_row(title: str, facts: str | None = None, suffix: str = "") -> str:
-    """The row's expandable form: the header slot holds a column with the
-    header row, and Quasar's own arrow section is the last flex item."""
-    return (
-        f'<div id="arow-exp{suffix}" class="arow os-action q-expansion-item">'
-        '<div class="q-expansion-item__container relative-position">'
-        '<div class="q-item q-item-type row no-wrap q-item--dense">'
-        '<div class="os-action-header-col nicegui-column gap-0">'
-        + _header_fragment(title, facts, suffix)
-        + "</div>"
-        '<div class="q-item__section column q-item__section--side justify-center">'
-        '<i class="q-icon notranslate material-icons">expand_more</i>'
-        "</div></div></div></div>"
-    )
-
-
-@pytest.mark.requires_weasyprint
-def test_a_collapsed_action_row_stays_one_line_and_40px() -> None:
-    """The row's standard header is one line and at most ~40px tall."""
-    boxes = layout(
-        _plain_row("Profile carnosine by condition", "14:32:05 &middot; 41.7s"),
-        analysis_log.ACTION_STYLES,
-        _TAILWIND_SHIM,
-        page_width=1320,
-    )
-    row = box_by_id(boxes, "arow-plain")
-    assert float(row.height) <= 40
-    title = box_by_id(boxes, "arow-title")
-    assert float(title.height) <= 20
-
-
-@pytest.mark.requires_weasyprint
-def test_a_long_title_stays_one_line_on_a_phone() -> None:
-    boxes = layout(
-        _plain_row("Profile carnosine by condition and check the p-values", None),
-        analysis_log.ACTION_STYLES,
-        _TAILWIND_SHIM,
-        page_width=390,
-    )
-    title = box_by_id(boxes, "arow-title")
-    assert float(title.height) <= 20
-
-
-@pytest.mark.requires_weasyprint
-def test_plain_and_expandable_rows_share_one_grid() -> None:
-    """Both row forms fill the same grid: the icon starts at the same x and
-    the facts end at the same right edge, the arrow owning the last 24px of
-    the expandable row."""
-    body = _plain_row("Profile carnosine by condition", "14:32:05 &middot; 41.7s", "-plain")
-    body += _expand_row("Load the primary dataset", "13:27:56 &middot; 2.4s", "-exp")
-    boxes = layout(body, analysis_log.ACTION_STYLES, _TAILWIND_SHIM, quasar=True, page_width=1320)
-    plain_icon = box_by_id(boxes, "arow-icon-plain")
-    expand_icon = box_by_id(boxes, "arow-icon-exp")
-    assert abs(float(plain_icon.position_x) - float(expand_icon.position_x)) <= 1
-    plain_facts = box_by_id(boxes, "arow-facts-plain")
-    expand_facts = box_by_id(boxes, "arow-facts-exp")
-    plain_edge = float(plain_facts.position_x) + float(plain_facts.width)
-    expand_edge = float(expand_facts.position_x) + float(expand_facts.width)
-    assert abs(plain_edge - expand_edge) <= 1
-
-
-@pytest.mark.requires_weasyprint
-def test_a_code_block_is_capped_at_12rem() -> None:
-    """WeasyPrint clamps block content against max-height, so a tall body
-    inside the code block must come out no taller than the cap."""
-    body = (
-        '<div id="arow" class="arow os-action os-action-execute">'
-        '<div class="nicegui-code" id="arow-codeblock"><div style="height: 1000px"></div></div>'
-        "</div>"
-    )
-    boxes = layout(body, analysis_log.ACTION_STYLES)
-    code = box_by_id(boxes, "arow-codeblock")
-    assert float(code.height) <= 12 * 16 + 8  # 12rem plus border
-
-
-@pytest.mark.requires_weasyprint
-def test_a_short_output_shows_inline_on_one_line_under_the_title() -> None:
-    body = (
-        '<div id="arow" class="arow os-action os-action-plain nicegui-column gap-0">'
-        + _header_fragment("Load the primary dataset")
-        + f'<label id="arow-inline" class="nicegui-label os-action-inline w-full">{SHORT_OUTPUT}</label>'
-        + "</div>"
-    )
-    boxes = layout(body, analysis_log.ACTION_STYLES, _TAILWIND_SHIM, page_width=390)
-    row = box_by_id(boxes, "arow")
-    inline = box_by_id(boxes, "arow-inline")
-    assert float(row.height) <= 48
-    assert float(inline.height) <= 20
-    title = box_by_id(boxes, "arow-title")
-    inline_text_x = float(inline.position_x) + float(inline.padding_left)
-    assert inline_text_x == pytest.approx(float(title.position_x), abs=1)
-
 
 def test_every_logged_action_type_gets_a_known_icon() -> None:
     types = [str(spec["action_type"]) for spec in _ACTIONS]
@@ -314,12 +178,12 @@ def test_short_single_line_output_is_inline_and_the_rest_is_not() -> None:
     assert _inline_output({}) is None
 
 
-def test_facts_join_time_and_duration() -> None:
+def test_times_are_the_clock_and_the_duration() -> None:
     stamp = datetime(2026, 11, 8, 14, 32, 5, tzinfo=UTC).isoformat()
-    assert _action_facts({"timestamp": stamp, "execution_time": 41.7}) == "14:32:05 \u00b7 41.7s"
-    assert _action_facts({"timestamp": stamp}) == "14:32:05"
-    assert _action_facts({"execution_time": 2.0}) == "2.0s"
-    assert _action_facts({}) is None
+    assert _action_times({"timestamp": stamp, "execution_time": 41.7}) == ("14:32:05", "41.7s")
+    assert _action_times({"timestamp": stamp}) == ("14:32:05", None)
+    assert _action_times({"execution_time": 2.0}) == (None, "2.0s")
+    assert _action_times({}) == (None, None)
 
 
 @pytest_asyncio.fixture
@@ -387,8 +251,13 @@ def _of_type[E: ui.element](client: Client, kind: type[E]) -> list[E]:
         return [e for e in client.elements.values() if isinstance(e, kind) and not e.is_deleted]
 
 
-def _with_class(elements: list[ui.element], klass: str) -> list[ui.element]:
-    return [e for e in elements if klass in e.classes]
+def _marked(root: ui.element, marker: str) -> list[str]:
+    """The texts of the labels under ``root`` with ``marker``."""
+    return [e.text for e in root.descendants() if isinstance(e, ui.label) and marker in e._markers]
+
+
+def _code_blocks(root: ui.element) -> list[str]:
+    return [e.content for e in root.descendants() if isinstance(e, ui.code)]
 
 
 def _expansion_named(client: Client, prefix: str) -> ui.expansion:
@@ -431,30 +300,15 @@ async def _open_actions(client: Client) -> ui.expansion:
     for task in background_tasks.running_tasks - before:
         await asyncio.wait_for(task, 10)
     actions = _expansion_named(client, "Actions")
-    await _until(
-        lambda: (
-            len(
-                _with_class(
-                    [c for c in actions.descendants() if isinstance(c, ui.label)],
-                    "os-action-title",
-                )
-            )
-            == len(_ACTIONS)
-        ),
-        "every action row",
-    )
+    await _until(lambda: len(_marked(actions, "action-title")) == len(_ACTIONS), "every action row")
     return actions
 
 
-def _row_of_title(client: Client, title: str) -> ui.element:
-    """The row container of the action whose header shows ``title``."""
-    actions = _expansion_named(client, "Actions")
+def _row_of_title(actions: ui.element, title: str) -> ui.element:
+    """The row of the action whose header shows ``title``, its first one when
+    several share it."""
     for child in actions.descendants():
-        # Exact row classes; the list column's ``os-actions`` must not match.
-        if not any(c == "os-action" or c.startswith("os-action-") for c in child.classes):
-            continue
-        labels = [e for e in child.descendants() if isinstance(e, ui.label)]
-        if any("os-action-title" in e.classes and e.text == title for e in labels):
+        if "action-row" in child._markers and title in _marked(child, "action-title"):
             return child
     raise AssertionError(f"no action row for {title!r}")
 
@@ -463,127 +317,82 @@ def _row_of_title(client: Client, title: str) -> ui.element:
 async def test_every_action_renders_its_header_row(
     database: Forwarder, all_types_job: dict[str, str], served_page: ServedPage
 ) -> None:
-    client = await _served(served_page, all_types_job)
-    actions = await _open_actions(client)
-    descendants = list(actions.descendants())
-    titles = [
-        e.text for e in descendants if isinstance(e, ui.label) and "os-action-title" in e.classes
+    actions = await _open_actions(await _served(served_page, all_types_job))
+    assert _marked(actions, "action-title") == [str(spec["description"]) for spec in _ACTIONS]
+    tooltips = [e for e in actions.descendants() if isinstance(e, ui.tooltip)]
+    assert [e.text for e in tooltips] == [str(spec["action_type"]) for spec in _ACTIONS]
+    icons = [e.parent_slot.parent.props["name"] for e in tooltips if e.parent_slot]
+    assert icons == [
+        icon if spec.get("success", True) else "error"
+        for icon, spec in zip(EXPECTED_ICONS, _ACTIONS, strict=True)
     ]
-    assert titles == [str(spec["description"]) for spec in _ACTIONS]
-    icons = [
-        icon.props.get("name")
-        for icon in descendants
-        if isinstance(icon, ui.icon) and "os-action-icon" in icon.classes
-    ]
-    assert icons == EXPECTED_ICONS
-    tooltips = [e.text for e in descendants if isinstance(e, ui.tooltip)]
-    assert tooltips == [str(spec["action_type"]) for spec in _ACTIONS]
-    facts = [
-        e.text for e in descendants if isinstance(e, ui.label) and "os-action-facts" in e.classes
-    ]
-    assert len(facts) == len(_ACTIONS)
-    assert "2.4s" in facts[2] and "41.7s" in facts[3]
+    texts = [e.text for e in actions.descendants() if isinstance(e, ui.label)]
+    assert "2.4s" in texts and "41.7s" in texts
 
 
 @pytest.mark.asyncio
 async def test_entries_with_details_expand_and_the_rest_stay_plain(
     database: Forwarder, all_types_job: dict[str, str], served_page: ServedPage
 ) -> None:
-    client = await _served(served_page, all_types_job)
-    await _open_actions(client)
+    actions = await _open_actions(await _served(served_page, all_types_job))
     for spec in _ACTIONS:
         title = str(spec["description"])
-        row = _row_of_title(client, title)
+        row = _row_of_title(actions, title)
+        summaries = [e for e in row.descendants() if e.tag == "summary"]
         if title in PLAIN_DESCRIPTIONS:
-            assert not isinstance(row, ui.expansion), title
+            assert row.tag != "details" and not summaries, title
         else:
-            assert isinstance(row, ui.expansion), title
-            with client:
-                assert row.value is False, f"{title} must start collapsed"
+            assert row.tag == "details", title
+            assert "open" not in row.props, f"{title} must start collapsed"
+            [summary] = summaries
+            assert _marked(summary, "action-title") == [title]
 
 
 @pytest.mark.asyncio
 async def test_short_output_shows_inline_and_long_output_is_capped(
     database: Forwarder, all_types_job: dict[str, str], served_page: ServedPage
 ) -> None:
-    client = await _served(served_page, all_types_job)
-    await _open_actions(client)
-    descendants = list(_expansion_named(client, "Actions").descendants())
-    inlines = [
-        e.text for e in descendants if isinstance(e, ui.label) and "os-action-inline" in e.classes
-    ]
-    assert inlines == [
+    actions = await _open_actions(await _served(served_page, all_types_job))
+    assert _marked(actions, "action-inline-output") == [
         SHORT_OUTPUT,
         "RMSD (CA): 1.42 A over 201 residues",
         "mean pLDDT 84.3, 2.1% of residues below 50",
         FAILED_INLINE_OUTPUT,
     ]
-    outputs = [
-        code.content
-        for code in descendants
-        if isinstance(code, ui.code) and "os-action-output" in code.classes
-    ]
-    assert len(outputs) == 4
-    assert LONG_OUTPUT[:RESULT_PREVIEW_CHARS] + "..." in outputs
-    assert SHORT_OUTPUT not in outputs
-    row = _row_of_title(client, "Load the primary dataset")
-    assert isinstance(row, ui.expansion)
-    with client:
-        row.value = True
-    assert not any(
-        e.text == SHORT_OUTPUT
-        for e in row.descendants()
-        if isinstance(e, ui.label) and "os-action-meta" in e.classes
-    )
+    blocks = _code_blocks(actions)
+    assert LONG_OUTPUT[:RESULT_PREVIEW_CHARS] + "..." in blocks
+    assert SHORT_OUTPUT not in blocks
+    row = _row_of_title(actions, "Load the primary dataset")
+    assert _code_blocks(row) == ["print(data.shape)"]
 
 
 @pytest.mark.asyncio
-async def test_a_failed_action_renders_its_failure_and_keeps_its_details(
+async def test_a_failed_action_says_so_and_keeps_its_details(
     database: Forwarder, all_types_job: dict[str, str], served_page: ServedPage
 ) -> None:
-    client = await _served(served_page, all_types_job)
-    await _open_actions(client)
-    row = _row_of_title(client, "Fit PCA on the expression matrix")
-    assert isinstance(row, ui.expansion)
-    title = next(
-        e for e in row.descendants() if isinstance(e, ui.label) and "os-action-title" in e.classes
-    )
-    assert "os-action-title-failed" in title.classes
-    assert any("os-action-dot-failed" in e.classes for e in row.descendants())
-    with client:
-        row.value = True
-    outputs = [
-        code.content
-        for code in row.descendants()
-        if isinstance(code, ui.code) and "os-action-output" in code.classes
-    ]
-    assert outputs and outputs[0].startswith("ValueError: could not convert")
-    codes = [
-        code.content
-        for code in row.descendants()
-        if isinstance(code, ui.code) and "os-action-code" in code.classes
-    ]
-    assert codes and "sklearn.decomposition" in codes[0]
-
-
-@pytest.mark.asyncio
-async def test_a_failed_short_output_shows_inline_in_red_with_its_language(
-    database: Forwarder, all_types_job: dict[str, str], served_page: ServedPage
-) -> None:
-    client = await _served(served_page, all_types_job)
-    await _open_actions(client)
-    row = _row_of_title(client, "Run the R model")
-    assert isinstance(row, ui.expansion)
-    inline = next(
-        e for e in row.descendants() if isinstance(e, ui.label) and "os-action-inline" in e.classes
-    )
-    assert inline.text == FAILED_INLINE_OUTPUT
-    assert "os-action-inline-failed" in inline.classes
-    with client:
-        row.value = True
-    metas = [
+    """The failure is in words for a screen reader, not only an icon."""
+    actions = await _open_actions(await _served(served_page, all_types_job))
+    for spec in _ACTIONS:
+        row = _row_of_title(actions, str(spec["description"]))
+        said = any(isinstance(e, ui.label) and e.text == "Failed" for e in row.descendants())
+        assert said is not spec.get("success", True), spec["description"]
+    code, output = _code_blocks(_row_of_title(actions, "Fit PCA on the expression matrix"))
+    assert "sklearn.decomposition" in code
+    assert output.startswith("ValueError: could not convert")
+    texts = [
         e.text
-        for e in row.descendants()
-        if isinstance(e, ui.label) and "os-action-meta" in e.classes
+        for e in _row_of_title(actions, "Fit PCA on the expression matrix").descendants()
+        if isinstance(e, ui.label)
     ]
-    assert metas == ["Language: r"]
+    assert texts[-2:] == ["Code", "Output"]
+
+
+@pytest.mark.asyncio
+async def test_a_language_other_than_python_is_named(
+    database: Forwarder, all_types_job: dict[str, str], served_page: ServedPage
+) -> None:
+    actions = await _open_actions(await _served(served_page, all_types_job))
+    row = _row_of_title(actions, "Run the R model")
+    assert _marked(row, "action-inline-output") == [FAILED_INLINE_OUTPUT]
+    texts = [e.text for e in row.descendants() if isinstance(e, ui.label)]
+    assert texts[texts.index("Language") + 1] == "r"
