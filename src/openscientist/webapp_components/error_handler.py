@@ -26,6 +26,7 @@ _CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
 _RATE_LIMIT_PATTERN = r"rate[ _-]limit"
 # As budget.py words it, or CostView.redact for a reader who may not see the amounts
 _PROJECT_LIMIT_PATTERN = r"project (?:monthly|24-hour) spend limit|the project reached its (?:monthly|24-hour) cost limit"
+_UNPRICED_MODEL_PATTERN = r"has no known price"
 _REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
 _JOB_TIMEOUT = AGENT_TIMEOUT_PREFIX.lower()
 _SERVER_FAULT_PATTERN = (
@@ -64,6 +65,12 @@ def _extract_project_limit(raw_error: str) -> str | None:
     """Extract the sentence naming the project spend limit that was reached."""
     limit = re.search(rf"(?:{_PROJECT_LIMIT_PATTERN}).*?\.(?!\d)", raw_error, re.IGNORECASE)
     return limit.group(0) if limit else None
+
+
+def _extract_unpriced_model(raw_error: str) -> str | None:
+    """Extract the sentence naming the model without a price, whose name can hold dots."""
+    refusal = re.search(rf"Model \S+ {_UNPRICED_MODEL_PATTERN}[^.]*\.", raw_error)
+    return refusal.group(0) if refusal else None
 
 
 def _extract_api_error_body(raw_error: str) -> str | None:
@@ -139,6 +146,7 @@ def extract_error_message(raw_error: str) -> str:
 
     return (
         _extract_project_limit(raw_error)
+        or _extract_unpriced_model(raw_error)
         or _extract_text_field_error(raw_error)
         or _extract_api_error_body(raw_error)
         or _extract_direct_error(raw_error)
@@ -264,6 +272,11 @@ def _configuration_steps(error_lower: str) -> list[str]:
 
 def _provider_steps(error_lower: str) -> list[str]:
     """Get actionable steps for cloud provider errors."""
+    if re.search(_UNPRICED_MODEL_PATTERN, error_lower):
+        return [
+            "Contact your administrator to choose a model with a known price or remove the budget limits",
+            _NEW_JOB_ONCE_FIXED,
+        ]
     if re.search(f"budget|quota|{_PROJECT_LIMIT_PATTERN}", error_lower):
         return [
             "Contact your administrator to increase the budget limits",
