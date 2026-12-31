@@ -142,6 +142,10 @@ figure.diagram svg {
   height: auto;
 }
 
+.drawing-credits {
+  font-size: 0.85em;
+}
+
 figure.diagram-failed pre {
   text-align: left;
 }

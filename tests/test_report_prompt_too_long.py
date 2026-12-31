@@ -15,6 +15,7 @@ from openscientist.agent.base import IterationResult, TurnOutcome
 from openscientist.database.models import CostRecord, Job
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator import report
+from openscientist.prompts.omp import OMP_FRAGMENTS
 from tests.test_budget import committed
 
 _WINDOW = 1_000_000
@@ -75,6 +76,7 @@ def _executor(job_dir: Path, *, writes_on: set[int]) -> SimpleNamespace:
         file_write_tool="Write",
         skills_subdir=None,
         model_profile=SimpleNamespace(context_window_tokens=_WINDOW),
+        prompt_fragments=lambda: OMP_FRAGMENTS,
         calls=calls,
     )
 

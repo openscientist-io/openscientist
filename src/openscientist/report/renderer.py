@@ -109,6 +109,7 @@ def render_report_html(
 
     # 2. Convert markdown → HTML
     #    FigureExtension handles {{figure:...}} tags and image path resolution
+    diagrams = DiagramExtension()
     body_html = md.markdown(
         processed,
         extensions=[
@@ -122,9 +123,10 @@ def render_report_html(
                 use_base64=embed_images,
                 public_reader=public_reader,
             ),
-            DiagramExtension(),
+            diagrams,
         ],
     )
+    body_html += diagrams.credits_html()
 
     # 3. Wrap in styled template
     css = _load_css() + (f"\n{icon_css()}" if uses_icons(body_html) else "")

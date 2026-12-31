@@ -90,6 +90,7 @@ Readers see a figure about 17 cm wide on a report page, so draw it to be read at
 MCP_TOOL_NAMES: tuple[str, ...] = (
     "execute_code",
     "read_document",
+    "find_drawings",
     "search_pubmed",
     "update_knowledge_state",
     "save_iteration_summary",

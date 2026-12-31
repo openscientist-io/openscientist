@@ -1742,6 +1742,7 @@ class TestRunReportTurnIntegration:
     @staticmethod
     def _executor(job_dir: Path, write_on: set[int]) -> SimpleNamespace:
         from openscientist.agent.base import IterationResult
+        from openscientist.prompts.omp import OMP_FRAGMENTS
 
         calls = {"n": 0}
         prompts: list[str] = []
@@ -1767,6 +1768,7 @@ class TestRunReportTurnIntegration:
             calls=calls,
             prompts=prompts,
             model_profile=SimpleNamespace(context_window_tokens=131072),
+            prompt_fragments=lambda: OMP_FRAGMENTS,
         )
 
     @pytest.mark.asyncio
@@ -1789,6 +1791,7 @@ class TestRunReportTurnIntegration:
         _, ok = await _run_report_turn(ex, tmp_path, "Q?", KnowledgeState("j", "Q?", 3), None)  # type: ignore[arg-type]
         assert ok is True
         assert ex.calls["n"] == 2
+        assert all("`mcp__openscientist_tools_find_drawings`" in prompt for prompt in ex.prompts)
 
     @pytest.mark.asyncio
     async def test_fails_when_file_never_written(self, tmp_path: Path):
@@ -1871,7 +1874,11 @@ class TestRunReportTurnIntegration:
 
         assert ok is True
         assert ex.prompts[0] == build_report_prompt(
-            "Q?", ks, job_dir=tmp_path, context_window_tokens=131072
+            "Q?",
+            ks,
+            job_dir=tmp_path,
+            context_window_tokens=131072,
+            tool_prefix=ex.prompt_fragments().mcp_tool_prefix,
         )
 
 
