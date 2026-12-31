@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from openscientist.auth import middleware
+from openscientist.webapp_components.components import common
 from tests.page_request import page_request_storage
 
 
@@ -117,6 +118,7 @@ def _signed_in_ui(monkeypatch, response_timeout: float) -> MagicMock:
     ui.context.client.page.response_timeout = response_timeout
     monkeypatch.setattr(middleware, "app", SimpleNamespace(storage=SimpleNamespace(user={})))
     monkeypatch.setattr(middleware, "ui", ui)
+    monkeypatch.setattr(common, "ui", ui)
     monkeypatch.setattr(middleware, "storage", page_request_storage(ui.context.client.request))
 
     async def _valid(_token: str):

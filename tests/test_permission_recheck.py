@@ -35,6 +35,7 @@ from openscientist.database.models import (
 )
 from openscientist.database.models.session import hash_session_token
 from openscientist.job.types import JobStatus
+from openscientist.webapp_components.components import common as components_common
 from openscientist.webapp_components.components import dialogs as dialogs_module
 from openscientist.webapp_components.pages import admin as admin_page
 from openscientist.webapp_components.pages import settings_panel
@@ -660,6 +661,7 @@ async def test_viewer_whose_share_is_removed_stops_receiving_status_updates(
     monkeypatch.setattr(timeline_module, "is_client_connected", lambda: True)
     common_ui = MagicMock()
     monkeypatch.setattr(job_detail_common, "ui", common_ui)
+    monkeypatch.setattr(components_common, "ui", common_ui)
 
     await timeline_module._check_and_refresh(
         context,  # type: ignore[arg-type]
