@@ -3,6 +3,12 @@
 # dependencies and the WeasyPrint libraries
 
 ARG BASE_IMAGE=openscientist-base:latest
+# The drawings of report diagrams, fetched at pinned commits. The agent and the
+# web image each carry them, since both render reports.
+FROM ${BASE_IMAGE} AS drawings
+COPY src/openscientist/drawings/ src/openscientist/drawings/
+RUN python -m openscientist.drawings.build
+
 FROM ${BASE_IMAGE}
 
 # Build args
@@ -15,6 +21,7 @@ WORKDIR /app
 # Copy project files — deps already installed in base
 COPY pyproject.toml README.md alembic.ini uv.lock ./
 COPY src/ src/
+COPY --from=drawings /app/src/openscientist/drawings/drawings.zip src/openscientist/drawings/
 
 # Reinstall the project so the web image has dependencies added since the base
 # image was built. That delta comes from the lock, not a fresh resolve.

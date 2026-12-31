@@ -3,10 +3,13 @@ in the HTML and the PDF, cleaned of anything that reaches outside the diagram.""
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from collections import OrderedDict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import FrameType
@@ -15,9 +18,13 @@ from unittest.mock import patch
 import fitz  # type: ignore[import-untyped]
 import pytest
 
+from openscientist.drawings import catalogue
+from openscientist.drawings.build import write_archive
+from openscientist.drawings.catalogue import Drawing
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.iteration import build_report_prompt
 from openscientist.report import diagrams
+from openscientist.report.pdf import render_report_pdf
 from openscientist.report.renderer import render_report_html
 
 _MODEL = """\
@@ -275,3 +282,198 @@ def test_full_diagram_timeout_is_cached(monkeypatch: pytest.MonkeyPatch) -> None
         assert diagrams.render_dot("digraph { expensive -> b }") is None
         assert diagrams.render_dot("digraph { expensive -> b }") is None
     run.assert_called_once()
+
+
+_SPHERE = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><defs>'
+    '<radialGradient id="g"><stop stop-color="#fff"/><stop offset="1" stop-color="#f00"/>'
+    '</radialGradient></defs><circle cx="10" cy="10" r="10" fill="url(#g)"/></svg>'
+)
+_SVG = "{http://www.w3.org/2000/svg}"
+
+
+@pytest.fixture
+def drawings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    entries = [
+        (
+            Drawing(
+                id=f"reactome:{name}",
+                name=name,
+                description="",
+                topic="cell type",
+                collection="Reactome",
+                author="Dana <Designer>",
+                license="cc-by-4.0",
+                url=f"https://example.org/{name}",
+            ),
+            ET.fromstring(_SPHERE.replace("#g", f"#{name}-g").replace('"g"', f'"{name}-g"')),
+        )
+        for name in ("Astrocyte", "Neuron")
+    ]
+    archive = tmp_path / "drawings.zip"
+    write_archive(entries, archive)
+    monkeypatch.setattr(catalogue, "ARCHIVE", archive)
+    catalogue.load_catalogue.cache_clear()
+    yield
+    catalogue.load_catalogue.cache_clear()
+
+
+def _drawn(svg: str) -> ET.Element:
+    return ET.fromstring(svg)
+
+
+def _nodes(root: ET.Element) -> dict[str, ET.Element]:
+    groups = (group for group in root.iter(f"{_SVG}g") if group.get("class") == "node")
+    return {group.findtext(f"{_SVG}title") or "": group for group in groups}
+
+
+def _box(node: ET.Element) -> tuple[float, float, float, float]:
+    outline = next(e for e in node.iter() if "d" in e.attrib or "points" in e.attrib)
+    numbers = [
+        float(number)
+        for number in re.findall(r"-?[\d.]+", outline.get("d") or outline.get("points") or "")
+    ]
+    return min(numbers[::2]), min(numbers[1::2]), max(numbers[::2]), max(numbers[1::2])
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+def test_a_drawing_sits_inside_its_node_left_of_the_label() -> None:
+    svg = diagrams.render_dot(
+        'digraph { a [label="Reactive\\nastrocyte", icon="reactome:Astrocyte"]; a -> b }'
+    )
+    assert svg is not None
+    root = _drawn(svg)
+    node = _nodes(root)["a"]
+    left, top, right, bottom = _box(node)
+    (drawing,) = (e for e in root.iter(f"{_SVG}svg") if "data-drawing" in e.attrib)
+    x, y, width, height = (float(drawing.attrib[k]) for k in ("x", "y", "width", "height"))
+    assert left < x
+    assert top < y
+    assert y + height < bottom
+    labels = [float(text.attrib["x"]) for text in node.iter(f"{_SVG}text")]
+    assert len(labels) == 2
+    assert all(x + width < label < right for label in labels)
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+def test_one_drawing_serves_several_nodes() -> None:
+    svg = diagrams.render_dot('digraph { node [icon="reactome:Neuron"]; a -> b }')
+    assert svg is not None
+    assert svg.count('data-drawing="reactome:Neuron"') == 2
+    assert 'fill="url(#Neuron-g)"' in svg
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+def test_an_unknown_drawing_leaves_a_plain_node_and_a_log_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    svg = diagrams.render_dot('digraph { a [icon="reactome:Unicorn"]; a -> b }')
+    assert svg == diagrams.render_dot("digraph { a; a -> b }")
+    assert "reactome:Unicorn" in caplog.text
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+@pytest.mark.parametrize(
+    "attributes",
+    ['shape=record, label="{one|two}"', "label=<<table><tr><td>two</td></tr></table>>"],
+    ids=["record", "table"],
+)
+def test_a_label_with_its_own_layout_gets_no_drawing(attributes: str) -> None:
+    svg = diagrams.render_dot(f'digraph {{ a [icon="reactome:Neuron", {attributes}] }}')
+    assert svg is not None
+    assert "data-drawing" not in svg
+    assert "two" in svg
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+def test_drawings_open_no_file_for_the_agent(tmp_path: Path) -> None:
+    secret = tmp_path / "secret.svg"
+    secret.write_text(_SPHERE, encoding="utf-8")
+    svg = diagrams.render_dot(
+        f'digraph {{ a [icon="reactome:Neuron", image="{secret}"]; b [icon="{secret}"];'
+        f' c [icon="reactome:../../secret.svg"] }}'
+    )
+    assert svg is not None
+    assert svg.count("data-drawing") == 1
+    assert "secret" not in svg
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+@pytest.mark.parametrize("name", ['say \\"hi\\"', "two\\nlines", "Aβ42 & tau <1>"])
+def test_a_drawing_finds_a_node_with_an_unusual_name(name: str) -> None:
+    svg = diagrams.render_dot(f'digraph {{ "{name}" [icon="reactome:Neuron"] }}')
+    assert svg is not None
+    assert "data-drawing" in svg
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+def test_a_control_character_beside_a_drawing_does_not_break_the_report(tmp_path: Path) -> None:
+    html = _render(
+        tmp_path,
+        '```dot\ndigraph { a [label="one\x01two", icon="reactome:Neuron"] }\n```\n\nThe rest.\n',
+    )
+    assert "The diagram could not be drawn." in html
+    assert "The rest." in html
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+def test_the_report_credits_each_drawing_it_shows_once(tmp_path: Path) -> None:
+    html = _render(
+        tmp_path,
+        '```dot\ndigraph { a [icon="reactome:Neuron"]; b [icon="reactome:Neuron"] }\n```\n'
+        "\ntext\n\n"
+        '```dot\ndigraph { a [icon="reactome:Neuron"]; c [icon="reactome:Unicorn"] }\n```\n',
+    )
+    assert html.count("https://example.org/Neuron") == 1
+    assert "Dana &lt;Designer&gt;" in html
+    assert "https://creativecommons.org/licenses/by/4.0/" in html
+    assert "https://example.org/Astrocyte" not in html
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
+def test_only_a_shown_drawing_is_credited(tmp_path: Path) -> None:
+    html = _render(
+        tmp_path,
+        '```dot\ndigraph { a [label="<svg data-drawing=\\"reactome:Neuron\\">"] }\n```\n'
+        '\n<svg data-drawing="reactome:Astrocyte"></svg>\n',
+    )
+    assert "https://example.org/" not in html
+    assert "Drawing credits" not in html
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.requires_weasyprint
+@pytest.mark.usefixtures("drawings")
+def test_the_pdf_shows_and_credits_the_drawing(tmp_path: Path) -> None:
+    markdown = '```dot\ndigraph { a [label="Cell", icon="reactome:Neuron"] }\n```\n'
+    (tmp_path / "final_report.md").write_text(markdown, encoding="utf-8")
+    with fitz.open(stream=render_report_pdf(tmp_path, public_reader=False)) as doc:
+        text = " ".join(page.get_text() for page in doc)
+        pixels = doc[0].get_pixmap(dpi=100)
+    assert "Dana <Designer>" in text
+    assert "CC BY 4.0" in text
+    colours = zip(pixels.samples[::3], pixels.samples[1::3], pixels.samples[2::3], strict=True)
+    assert sum(red > 200 and green < 80 and blue < 80 for red, green, blue in colours) > 50
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.requires_weasyprint
+def test_a_tall_diagram_fits_on_one_pdf_page(tmp_path: Path) -> None:
+    chain = " -> ".join(f"step{number}" for number in range(24))
+    (tmp_path / "final_report.md").write_text(
+        f"## Model\n\n```dot\ndigraph {{ {chain} }}\n```\n", encoding="utf-8"
+    )
+    with fitz.open(stream=render_report_pdf(tmp_path, public_reader=False)) as doc:
+        text = doc[0].get_text()
+    assert "Model" in text
+    assert "step0" in text
+    assert "step23" in text
