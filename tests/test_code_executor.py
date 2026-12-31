@@ -140,6 +140,7 @@ plt.savefig('custom.png')
             "filename": filename,
             "iteration": 4,
             "description": "Alanine",
+            "language": "python",
             "code": code,
         }
         assert pymol._cmd.png is original_png
