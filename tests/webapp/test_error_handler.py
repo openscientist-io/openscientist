@@ -1,5 +1,7 @@
 """Tests for error handler module."""
 
+import pytest
+
 from openscientist.webapp_components.error_handler import (
     CATEGORY_CONFIGURATION,
     CATEGORY_PROVIDER,
@@ -30,6 +32,19 @@ class TestExtractErrorMessage:
         error = '{"text": "API Error: Invalid credentials", "type": "error"}'
         result = extract_error_message(error)
         assert "API Error: Invalid credentials" in result
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '{"error": {"mess',
+            '{"error": "refused"}',
+            '{"error": {"message": ""}}',
+            '{"error":' * 100_000,
+        ],
+    )
+    def test_api_error_body_without_a_message(self, body: str) -> None:
+        """Test that a cut or unusual API error body still gives a short message."""
+        assert extract_error_message(f"API Error: 400 {body}").startswith("API Error: 400 {")
 
     def test_nested_json_text_field(self):
         """Test extraction from nested JSON text field."""

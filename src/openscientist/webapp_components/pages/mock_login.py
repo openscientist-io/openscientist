@@ -5,6 +5,7 @@ import uuid
 from nicegui import ui
 
 from openscientist.settings import get_settings
+from openscientist.webapp_components.components.common import render_page_title
 
 _FORM_FIELD_STYLE = (
     "width: 100%; padding: 8px; margin-top: 4px; "
@@ -45,7 +46,7 @@ def mock_login_form() -> None:
     # Security check - only show in development mode
     settings = get_settings()
     if not settings.dev.dev_mode:
-        ui.label("Mock authentication is not enabled").classes("text-center mt-8")
+        render_page_title("Mock authentication is not enabled", visible=True)
         ui.button("Back to Login", on_click=lambda: ui.navigate.to("/login")).classes("mt-4")
         return
 
@@ -56,7 +57,7 @@ def mock_login_form() -> None:
     default_username = f"devuser{random_id}"
 
     with ui.column().classes("absolute-center items-center"):
-        ui.markdown("# 🧪 Mock OAuth Login")
+        render_page_title("🧪 Mock OAuth Login", visible=True)
         ui.markdown("_Development Testing Only_").classes("text-sm text-gray-600 mb-4")
 
         ui.label("Enter test user information:").classes("text-lg mb-2")

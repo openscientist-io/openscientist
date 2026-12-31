@@ -23,6 +23,7 @@ from openscientist.auth import middleware
 from openscientist.auth.fastapi_routes import router
 from openscientist.database.models import Session, User
 from openscientist.database.models.session import hash_session_token
+from openscientist.webapp_components.components import common
 from tests.db_outage import Forwarder
 from tests.page_request import page_request_storage
 
@@ -56,6 +57,7 @@ def visitor(session_token: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, ob
     ui.context.client.page.response_timeout = _RESPONSE_TIMEOUT
     monkeypatch.setattr(middleware, "app", SimpleNamespace(storage=SimpleNamespace(user=storage)))
     monkeypatch.setattr(middleware, "ui", ui)
+    monkeypatch.setattr(common, "ui", ui)
     monkeypatch.setattr(middleware, "storage", page_request_storage(ui.context.client.request))
     return storage
 

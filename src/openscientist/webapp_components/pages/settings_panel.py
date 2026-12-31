@@ -406,7 +406,6 @@ async def _render_settings(container: ui.column) -> None:
             await history.reload()
 
         with ui.card().classes("w-full p-4"):
-            ui.label("Settings").classes("text-lg font-bold mb-2")
             numbers: dict[str, ui.number] = {}
             no_limit: dict[str, ui.checkbox] = {}
             provider = get_settings().provider
@@ -418,7 +417,9 @@ async def _render_settings(container: ui.column) -> None:
                     severity="info" if bill.counted else "warning",
                 )
             for group_title, columns in _GROUPS:
-                ui.label(group_title).classes("text-subtitle2 font-bold text-gray-700 mt-4")
+                ui.label(group_title).classes(
+                    "text-subtitle2 font-bold text-gray-700 mt-4 first:mt-0"
+                )
                 # As many columns as fit, each at least 15rem wide.
                 with (
                     ui.element("div")

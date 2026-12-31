@@ -20,6 +20,7 @@ from openscientist.webapp_components.components.common import (
     render_code,
     render_error_state,
     render_not_found_state,
+    render_page_title,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
@@ -147,6 +148,7 @@ async def datasets_page() -> None:
     """The datasets the signed-in user has access to."""
     ui.page_title("Datasets - OpenScientist")
     render_navigator(active_page="datasets")
+    render_page_title("Datasets", visible=True)
     with ui.column().classes("w-full"):
         datasets = granted_datasets_table(_signed_in_user())
     # NiceGUI sends an async page once it returns, so loading here puts the
@@ -192,7 +194,7 @@ async def dataset_detail_page(slug: str) -> None:
         ui.row().classes("w-full items-start justify-between flex-wrap"),
     ):
         with ui.column().classes("w-full sm:w-auto sm:flex-1 min-w-0"):
-            ui.label(view.name).classes("text-h5 font-bold mb-2")
+            render_page_title(view.name, visible=True).classes("mb-2")
             ui.label(view.description).classes("text-gray-600 mb-3")
         with ui.column().classes("gap-2 sm:ml-4"):
             for icon, text in (

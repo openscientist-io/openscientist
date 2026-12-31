@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from nicegui import ui
+from nicegui import ElementFilter, ui
 from nicegui.client import Client
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -340,7 +340,11 @@ async def test_cancelling_from_the_jobs_list_refreshes_the_row(
     client, _sent = await served_page(job["token"], jobs_page, lambda _client: None)
     table = _owned_table(client)
 
-    await _fire_table_event(table, "deleteJob", job["job_id"], client)
+    ticked = {"added": True, "rows": [{"job_id": job["job_id"]}], "keys": []}
+    await _fire_table_event(table, "selection", ticked, client)
+    with client:
+        [delete_button] = ElementFilter(kind=ui.button, marker="delete-jobs")
+    await fire_clicks(delete_button, client, monkeypatch)
     await fire_clicks(_rows(client)[CANCEL], client, monkeypatch)
 
     assert (await _row(test_engine, job)).status == "cancelled"

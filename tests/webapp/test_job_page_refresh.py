@@ -895,7 +895,9 @@ async def test_lost_access_stops_the_poll_and_replaces_the_page(
         notice = [
             e
             for e in client.elements.values()
-            if isinstance(e, ui.label) and e.text == "Access to this job has been revoked."
+            if e.tag == "h1"
+            and isinstance(e, ui.label)
+            and e.text == "Access to this job has been revoked."
         ]
     assert notice, "the access-lost notice is missing"
 

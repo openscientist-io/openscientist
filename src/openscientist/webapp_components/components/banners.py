@@ -27,7 +27,7 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
     # Wrapper div with padding avoids the w-full + margin overflow on mobile
     with (
         ui.element("div").classes("w-full px-4 mt-4 box-border"),
-        ui.card().classes("w-full bg-red-50 border-l-4 border-red-500"),
+        ui.card().classes("w-full bg-red-50 border-l-4 border-l-red-500"),
     ):
         with ui.row().classes("items-start gap-3 flex-wrap"):
             ui.icon("error", color="red", size="md").classes("flex-shrink-0 mt-1")
@@ -119,7 +119,7 @@ def render_config_error_banner(
     # Wrapper div with padding avoids the w-full + margin overflow on mobile
     with (
         ui.element("div").classes("w-full px-4 mt-4 box-border"),
-        ui.card().classes("w-full bg-red-50 border-l-4 border-red-500"),
+        ui.card().classes("w-full bg-red-50 border-l-4 border-l-red-500"),
     ):
         with ui.row().classes("items-start gap-3 flex-wrap"):
             ui.icon("error", color="red", size="md").classes("flex-shrink-0 mt-1")
@@ -164,7 +164,7 @@ def render_alert_banner(
     colors = {
         "error": {
             "bg": "bg-red-50",
-            "border": "border-red-500",
+            "border": "border-l-red-500",
             "icon_color": "red",
             "title": "text-red-800",
             "message": "text-red-700",
@@ -172,7 +172,7 @@ def render_alert_banner(
         },
         "warning": {
             "bg": "bg-yellow-50",
-            "border": "border-yellow-500",
+            "border": "border-l-yellow-500",
             "icon_color": "orange",
             "title": "text-yellow-800",
             "message": "text-yellow-700",
@@ -180,7 +180,7 @@ def render_alert_banner(
         },
         "info": {
             "bg": "bg-blue-50",
-            "border": "border-blue-500",
+            "border": "border-l-blue-500",
             "icon_color": "blue",
             "title": "text-blue-800",
             "message": "text-blue-700",
@@ -239,7 +239,7 @@ async def render_pending_approval_notice(user_id: str | None) -> None:
     wait = None if user_id is None else await own_approval_wait(UUID(user_id), now)
     lines = approval_wait_lines(wait, now)
     with (
-        ui.card().classes("w-full border-l-4 border-amber-500 bg-amber-50"),
+        ui.card().classes("w-full border-l-4 border-l-amber-500 bg-amber-50"),
         ui.row().classes("items-start gap-3 no-wrap"),
     ):
         ui.icon("hourglass_top", color="amber", size="md")

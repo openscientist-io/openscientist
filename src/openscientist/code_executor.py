@@ -2,7 +2,6 @@
 Code execution with sandboxing for OpenScientist.
 """
 
-import ast
 import ctypes
 import importlib
 import importlib.util
@@ -29,7 +28,7 @@ import seaborn as sns
 from matplotlib.figure import Figure
 from matplotlib.text import Text
 
-from openscientist.exceptions import CodeExecutionTimeoutError, ForbiddenImportError
+from openscientist.exceptions import CodeExecutionTimeoutError
 from openscientist.file_loader import (
     HDF5_EXTENSIONS,
     IMAGE_EXTENSIONS,
@@ -61,78 +60,17 @@ def _without_cjk_fallback(families: list[str]) -> list[str]:
     return families
 
 
-# Allowed imports for sandboxed Python execution.
-ALLOWED_IMPORTS = [
-    # Core scientific computing
-    "pandas",
-    "numpy",
-    "scipy",
-    "matplotlib",
-    "seaborn",
-    "statsmodels",
-    "sklearn",
-    # Standard library (safe modules)
-    "math",
-    "statistics",
-    "collections",
-    "itertools",
-    "functools",
-    "operator",
-    "datetime",
-    "time",
-    "re",
-    "json",
-    "os",  # Environment variables (for API tokens)
-    # HTTP/API access
-    "requests",  # HTTP requests (for KBase, external APIs)
-    # Domain-specific
-    "networkx",  # Network/graph analysis (for pathways)
-    "pyoxigraph",  # SPARQL over the Oxigraph stores of ontology datasets
-    # Single-cell genomics
-    "scanpy",
-    "anndata",
-    "h5py",
-    # Structural biology
-    "pymol",
-]
-
-
 def timeout_handler(_signum: int, _frame: FrameType | None) -> None:
     """Signal handler for execution timeout."""
     raise CodeExecutionTimeoutError("Code execution timed out")
-
-
-def validate_imports(code: str, allowed_imports: list[str]) -> None:
-    """Validate that code only imports allowed modules."""
-    try:
-        tree = ast.parse(code)
-    except SyntaxError as e:
-        raise SyntaxError(f"Syntax error in code: {e}") from e
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                module_name = alias.name.split(".")[0]
-                if module_name not in allowed_imports:
-                    raise ForbiddenImportError(
-                        f"Import of '{alias.name}' is not allowed. "
-                        f"Allowed imports: {', '.join(allowed_imports)}"
-                    )
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            module_name = node.module.split(".")[0]
-            if module_name not in allowed_imports:
-                raise ForbiddenImportError(
-                    f"Import from '{node.module}' is not allowed. "
-                    f"Allowed imports: {', '.join(allowed_imports)}"
-                )
 
 
 def load_data(data_path: str | None) -> pd.DataFrame | None:
     """Load tabular data from disk for code execution.
 
     Returns None rather than raising for non-tabular formats because the
-    caller keeps the raw path and ALLOWED_IMPORTS whitelists scanpy, anndata
-    and h5py for exactly this case.
+    caller keeps the raw path, which the code opens with a library such as
+    scanpy or h5py.
     """
     if not data_path:
         return None
@@ -409,11 +347,6 @@ def execute_code(
     with metadata JSON files. The code runs against plots_dir as its working directory, so
     relative file writes land in the container's mounted output dir.
     """
-    try:
-        validate_imports(code, ALLOWED_IMPORTS)
-    except (SyntaxError, ForbiddenImportError) as e:
-        return _execution_failure(error=str(e))
-
     namespace = _build_execution_namespace(data, data_files)
 
     stdout_capture = io.StringIO()

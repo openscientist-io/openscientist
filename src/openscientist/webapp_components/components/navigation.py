@@ -148,7 +148,7 @@ def render_navigator(
 
     show_admin = app.storage.user.get("is_admin", False)
     can_start_jobs = app.storage.user.get("can_start_jobs", False)
-    active_style = "unelevated color=white text-color=primary"
+    active_style = "color=white text-color=primary"
     inactive_style = "flat color=white"
     nav_items = _build_navigation_items(active_page, show_new_job, can_start_jobs, show_admin)
 

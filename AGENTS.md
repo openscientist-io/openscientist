@@ -120,6 +120,10 @@ async with user_simulation(root=some_page) as browser:
 
 **Component reuse is critical.** All UI elements with similar functionality MUST use shared components from the `src/openscientist/webapp_components/components/` package (`agent_markdown`, `badges`, `banners`, `common`, `dialogs`, `job_table`, `navigation`, `notifications`, `paged_table`).
 
+### Flat Surfaces
+
+Cards, tables and buttons are flat with 4px corners, and cards and tables have a 1px grey border, all set for the whole app by `FLAT_SURFACE_STYLES` in `openscientist.webapp_components.components.common`. Only dialogs, menus, tooltips and toasts have a shadow, and a card with a coloured left edge colours that side alone, as in `border-l-4 border-l-red-500`.
+
 ### Error Banners
 
 Use these instead of creating inline error displays:
@@ -150,13 +154,17 @@ Use `render_status_cell_slot()` for job status display in tables and `STATUS_COL
 
 A table over a database list that can grow uses `PagedTable` from `openscientist.webapp_components.components.paged_table`. Its loader takes the search text, an offset and a limit and returns a `TablePage` with one page of rows and the total from a SQL count (`count_rows` in `openscientist.database.paging`), so the browser only ever holds one page.
 
-Every table fits its screen without scrolling sideways. A phone shows the name, the status and the actions, a tablet the columns that fit beside them, and a wider screen the rest. Spread `shown_from` from the same module into a column's definition to say from which screen it is shown, `"tablet"` (768px), `"laptop"` (1024px) or `"desktop"` (1280px), as in `{"name": "owner", ..., **shown_from("tablet")}`. The name, the actions and the box that selects a row are never hidden. Pass `wraps=True` for names and other text that can be long, as in `shown_from("phone", wraps=True)`. Where the Job ID badge is hidden, the title links to the job with `render_job_title_slot` from `openscientist.webapp_components.components.job_table`. A table whose button acts on one user renders the name with `render_user_name_slot` from `openscientist.webapp_components.components.common`, which puts the email under it on a phone.
+Every table fits its screen without scrolling sideways. A phone shows the tick box, the name and the status, a tablet the columns that fit beside them, and a wider screen the rest. Spread `shown_from` from the same module into a column's definition to say from which screen it is shown, `"tablet"` (768px), `"laptop"` (1024px) or `"desktop"` (1280px), as in `{"name": "owner", ..., **shown_from("tablet")}`. The tick box, the name and the status are never hidden, and neither is an actions column where one remains. Pass `wraps=True` for names and other text that can be long, as in `shown_from("phone", wraps=True)`. Where the Job ID badge is hidden, the title links to the job with `render_job_title_slot` from `openscientist.webapp_components.components.job_table`. A table whose button acts on one user renders the name with `render_user_name_slot` from `openscientist.webapp_components.components.common`, which puts the email under it on a phone.
+
+Rows are acted on through tick boxes, not an actions column. Pass `dense=True`, `selection="multiple"` and `ticked_actions`, a list of `TickedAction` from the same module. Each is an icon button beside the search box whose badge counts the ticked rows it acts on. `applies` leaves out the rows it cannot act on, such as a revoked key, and `unless_one` limits it to a single row and gives the tooltip shown otherwise. Its handler receives the keys of those rows as the browser sent them, so it reads the rows again and checks the caller's rights on each one. Pass `row_name` when the first column does not name the row, since each tick box is named after it for screen readers. A table that reloads by itself passes `existing`, so that a ticked row that is gone stops counting. Call `clear_selection()` once an action has run. A list whose reader may act on no row gets no tick boxes.
+
+Ask before an action that cannot be undone with `open_confirm_dialog` from `openscientist.webapp_components.components.dialogs`, passing the names of the rows as `items`, and report the result with `notify_outcome`, which names the rows that stayed.
 
 ### Table Search
 
 Every table has the search box from `render_table_search` in `openscientist.webapp_components.components.common` directly above it. The box starts hidden, and the page shows it only while the unfiltered list has rows, so an empty list offers nothing to search. `PagedTable` renders and shows it itself. A table fetched from the database passes `on_search` and matches with `contains` from `openscientist.database.search`, which escapes `%` and `_`. Each searched column needs a trigram index (`gin_trgm_ops`), and a search across a join is a `union` of one select per table so each table uses its own index. A table whose rows are all in the browser binds its filter to the box instead.
 
-Actions on a table, such as creating a row, are icon buttons at the right end of the search box's row, never labelled buttons or a form above it. Render each with `render_search_action`, or `CountedAction` when it acts on a number of rows, inside `render_search_actions()`, and pass that row to `PagedTable` as `beside_search`. Fields the action needs go in a dialog the button opens.
+Actions on a table, such as creating a row, are icon buttons at the right end of the search box's row, never labelled buttons or a form above it. Render each with `render_search_action`, `TickedAction` when it acts on the ticked rows, or `CountedAction` when it acts on another number of rows, inside `render_search_actions()`, and pass that row to `PagedTable` as `beside_search`. Fields the action needs go in a dialog the button opens.
 
 ### State in the Address
 
@@ -170,6 +178,10 @@ A button showing only an icon needs a name for screen readers, which is its tool
 
 Fields and the buttons acting on them sit in `render_field_row()` from `openscientist.webapp_components.components.common`, with every field `outlined dense`. The row lines its children up with the top of the field boxes and gives its buttons the field height, so the space a field with `validation` keeps for its message never pushes a button down. Never align such a row with `items-end` or `items-center`.
 
+### Page Titles
+
+Every page has exactly one `h1`, which screen readers use to tell what the page is. Render it with `render_page_title(title, visible=True)` from `openscientist.webapp_components.components.common`. Leave `visible` out on a page with tabs, where the open tab names the content and a title above it would only repeat the navigation, so that only screen readers get the title. A page about one item, such as a skill or a dataset, has the item's name as its title.
+
 ### Dialog Titles
 
 A dialog needs a name for screen readers, which is its visible title. Render the title with `render_dialog_title(dialog, title)` from `openscientist.webapp_components.components.dialogs` instead of `ui.label`. It returns the label, so style it with `.classes(...)` as usual.
@@ -180,7 +192,7 @@ A dialog that is built once and opened again calls `empty_on_open(dialog, field)
 
 ### Agent Markdown
 
-Render any markdown written by the agent or an LLM (such as chat replies) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.
+Render any markdown written by the agent or an LLM (such as chat replies) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page, and lowers every heading by one level, since the page has its own `h1`. Other stored markdown, such as a skill's text, lowers its headings with `demote_headings` from the same module.
 
 ### Adding New Components
 

@@ -56,6 +56,7 @@ from openscientist.webapp_components.components.common import (
     _inject_thinking_status_styles,
     place_toasts_below_header,
     render_not_found_state,
+    render_page_title,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.socket_transport import DisconnectedSessionMiddleware
@@ -104,6 +105,7 @@ def _replace_nicegui_500() -> None:
         if not request.scope.get("nicegui_page_path"):
             raise exception
         with Client(page(""), request=request) as client:
+            render_page_title("Server error")
             error_content(500)
         return client.build_response(request, 500)
 
@@ -208,7 +210,7 @@ def _render_config_error_page() -> None:
         ui.icon("error", size="80px", color="red")
 
         # Title
-        ui.markdown("# Server Error").classes("text-red-600")
+        render_page_title("Server Error", visible=True).classes("text-red-600")
 
         # Generic message - no internal details exposed
         ui.markdown(
@@ -218,7 +220,7 @@ def _render_config_error_page() -> None:
         ui.separator().classes("w-full")
 
         # Instructions card
-        with ui.card().classes("w-full bg-blue-50 border-l-4 border-blue-500"):
+        with ui.card().classes("w-full bg-blue-50 border-l-4 border-l-blue-500"):
             ui.label("What to do").classes("font-bold text-blue-800 mb-2")
             ui.markdown(
                 """

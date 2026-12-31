@@ -113,13 +113,13 @@ async def test_agent_markdown_removes_active_html_and_preserves_markdown(
             )
             _ChatTabController(context)._render_message_bubble(message.role, message.content)
         [markdown] = [e for e in client.elements.values() if isinstance(e, ui.markdown)]
-        assert "<h1>Findings</h1>" in markdown.props["innerHTML"]
+        assert "<h2>Findings</h2>" in markdown.props["innerHTML"]
         fragment = _Fragment(markdown.props["innerHTML"])
         tags = {tag for tag, _ in fragment.elements}
         assert not tags.intersection(
             {"style", "form", "input", "button", "textarea", "select", "script"}
         )
-        assert {"h1", "p", "table", "th", "td", "pre", "code", "a", "img"} <= tags
+        assert {"h2", "p", "table", "th", "td", "pre", "code", "a", "img"} <= tags
         for _, attrs in fragment.elements:
             assert "style" not in attrs
             assert not any(name.startswith("on") for name in attrs)

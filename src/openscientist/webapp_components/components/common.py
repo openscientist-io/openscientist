@@ -31,6 +31,13 @@ def get_project_resource_links() -> list[tuple[str, str]]:
     return links
 
 
+def render_page_title(title: str, *, visible: bool = False) -> ui.label:
+    """The page's one main heading, which only screen readers get unless ``visible``."""
+    label = ui.label(title).classes("text-2xl font-bold tracking-normal" if visible else "sr-only")
+    label.tag = "h1"
+    return label
+
+
 def render_project_resource_links() -> None:
     """Render a compact row of project resource links."""
     with ui.column().classes("w-full items-center gap-2"):
@@ -160,6 +167,11 @@ def render_stat_badges(
     return badges_row
 
 
+def counted(count: int, thing: str) -> str:
+    """``count`` of ``thing``, whose plural adds an s, in words."""
+    return f"{count} {thing}" if count == 1 else f"{count} {thing}s"
+
+
 def render_empty_state(message: str) -> None:
     """Render a styled empty state message."""
     ui.label(message).classes("text-gray-500 text-center p-8")
@@ -196,6 +208,25 @@ def render_search_actions() -> ui.row:
     return ui.row().classes("flex-1 items-center justify-end gap-2")
 
 
+def _named_action(
+    marker: str,
+    icon: str,
+    color: str,
+    name: str,
+    on_click: Callable[[], Awaitable[None] | None],
+) -> tuple[ui.button, ui.tooltip]:
+    # The tooltip hangs on the wrapper, since a disabled button hears no pointer.
+    with ui.element("span"):
+        tooltip = ui.tooltip(name)
+        button = (
+            ui.button(icon=icon, on_click=on_click, color=color)
+            .mark(marker)
+            .props(f'dense aria-label="{name}"')
+            .classes("h-10 w-10")
+        )
+    return button, tooltip
+
+
 def render_search_action(
     marker: str,
     icon: str,
@@ -205,13 +236,7 @@ def render_search_action(
 ) -> ui.button:
     """An icon button as tall as the search box beside it, with ``tooltip``
     naming the action, shown even while disabled."""
-    with ui.element("span").tooltip(tooltip):
-        return (
-            ui.button(icon=icon, on_click=on_click, color=color)
-            .mark(marker)
-            .props(f'unelevated dense aria-label="{tooltip}"')
-            .classes("h-10 w-10")
-        )
+    return _named_action(marker, icon, color, tooltip, on_click)[0]
 
 
 class CountedAction:
@@ -226,9 +251,14 @@ class CountedAction:
         on_click: Callable[[], Awaitable[None] | None],
     ) -> None:
         self._color = color
-        self.button = render_search_action(marker, icon, color, tooltip, on_click)
+        self.button, self._tooltip = _named_action(marker, icon, color, tooltip, on_click)
         with self.button:
             self.badge = ui.badge(color="grey-9").props("floating").mark(f"{marker}-count")
+
+    def rename(self, name: str) -> None:
+        """Change the tooltip, which is also the name a screen reader says."""
+        self._tooltip.set_text(name)
+        self.button.props["aria-label"] = name
 
     def show(self, count: int, *, always_enabled: bool = False) -> None:
         """Show ``count`` in the badge, enabled when above zero or always."""
@@ -270,7 +300,7 @@ def render_not_found_state(
     """Render a styled 404/not found state with an optional back button."""
     with ui.column().classes("w-full items-center py-16"):
         ui.icon(icon, size="xl").classes("text-gray-300 mb-4")
-        ui.label(title).classes("text-h5 font-bold text-gray-600 mb-2")
+        render_page_title(title, visible=True).classes("text-gray-600 mb-2")
         ui.label(message).classes("text-gray-500 mb-4")
         if back_url:
             ui.button(
@@ -290,7 +320,7 @@ def render_error_state(
     """Render a styled error state with an optional back button."""
     with ui.column().classes("w-full items-center py-16"):
         ui.icon(icon, size="xl").classes("text-red-300 mb-4")
-        ui.label(title).classes("text-h5 font-bold text-red-600 mb-2")
+        render_page_title(title, visible=True).classes("text-red-600 mb-2")
         ui.label(message).classes("text-gray-500 mb-4")
         if back_url:
             ui.button(
@@ -394,8 +424,31 @@ FIELD_ROW_STYLES = """
 """
 
 
+FLAT_SURFACE_STYLES = """
+<style>
+@layer components {
+    .q-card:not(.q-dialog__inner > *),
+    .q-table__card,
+    .q-uploader {
+        border: 1px solid rgba(0, 0, 0, 0.12);
+        border-radius: 4px;
+        box-shadow: none;
+    }
+    .q-btn::before,
+    .q-btn-group {
+        box-shadow: none;
+    }
+    .q-btn--rectangle:not(.q-btn-group > *),
+    .q-btn-group {
+        border-radius: 4px;
+    }
+}
+</style>
+"""
+
+
 def _inject_density_styles() -> None:
-    """Register the shared density CSS for compact cards, field rows and the env tooltip.
+    """Register the shared CSS for flat surfaces, compact cards, field rows and the env tooltip.
 
     Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
     """
@@ -432,6 +485,7 @@ def _inject_density_styles() -> None:
         shared=True,
     )
     ui.add_head_html(FIELD_ROW_STYLES, shared=True)
+    ui.add_head_html(FLAT_SURFACE_STYLES, shared=True)
 
 
 def place_toasts_below_header() -> None:

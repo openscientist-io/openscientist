@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+import textwrap
+from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -23,7 +25,9 @@ from openscientist.share_service import (
 )
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
+    counted,
     make_action_button_slot,
+    render_dialog_actions,
     render_field_row,
 )
 from openscientist.webapp_components.components.paged_table import (
@@ -50,22 +54,86 @@ def render_dialog_title(dialog: ui.dialog, title: str) -> ui.label:
     return label
 
 
-async def owned_job_for_caller(job_id: str, current_user_id: str | None) -> Job | None:
-    """The job if the caller owns it, checked against the database.
+def open_confirm_dialog(
+    *,
+    title: str,
+    question: str,
+    detail: str,
+    confirm_label: str,
+    run: Callable[[], Awaitable[None]],
+    confirm_props: str = "color=negative",
+    items: Sequence[str] = (),
+) -> None:
+    """Ask before ``run`` changes rows, listing ``items``, the names of those rows."""
 
-    None when the job is missing, has no owner, or the caller is not it.
+    async def confirm() -> None:
+        dialog.close()
+        await run()
+
+    with ui.dialog() as dialog, ui.card().classes("w-96"):
+        render_dialog_title(dialog, title).classes("text-lg font-bold mb-2")
+        ui.label(question).classes("mb-2")
+        if items:
+            with (
+                ui.list()
+                .props("dense bordered separator tabindex=0")
+                .classes("w-full max-h-64 overflow-y-auto mb-2")
+            ):
+                for item in items:
+                    with ui.item(), ui.item_section():
+                        ui.item_label(item).classes("line-clamp-3 wrap-anywhere")
+        ui.label(detail).classes("text-sm text-gray-600 mb-4")
+        render_dialog_actions(
+            on_confirm=confirm,
+            on_cancel=dialog.close,
+            confirm_label=confirm_label,
+            confirm_props=confirm_props,
+        )
+    dialog.open()
+
+
+def notify_outcome(done: str, undone: str, stayed: Sequence[str]) -> None:
+    """Tell what an action on several rows did, ``done`` being empty when it
+    did nothing, and ``undone`` with the names of the rows that ``stayed``."""
+    if not stayed:
+        ui.notify(done, type="positive")
+        return
+    names = ", ".join(f'"{textwrap.shorten(name, 80, placeholder="...")}"' for name in stayed)
+    ui.notify(
+        ". ".join(filter(None, [done, f"{undone} {names}"])),
+        type="warning" if done else "negative",
+        multi_line=True,
+        timeout=0,
+        close_button="Close",
+    )
+
+
+async def owned_jobs_for_caller(job_ids: Sequence[str], current_user_id: str | None) -> list[Job]:
+    """The jobs among ``job_ids`` the caller owns, newest first, checked
+    against the database.
+
+    An id that is no id, a missing job and another user's job are all left out.
     """
     if not current_user_id:
-        return None
-    try:
-        job_uuid = UUID(job_id)
-    except ValueError:
-        return None
+        return []
+    job_uuids = []
+    for job_id in job_ids:
+        try:
+            job_uuids.append(UUID(job_id))
+        except ValueError:
+            continue
     async with get_admin_session() as session:
-        job_obj = await session.get(Job, job_uuid)
-    if job_obj is None or job_obj.owner_id is None or str(job_obj.owner_id) != current_user_id:
-        return None
-    return job_obj
+        owned = await session.scalars(
+            select(Job)
+            .where(Job.id.in_(job_uuids), Job.owner_id == UUID(current_user_id))
+            .order_by(Job.created_at.desc(), Job.id)
+        )
+        return list(owned)
+
+
+async def owned_job_for_caller(job_id: str, current_user_id: str | None) -> Job | None:
+    """The job if the caller owns it, as ``owned_jobs_for_caller`` checks."""
+    return next(iter(await owned_jobs_for_caller([job_id], current_user_id)), None)
 
 
 async def _load_job_shares(
@@ -595,6 +663,78 @@ async def _caller_owns(job_id: str, action: str) -> bool:
     return True
 
 
+async def _end_and_delete(job_id: str, job_manager: "JobManager") -> None:
+    """Delete the job, cancelling it first when it has not ended."""
+    job_info = await job_manager.get_job(job_id)
+    if job_info and job_info.status in job_manager.ACTIVE_STATUSES:
+        await job_manager.cancel_job(job_id)
+    await job_manager.delete_job(job_id)
+
+
+@in_page_client
+async def _delete_jobs(
+    questions: dict[str, str], job_manager: "JobManager", on_deleted: _Callback
+) -> None:
+    """Delete the jobs in ``questions``, their research questions by id,
+    checking for each that the caller owns it and naming those that stayed."""
+    current_user_id = get_current_user_id()
+    stayed = []
+    for job_id, question in questions.items():
+        try:
+            access = await current_job_access(job_id, current_user_id) if current_user_id else None
+            if access is None or not access.is_owner:
+                stayed.append(question)
+                continue
+            await _end_and_delete(job_id, job_manager)
+        except Exception:
+            logger.exception("Failed to delete job %s", job_id)
+            stayed.append(question)
+    deleted = len(questions) - len(stayed)
+    notify_outcome(
+        f"Deleted {counted(deleted, 'job')}" if deleted else "", "Could not delete", stayed
+    )
+    await _run_callback(on_deleted)
+
+
+async def open_delete_jobs_dialog(
+    job_ids: Sequence[str], job_manager: "JobManager", *, on_changed: _Callback
+) -> None:
+    """Ask before deleting the jobs among ``job_ids`` the caller owns, or
+    offer the ways to end a single one that has not ended.
+
+    ``on_changed`` runs once jobs were ended or deleted, and at once when the
+    caller owns none of them.
+    """
+    jobs = await owned_jobs_for_caller(job_ids, get_current_user_id())
+    active = sum(JobStatus(job.status) in job_manager.ACTIVE_STATUSES for job in jobs)
+    if not jobs:
+        await _run_callback(on_changed)
+        return
+    if len(jobs) == active == 1:
+        await render_delete_dialog(
+            str(jobs[0].id), job_manager, on_deleted=on_changed, on_ended=on_changed
+        ).open()
+        return
+    ending = (
+        f"{active} of them {'has' if active == 1 else 'have'} not ended and will be "
+        "cancelled first. "
+        if active
+        else ""
+    )
+    questions = {str(job.id): job.research_question for job in jobs}
+    count = counted(len(jobs), "job")
+    open_confirm_dialog(
+        title="Delete job" if len(jobs) == 1 else "Delete jobs",
+        question="Delete this job with all its findings?"
+        if len(jobs) == 1
+        else f"Delete these {count} with all their findings?",
+        items=list(questions.values()),
+        detail=f"{ending}This cannot be undone.",
+        confirm_label=f"Delete {count}",
+        run=partial(_delete_jobs, questions, job_manager, on_changed),
+    )
+
+
 @in_page_client
 async def confirm_delete_job(
     job_id: str,
@@ -614,11 +754,7 @@ async def confirm_delete_job(
             ui.notify("Only the job owner can delete this job", type="negative")
             return
 
-        job_info = await job_manager.get_job(job_id)
-        if job_info and job_info.status in job_manager.ACTIVE_STATUSES:
-            await job_manager.cancel_job(job_id)
-
-        await job_manager.delete_job(job_id)
+        await _end_and_delete(job_id, job_manager)
     except ValueError:
         ui.notify("Invalid job or job cannot be deleted in its current state.", type="negative")
         return

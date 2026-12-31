@@ -5,6 +5,7 @@ In-process tests mock the broker HTTP call. Subprocess tests use a real broker.
 from __future__ import annotations
 
 import os
+import re
 import socket
 import threading
 import time
@@ -30,6 +31,8 @@ from openscientist.database.models.job import Job
 from openscientist.exec_broker_client import BrokerError
 from openscientist.job_container.secrets import issue_run_credentials, revoke_run_credentials
 from openscientist.knowledge_state import KnowledgeState
+from openscientist.prompts.claude import CLAUDE_FRAGMENTS
+from openscientist.prompts.common import build_job_doc, build_system_prompt
 from openscientist.settings import clear_settings_cache
 from openscientist_tools import code_exec as code_exec_module
 from openscientist_tools.code_exec import execute_code
@@ -467,6 +470,49 @@ async def test_execute_python_via_subprocess(
         assert last_log["action"] == "execute_code"
         assert last_log["success"] is True
         assert last_log["description"] == "smoke test description"
+
+
+def _offered_libraries(text: str) -> set[str]:
+    """The names in the one list of Python libraries ``text`` offers."""
+    (listed,) = re.findall(r"\bpandas,[^.;]*?,\s+and more", text)
+    names = re.sub(r"\([^)]*\)", "", listed).removesuffix("and more").split(",")
+    return {name.strip() for name in names if name.strip()}
+
+
+@pytest.mark.requires_executor_image
+async def test_every_offered_library_imports_via_subprocess(
+    tmp_path: Path,
+    server_env: Callable[..., dict[str, str]],
+    server_params: Callable[[dict[str, str]], StdioServerParameters],
+    test_database_url: str,
+    exec_broker_url: str,
+    _apply_migrations_once: None,
+) -> None:
+    offered = {
+        name
+        for text in (
+            build_system_prompt(CLAUDE_FRAGMENTS),
+            build_job_doc(frags=CLAUDE_FRAGMENTS),
+            execute_code.__doc__ or "",
+        )
+        for name in _offered_libraries(text)
+    }
+    job_id = uuid4()
+    job_dir = tmp_path / "jobs" / str(job_id)
+    job_dir.mkdir(parents=True)
+    async with _spawned_for_job(
+        server_env,
+        server_params,
+        job_dir,
+        test_database_url,
+        job_id,
+        env_overrides=_broker_env(job_id, exec_broker_url),
+    ) as mcp:
+        imports = "\n".join(f"import {name}" for name in sorted(offered))
+        response = await mcp.call_tool(
+            "execute_code", {"code": f"{imports}\nprint('imported all')"}
+        )
+        assert "imported all" in _text(response)
 
 
 @pytest.mark.requires_executor_image

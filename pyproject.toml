@@ -138,9 +138,6 @@ executor = [
     # DataFrames for large datasets
     "polars>=1.0.0",
 
-    # Interactive visualization
-    "plotly>=5.0.0",
-
     # Differential expression analysis
     "pydeseq2>=0.4.0",
 ]

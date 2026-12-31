@@ -10,11 +10,13 @@ from openscientist.auth import get_current_user_id, require_auth
 from openscientist.database.models import Skill
 from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session_ctx
+from openscientist.webapp_components.components.agent_markdown import demote_headings
 from openscientist.webapp_components.components.common import (
     format_relative_time,
     get_category_color,
     render_error_state,
     render_not_found_state,
+    render_page_title,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.pages.skills_list import skill_source_labels
@@ -84,7 +86,7 @@ async def skill_detail_page(category: str, slug: str) -> None:
                         with ui.column().classes("w-full sm:w-auto sm:flex-1 min-w-0"):
                             # Skill name with category badge
                             with ui.row().classes("items-center gap-3 mb-2"):
-                                ui.label(skill.name).classes("text-h5 font-bold")
+                                render_page_title(skill.name, visible=True)
                                 ui.badge(skill.category, color=cat_color)
 
                             # Description
@@ -132,7 +134,10 @@ async def skill_detail_page(category: str, slug: str) -> None:
                     with ui.card().classes("w-full"):
                         ui.label("Content").classes("text-subtitle2 font-bold mb-2 text-gray-500")
                         ui.separator().classes("mb-4")
-                        ui.markdown(skill.content).classes("skill-content")
+                        # The prop keeps the browser sanitizing, which a callable turns off.
+                        ui.markdown(skill.content, sanitize=demote_headings).props(
+                            "sanitize"
+                        ).classes("skill-content")
 
                     # Back button
                     with ui.row().classes("w-full justify-start mt-4"):

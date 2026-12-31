@@ -5,6 +5,7 @@ Parses raw error messages (API responses, JSON output, etc.) and provides
 categorized, actionable error information for display to users.
 """
 
+import json
 import re
 from typing import Any
 
@@ -17,6 +18,7 @@ CATEGORY_UNKNOWN = "unknown"
 
 _TEXT_PATTERN = r'"text"\s*:\s*"([^"]+)"'
 _ERROR_PATTERN = r'(?:API Error|Error):\s*(.+?)(?:\.|$|")'
+_API_ERROR_BODY_PATTERN = r"(API Error: \d{3}) (?={)"
 _RESULT_PATTERN = r'"result"\s*:\s*"([^"]+)"'
 _CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
 _RATE_LIMIT_PATTERN = r"rate[ _-]limit"
@@ -47,6 +49,22 @@ def _extract_text_field_error(raw_error: str) -> str | None:
             return str(match)
 
     return None
+
+
+def _extract_api_error_body(raw_error: str) -> str | None:
+    """Extract the type and message from the JSON body of an API error."""
+    status = re.search(_API_ERROR_BODY_PATTERN, raw_error)
+    if status is None:
+        return None
+    try:
+        body, _ = json.JSONDecoder().raw_decode(raw_error, status.end())
+    except (ValueError, RecursionError):
+        return None
+    error = body.get("error")
+    if not isinstance(error, dict) or not error.get("message"):
+        return None
+    parts = [error.get("type"), error["message"]]
+    return f"{status.group(1)} {': '.join(str(part) for part in parts if part)}"
 
 
 def _extract_direct_error(raw_error: str) -> str | None:
@@ -106,6 +124,7 @@ def extract_error_message(raw_error: str) -> str:
 
     return (
         _extract_text_field_error(raw_error)
+        or _extract_api_error_body(raw_error)
         or _extract_direct_error(raw_error)
         or _extract_result_field_error(raw_error)
         or _extract_common_indicator_error(raw_error)
@@ -129,6 +148,7 @@ def categorize_error(error_msg: str) -> str:
     config_patterns = [
         "does not exist",
         "not found",
+        "not_found_error",
         "permission denied",
         "access denied",
         "no such file",
@@ -189,9 +209,11 @@ def categorize_error(error_msg: str) -> str:
         "type error",
     ]
 
-    for pattern in research_patterns:
-        if pattern in error_lower:
-            return CATEGORY_RESEARCH
+    # A provider naming JSON or a column refers to the request, not to the user's files
+    if not error_lower.startswith("api error:"):
+        for pattern in research_patterns:
+            if pattern in error_lower:
+                return CATEGORY_RESEARCH
 
     return CATEGORY_UNKNOWN
 
