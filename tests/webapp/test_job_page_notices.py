@@ -151,6 +151,38 @@ async def test_an_internal_error_does_not_blame_the_data_files(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Agent image could not be pulled",
+        "unavailable: the launcher at /run/launcher/launcher.sock could not be reached",
+        "storage_reserve: The jobs filesystem has 512 MiB available, below its 1024 MiB reserve",
+        "storage_reserve: Cannot read free space on the jobs filesystem",
+        "OSError: [Errno 28] No space left on device (raised in write_text at pathlib.py:555)",
+        'DiskFullError: could not extend file "base/16384/2691": No space left on device',
+    ],
+)
+async def test_a_server_fault_asks_for_the_administrator_before_a_new_job(
+    labels_of: LabelsOf, error: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
+    assert "Server Error" in labels
+    assert steps == [
+        "Contact your administrator with the error details below",
+        f"{_NEW_JOB} once this is fixed",
+    ]
+    assert _NEEDS_ADMIN in labels
+
+
+@pytest.mark.asyncio
+async def test_a_slow_launcher_still_asks_to_repeat_the_job(labels_of: LabelsOf) -> None:
+    error = "unavailable: the launcher at /run/launcher/launcher.sock did not answer within 60s"
+    labels = await labels_of(status="failed", error_message=error)
+    assert _NEW_JOB in labels
+
+
+@pytest.mark.asyncio
 async def test_a_provider_error_does_not_send_the_owner_to_the_admin_billing_tab(
     labels_of: LabelsOf,
 ) -> None:
