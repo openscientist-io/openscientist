@@ -15,6 +15,7 @@ from openscientist.job.types import AGENT_TIMEOUT_PREFIX
 CATEGORY_CONFIGURATION = "configuration"
 CATEGORY_PROVIDER = "provider"
 CATEGORY_RUNTIME = "runtime"
+CATEGORY_SERVER = "server"
 CATEGORY_UNKNOWN = "unknown"
 
 _TEXT_PATTERN = r'"text"\s*:\s*"([^"]+)"'
@@ -27,6 +28,10 @@ _RATE_LIMIT_PATTERN = r"rate[ _-]limit"
 _PROJECT_LIMIT_PATTERN = r"project (?:monthly|24-hour) spend limit|the project reached its (?:monthly|24-hour) cost limit"
 _REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
 _JOB_TIMEOUT = AGENT_TIMEOUT_PREFIX.lower()
+_SERVER_FAULT_PATTERN = (
+    r"agent image could not be pulled|the launcher at \S+ could not be reached"
+    r"|the jobs filesystem|no space left on device"
+)
 _COMMON_ERROR_INDICATORS = [
     "does not exist",
     "not found",
@@ -233,6 +238,10 @@ _NEW_JOB_ONCE_FIXED = f"{_NEW_JOB} once this is fixed"
 _CONTACT_IF_PERSISTS = (
     "If the problem persists, contact your administrator with the error details below"
 )
+_ADMIN_FIRST_STEPS = [
+    "Contact your administrator with the error details below",
+    _NEW_JOB_ONCE_FIXED,
+]
 _RATE_LIMIT_STEPS = [
     "Wait a few minutes, then start a new job with the same question and files",
     "If the problem persists, start a new job with fewer iterations",
@@ -249,7 +258,7 @@ def _configuration_steps(error_lower: str) -> list[str]:
     elif "permission denied" in error_lower:
         contact = "Contact your administrator to check the file permissions on the server"
     else:
-        contact = "Contact your administrator with the error details below"
+        return _ADMIN_FIRST_STEPS
     return [contact, _NEW_JOB_ONCE_FIXED]
 
 
@@ -301,6 +310,8 @@ def _get_steps_for_category(category: str, error_lower: str) -> list[str]:
         return _provider_steps(error_lower)
     if category == CATEGORY_RUNTIME:
         return _runtime_steps(error_lower)
+    if category == CATEGORY_SERVER:
+        return _ADMIN_FIRST_STEPS
     return _unknown_steps()
 
 
@@ -335,8 +346,11 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     # Extract the actual error message from JSON/CLI output
     error_msg = extract_error_message(raw_error)
 
-    # Categorize the error
-    category = categorize_error(error_msg)
+    # The extracted message can end before the words naming a server fault
+    if re.search(_SERVER_FAULT_PATTERN, raw_error, re.IGNORECASE):
+        category = CATEGORY_SERVER
+    else:
+        category = categorize_error(error_msg)
     steps = get_actionable_steps(category, error_msg)
     # The extracted message can leave out the part of an API error naming its type
     if category == CATEGORY_UNKNOWN and re.search(_REFUSED_CALL_PATTERN, raw_error, re.IGNORECASE):
@@ -352,6 +366,9 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         message = (
             "There was an issue with your cloud provider (authentication, billing, or quotas)."
         )
+    elif category == CATEGORY_SERVER:
+        title = "Server Error"
+        message = "The OpenScientist server has a problem that stops jobs from running."
     elif _JOB_TIMEOUT in error_msg.lower():
         title = "Job Timed Out"
         message = "The job ran longer than its time limit."
@@ -366,6 +383,7 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     contact_admin = steps != _RATE_LIMIT_STEPS and category in [
         CATEGORY_CONFIGURATION,
         CATEGORY_PROVIDER,
+        CATEGORY_SERVER,
         CATEGORY_UNKNOWN,
     ]
 
