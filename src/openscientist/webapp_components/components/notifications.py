@@ -15,6 +15,7 @@ from openscientist.ntfy import ensure_user_has_topic, get_subscription_url, send
 from openscientist.settings import get_settings
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import name_icon_button
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.utils.client_guard import in_page_client
 
 logger = logging.getLogger(__name__)
@@ -163,7 +164,7 @@ def render_notifications_dialog(job_id: str, user_id: str | None = None) -> ui.d
     """Create and return a notifications dialog for a job."""
     with ui.dialog() as dialog, ui.card().classes("w-[500px]"):
         with ui.row().classes("items-center gap-2 mb-4"):
-            ui.label("Push Notifications").classes("text-h6")
+            render_dialog_title(dialog, "Push Notifications").classes("text-h6")
             if job_id and job_id != "notifications" and len(job_id) > 10:
                 render_job_id_badge(job_id)
 

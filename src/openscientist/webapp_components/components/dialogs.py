@@ -43,6 +43,13 @@ if TYPE_CHECKING:
     from openscientist.job_manager import JobManager
 
 
+def render_dialog_title(dialog: ui.dialog, title: str) -> ui.label:
+    """The visible title of ``dialog``, which screen readers announce as its name."""
+    label = ui.label(title)
+    dialog.props(f"aria-labelledby={label.html_id}")
+    return label
+
+
 async def owned_job_for_caller(job_id: str, current_user_id: str | None) -> Job | None:
     """The job if the caller owns it, checked against the database.
 
@@ -512,7 +519,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
     """
     with ui.dialog() as dialog, ui.card().classes("w-[600px]"):
         with ui.row().classes("items-center gap-2 mb-4"):
-            ui.label("Share Job").classes("text-h6")
+            render_dialog_title(dialog, "Share Job").classes("text-h6")
             render_job_id_badge(job_id)
 
         with ui.column().classes("w-full gap-0 mb-2"):
@@ -668,7 +675,7 @@ async def confirm_cancel_job(
 
 def _render_dialog_header(title: str, job_id: str, dialog: ui.dialog) -> None:
     with ui.row().classes("w-full items-center no-wrap gap-2"):
-        ui.label(title).classes("text-subtitle1 font-bold")
+        render_dialog_title(dialog, title).classes("text-subtitle1 font-bold")
         render_job_id_badge(job_id)
         ui.space()
         ui.button(icon="close", on_click=dialog.close).props(

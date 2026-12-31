@@ -12,6 +12,7 @@ from openscientist.auth.account import (
     delete_account,
 )
 from openscientist.webapp_components.components.common import render_dialog_actions
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.navigation import render_navigator, sign_out
 from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import revalidate_session
@@ -46,7 +47,7 @@ def _open_delete_account_dialog(user_id: str, email: str) -> None:
         await _confirm_delete_account(user_id, dialog)
 
     with ui.dialog() as dialog, ui.card().classes("w-[32rem] max-w-full"):
-        ui.label("Delete account").classes("text-lg font-bold")
+        render_dialog_title(dialog, "Delete account").classes("text-lg font-bold")
         ui.label(
             "This permanently deletes your account, every job you own with its files and "
             "findings, your API keys and the feedback you sent. It cannot be undone."

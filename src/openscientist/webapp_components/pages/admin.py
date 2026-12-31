@@ -62,6 +62,7 @@ from openscientist.webapp_components.components.common import (
     render_stat_badges,
     render_user_name_slot,
 )
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.job_table import (
     render_job_id_slot,
     render_job_title_slot,
@@ -348,7 +349,7 @@ def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
 async def show_assign_dialog(job_id: str) -> None:
     """Show dialog to assign a job to a user."""
     with ui.dialog() as dialog, ui.card().classes("w-[640px] max-w-full"):
-        ui.label("Assign Job to User").classes("text-lg font-bold mb-4")
+        render_dialog_title(dialog, "Assign Job to User").classes("text-lg font-bold mb-4")
         with ui.row().classes("items-center gap-2 mb-4"):
             ui.label("Job:").classes("text-sm text-gray-600")
             render_job_id_badge(job_id)
@@ -724,7 +725,7 @@ def _open_approval_dialog(
         await _change_ticked(change, [user_id], on_changed)
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label(f'Approval of "{user_name}"').classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, f'Approval of "{user_name}"').classes("text-lg font-bold mb-2")
         ui.label(state).classes("text-sm text-gray-600 mb-4")
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dialog.close).props("flat")
@@ -747,13 +748,13 @@ def _open_admin_rights_dialog(
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
         if grant:
-            ui.label("Make Admin").classes("text-lg font-bold mb-2")
+            render_dialog_title(dialog, "Make Admin").classes("text-lg font-bold mb-2")
             ui.label(f'Make "{user_name}" an admin?').classes("mb-2")
             ui.label(
                 "Admins get this whole Admin page, including users, settings and other admins."
             ).classes("text-sm text-gray-600 mb-4")
         else:
-            ui.label("Remove Admin").classes("text-lg font-bold mb-2")
+            render_dialog_title(dialog, "Remove Admin").classes("text-lg font-bold mb-2")
             ui.label(f'Remove the admin rights of "{user_name}"?').classes("mb-4")
         render_dialog_actions(
             on_confirm=do_change,
@@ -881,7 +882,7 @@ def _open_confirm_dialog(
         await run()
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label(title).classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, title).classes("text-lg font-bold mb-2")
         ui.label(question).classes("mb-2")
         ui.label(detail).classes("text-sm text-gray-600 mb-4")
         render_dialog_actions(
@@ -1700,7 +1701,7 @@ async def _create_review_token(label: str, expiry_days: int) -> str | None:
 def _create_token_dialog(on_created: Callable[[], Awaitable[None]]) -> ui.dialog:
     """The closed dialog labelling and creating a review token."""
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label("Create Review Token").classes("text-lg font-bold")
+        render_dialog_title(dialog, "Create Review Token").classes("text-lg font-bold")
         label_input = (
             ui.input(
                 label="Reviewer Label",
@@ -1806,7 +1807,7 @@ async def render_review_tokens_panel() -> None:
 async def _show_token_created_dialog(magic_link: str) -> None:
     """Show one-time dialog with the magic link (shown only once)."""
     with ui.dialog().props("persistent") as dialog, ui.card().classes("w-full max-w-lg"):
-        ui.label("Review Token Created").classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, "Review Token Created").classes("text-lg font-bold mb-2")
         with ui.row().classes("w-full bg-amber-100 border-l-4 border-amber-500 p-3 mb-4"):
             ui.icon("warning", color="amber-700").classes("mr-2")
             ui.label("Copy this link now. You won't be able to see it again!").classes(
@@ -1868,7 +1869,7 @@ def _open_revoke_token_dialog(
         await _confirm_revoke_review_token(token_id, dialog=dialog, on_revoked=on_revoked)
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        ui.label("Revoke Review Token").classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, "Revoke Review Token").classes("text-lg font-bold mb-2")
         ui.label(f'Are you sure you want to revoke the token "{token_label}"?').classes("mb-2")
         ui.label("The link stops working and the reviewer's open sessions end.").classes(
             "text-sm text-gray-600 mb-4"

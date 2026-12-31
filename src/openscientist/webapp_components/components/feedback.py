@@ -15,6 +15,7 @@ from openscientist.database.models.user_feedback import (
     FEEDBACK_MIN_LENGTH,
 )
 from openscientist.database.session import thread_safe_user_session
+from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.utils.permissions import revalidate_session
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ def _length_error(message: str | None) -> str | None:
 def render_feedback_button() -> None:
     """A quiet button that opens the dialog in which a user writes to the admins."""
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg"):
-        ui.label("Send feedback").classes("text-lg font-bold")
+        render_dialog_title(dialog, "Send feedback").classes("text-lg font-bold")
         ui.label(
             "Write anything you would like the team to know, such as something that "
             "went wrong, something that was hard to understand, or an idea."
