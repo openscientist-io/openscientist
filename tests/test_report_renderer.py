@@ -9,12 +9,15 @@ never embedded. ``isolate_figure_tags`` puts them on their own line first.
 from __future__ import annotations
 
 import base64
+import html
+import re
 from pathlib import Path
 
 import pytest
 
 from openscientist.report.processor import isolate_figure_tags
 from openscientist.report.renderer import render_report_html
+from openscientist.webapp_components.components.badges import _get_pubmed_badge_html
 
 # A minimal valid 1x1 PNG so the renderer can read/base64 it.
 _PNG_1x1 = bytes.fromhex(
@@ -120,6 +123,52 @@ def test_missing_figure_falls_back_to_caption_text(tmp_path: Path) -> None:
     assert "[Figure: Missing figure]" in html
     assert "<img" not in html
     assert "{{figure" not in html
+
+
+# --- PMIDs in captions --------------------------------------------------------
+
+
+def _alts(page: str) -> list[str]:
+    return [html.unescape(alt) for alt in re.findall(r'<img alt="([^"]*)"', page)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "![Dose & response, PMID: 12345678](fa.png)",
+        "{{figure:fa.png|caption=Dose & response, PMID: 12345678}}",
+    ],
+    ids=["image", "figure_tag"],
+)
+def test_a_pmid_in_a_caption_is_a_badge_and_plain_in_the_alt_text(
+    tmp_path: Path, source: str
+) -> None:
+    page = _render(_job_dir(tmp_path, "fa.png"), f"Finding.\n\n{source} See PMID: 87654321.\n")
+    assert _alts(page) == ["Dose & response, PMID: 12345678"]
+    [caption] = re.findall(r"<figcaption>(.*?)</figcaption>", page)
+    assert caption == f"Dose &amp; response, {_get_pubmed_badge_html('12345678')}"
+    assert _get_pubmed_badge_html("87654321") in page
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["![Dose, PMID: 12345678](nope.png)", "{{figure:nope.png|caption=Dose, PMID: 12345678}}"],
+    ids=["image", "figure_tag"],
+)
+def test_a_pmid_in_the_caption_of_a_missing_figure_is_a_badge(tmp_path: Path, source: str) -> None:
+    page = _render(_job_dir(tmp_path), source)
+    assert f"Dose, {_get_pubmed_badge_html('12345678')}" in page
+    assert "&lt;" not in page
+
+
+def test_a_linked_pmid_in_a_caption_reads_as_text_in_the_alt_text(tmp_path: Path) -> None:
+    link = "[PMID: 12345678](https://pubmed.ncbi.nlm.nih.gov/12345678/)"
+    page = _render(
+        _job_dir(tmp_path, "fa.png"),
+        f"![Dose {link}](fa.png)\n\n{{{{figure:fa.png|caption=Dose {link}}}}}\n",
+    )
+    assert _alts(page) == ["Dose PMID: 12345678"] * 2
+    assert 'Dose <a href="https://pubmed.ncbi.nlm.nih.gov/12345678/">PMID: 12345678</a>' in page
 
 
 # --- figures come only from the job's own artifacts ---------------------------

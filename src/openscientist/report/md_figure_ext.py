@@ -22,8 +22,11 @@ from markdown.treeprocessors import Treeprocessor  # type: ignore[import-untyped
 
 from openscientist.artifact_packager import artifact_file
 from openscientist.report.processor import _parse_params, _resolve_image_src
+from openscientist.webapp_components.components.badges import transform_pmid_references
 
 logger = logging.getLogger(__name__)
+
+_LINK_RE = re.compile(r"\[([^\[\]]*)\]\([^()]*\)")
 
 _FIGURE_START_RE = re.compile(r"^(?! {4}|\t)\s*\{\{figure:")
 
@@ -78,7 +81,7 @@ class FigureBlockProcessor(BlockProcessor):
             logger.warning("Figure not found: %s", filename)
             if caption:
                 p = etree.SubElement(parent, "p")
-                p.text = f"[Figure: {caption}]"
+                p.text = f"[Figure: {transform_pmid_references(caption)}]"
             return True
 
         src = _resolve_image_src(image, self.use_base64)
@@ -89,11 +92,11 @@ class FigureBlockProcessor(BlockProcessor):
 
         img = etree.SubElement(figure, "img")
         img.set("src", src)
-        img.set("alt", caption)
+        img.set("alt", _LINK_RE.sub(r"\1", caption))
 
         if caption:
             figcaption = etree.SubElement(figure, "figcaption")
-            figcaption.text = caption
+            figcaption.text = transform_pmid_references(caption)
 
         return True
 
@@ -112,6 +115,11 @@ class ImageSrcTreeProcessor(Treeprocessor):
         self.provenance_dir = provenance_dir
         self.use_base64 = use_base64
         self.public_reader = public_reader
+
+    def _badge_pmids(self, alt: str) -> str:
+        """The inline markdown is already converted here, so the badges go
+        through the stash that keeps raw HTML from being escaped."""
+        return transform_pmid_references(alt, wrap=self.md.htmlStash.store)
 
     def run(self, root: etree.Element) -> etree.Element | None:
         for parent in root.iter():
@@ -134,7 +142,7 @@ class ImageSrcTreeProcessor(Treeprocessor):
                 ) or artifact_file(job_dir, src, public_reader=self.public_reader)
                 if image is None:
                     placeholder = etree.Element("span")
-                    placeholder.text = child.get("alt", "")
+                    placeholder.text = self._badge_pmids(child.get("alt", ""))
                     replacements.append((i, child, placeholder))
                     continue
 
@@ -148,7 +156,7 @@ class ImageSrcTreeProcessor(Treeprocessor):
                 img.set("alt", alt)
                 if alt:
                     figcaption = etree.SubElement(figure, "figcaption")
-                    figcaption.text = alt
+                    figcaption.text = self._badge_pmids(alt)
 
                 replacements.append((i, child, figure))
 

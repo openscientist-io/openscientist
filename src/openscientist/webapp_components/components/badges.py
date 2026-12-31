@@ -2,6 +2,7 @@
 
 import html
 import re
+from collections.abc import Callable
 
 from nicegui import ui
 
@@ -248,11 +249,12 @@ def render_text_with_pmid_links(
     ui.html(f'<p class="{text_classes} m-0 wrap-anywhere">{html_content}</p>')
 
 
-def transform_pmid_references(text: str) -> str:
+def transform_pmid_references(text: str, wrap: Callable[[str], str] = str) -> str:
     """Transform PMID references in text to clickable badge HTML.
 
     Surrounding text is not HTML-escaped. Only call on content rendered as
-    markdown/HTML.
+    markdown/HTML. ``wrap`` receives each badge and returns what to put in the
+    text for it.
     """
     if not text:
         return text
@@ -264,7 +266,7 @@ def transform_pmid_references(text: str) -> str:
     def replace_pmid(match: re.Match[str]) -> str:
         pmid_list = match.group(2)
         pmids = [p.strip() for p in pmid_list.split(",")]
-        badges = [_get_pubmed_badge_html(pmid) for pmid in pmids]
+        badges = [wrap(_get_pubmed_badge_html(pmid)) for pmid in pmids]
         return " ".join(badges)
 
     return pattern.sub(replace_pmid, text)
