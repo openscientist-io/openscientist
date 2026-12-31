@@ -284,7 +284,7 @@ def _shown_actions(card: ui.expansion) -> list[str]:
     return [
         child.text
         for child in actions.descendants()
-        if isinstance(child, ui.label) and "os-action-title" in child.classes
+        if isinstance(child, ui.label) and "action-title" in child._markers
     ]
 
 

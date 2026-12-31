@@ -157,7 +157,7 @@ def _action_titles(client: Client) -> list[str]:
     return [
         child.text
         for child in actions.descendants()
-        if isinstance(child, ui.label) and "os-action-title" in child.classes
+        if isinstance(child, ui.label) and "action-title" in child._markers
     ]
 
 
@@ -405,7 +405,7 @@ async def test_deleting_the_content_while_its_batch_renders_stops_the_render(
         await asyncio.wait_for(task, 10)
     assert rendered == 2 * CARDS_PER_CHUNK
     assert [
-        label.text for label in _of_type(client, ui.label) if "os-action-title" in label.classes
+        label.text for label in _of_type(client, ui.label) if "action-title" in label._markers
     ] == []
     assert _show_more(client) is None
     with pytest.raises(AssertionError):
@@ -456,7 +456,7 @@ async def test_show_more_after_the_actions_list_was_deleted_appends_nothing(
         await asyncio.wait_for(task, 10)
     assert offsets == [50]
     assert [
-        label.text for label in _of_type(client, ui.label) if "os-action-title" in label.classes
+        label.text for label in _of_type(client, ui.label) if "action-title" in label._markers
     ] == []
     assert _show_more(client) is None
 
