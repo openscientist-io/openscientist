@@ -87,7 +87,7 @@ _COLUMNS: list[dict[str, object]] = [
 
 _NAME_SLOT = r"""
 <q-td :props="props">
-  <a :href="'/dataset/' + props.row.slug" class="text-cyan-700 font-medium"TARGET>{{ props.value }}</a>
+  <a :href="'/dataset/' + props.row.slug" class="os-table-link text-cyan-700 font-medium"TARGET>{{ props.value }}</a>
 </q-td>
 """
 

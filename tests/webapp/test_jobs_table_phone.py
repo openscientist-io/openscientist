@@ -173,13 +173,13 @@ def test_the_table_fits_the_viewport_and_the_question_wraps(page_width: int) -> 
 
 
 @pytest.mark.requires_weasyprint
-def test_the_question_cell_justifies_with_hyphenation() -> None:
-    """A narrow phone cell left ragged shows a wide empty band, so the
-    question's lines fill the cell by justifying and breaking long words by
-    hyphenation."""
+def test_the_question_cell_aligns_left_and_breaks_a_long_word() -> None:
+    """Justifying pulls the words of a narrow phone cell apart, and a word
+    longer than the cell still has to stay inside it."""
     from tests.webapp.css_layout import box_by_id, layout
 
-    fragment = _table_fragment(_OWNED_COLUMNS, {"question": _LONG_QUESTION, "status": "completed"})
+    question = f"Does {'metabolomics' * 10} matter?"
+    fragment = _table_fragment(_OWNED_COLUMNS, {"question": question, "status": "completed"})
     shim = (
         "<style>"
         ".w-full { width: 100%; }"
@@ -189,8 +189,8 @@ def test_the_question_cell_justifies_with_hyphenation() -> None:
     )
     boxes = layout(fragment, _JOBS_TABLE_STYLES, shim, quasar=True, page_width=390)
     link = box_by_id(boxes, "question-link")
-    assert link.style["text_align_all"] == "justify"
-    assert link.style["hyphens"] == "auto"
+    assert link.style["text_align_all"] in ("start", "left")
+    assert box_by_id(boxes, "table").width <= 390 - 2 * _CONTENT_PAD
 
 
 def _cell_text_lines(box: object) -> list[float]:

@@ -270,7 +270,7 @@ _GIVE_SLOT = f"""
 
 _NAME_SLOT = r"""
 <q-td :props="props">
-  <a :href="'/dataset/' + props.row.slug" class="text-cyan-700 font-medium">{{ props.value }}</a>
+  <a :href="'/dataset/' + props.row.slug" class="os-table-link text-cyan-700 font-medium">{{ props.value }}</a>
 </q-td>
 """
 

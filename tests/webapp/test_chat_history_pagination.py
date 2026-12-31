@@ -682,3 +682,110 @@ async def test_a_send_after_a_failed_load_shows_the_conversation(
         f"Message {i}" for i in range(TOTAL - PAGE_SIZE + 2, TOTAL)
     ] + ["What next?", "Reply to What next?"]
     assert _load_button_visible(client, _load_button(client))
+
+
+UNREAD_ANSWER = ["The answer could not be loaded", "It is not lost. Try again in a moment."]
+
+
+async def _send_with_unread_answer(
+    client: Client, monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    """Send ``message``, whose turn is stored and then cannot be read back."""
+
+    async def unreadable(*_args: object, **_kwargs: object) -> list[JobChatMessage]:
+        raise ConnectionError("connection lost")
+
+    monkeypatch.setattr(chat_tab, "send_chat_message", _send_and_commit_turn)
+    monkeypatch.setattr(chat_tab, "get_chat_history", unreadable)
+    textarea, send_btn = _chat_controls(client)
+    textarea.value = message
+    _click(client, send_btn)
+    await _until(lambda: message in _bubble_texts(client), "the bubble to appear")
+    await _until(lambda: send_btn.enabled, "the send to end")
+
+
+def _retry_buttons(client: Client) -> list[ui.button]:
+    return [
+        e for e in client.elements.values() if isinstance(e, ui.button) and e.text == "Try again"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_cannot_be_read_back_says_so_and_can_be_retried(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, shown = await _served(database, chat_job, served_page)
+    await _send_with_unread_answer(client, monkeypatch, "What next?")
+
+    assert _bubble_texts(client) == [*shown, "What next?", *UNREAD_ANSWER]
+    assert _chat_controls(client)[0].value == ""
+
+    [first_retry] = _retry_buttons(client)
+    _click(client, first_retry)
+    await _until(lambda: first_retry.is_deleted, "the second attempt to fail")
+    assert _bubble_texts(client) == [*shown, "What next?", *UNREAD_ANSWER]
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", real_get_chat_history)
+    [retry] = _retry_buttons(client)
+    await fire_click_twice(retry, client, monkeypatch)
+
+    assert _bubble_texts(client) == [*shown, "What next?", "Reply to What next?"]
+
+
+@pytest.mark.asyncio
+async def test_the_next_answer_brings_the_unread_one(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, shown = await _served(database, chat_job, served_page)
+    await _send_with_unread_answer(client, monkeypatch, "What next?")
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", real_get_chat_history)
+    textarea, send_btn = _chat_controls(client)
+    textarea.value = "And then?"
+    _click(client, send_btn)
+    await _until(lambda: "Reply to And then?" in _bubble_texts(client), "the reply to appear")
+
+    assert _bubble_texts(client) == [
+        *shown,
+        "What next?",
+        "Reply to What next?",
+        "And then?",
+        "Reply to And then?",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressed", [0, 1])
+async def test_either_retry_shows_an_unloaded_chat_with_its_unread_answer_once(
+    database: Forwarder,
+    chat_job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+    pressed: int,
+) -> None:
+    """Neither the messages of the page nor the answer to a send could be read."""
+
+    async def unreadable(*_args: object, **_kwargs: object) -> list[JobChatMessage]:
+        raise ConnectionError("connection lost")
+
+    monkeypatch.setattr(chat_tab, "get_chat_history", unreadable)
+    client, _ = await _served(database, chat_job, served_page)
+    await _send_with_unread_answer(client, monkeypatch, "What next?")
+
+    retries = _retry_buttons(client)
+    assert len(retries) == 2
+    monkeypatch.setattr(chat_tab, "get_chat_history", real_get_chat_history)
+    _click(client, retries[pressed])
+    await _until(lambda: "Reply to What next?" in _bubble_texts(client), "the reply to appear")
+
+    assert _bubble_texts(client) == [
+        *(f"Message {i}" for i in range(TOTAL - PAGE_SIZE + 2, TOTAL)),
+        "What next?",
+        "Reply to What next?",
+    ]

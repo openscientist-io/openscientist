@@ -1,8 +1,8 @@
 """The research question as the job page shows it.
 
-The question reads as the scientist wrote it, justified and hyphenated. A long
-question starts collapsed behind Show more. The attached files follow a page at
-a time, images shown inline and other files as links.
+The question reads as the scientist wrote it. A long question starts collapsed
+behind Show more. The attached files follow a page at a time, images shown
+inline and other files as links.
 """
 
 from __future__ import annotations
@@ -15,10 +15,7 @@ from uuid import UUID
 from nicegui import ui
 
 from openscientist.sizes import format_size
-from openscientist.webapp_components.components.common import (
-    DEFAULT_LANGUAGE,
-    FONTAWESOME_HEAD_HTML,
-)
+from openscientist.webapp_components.components.common import FONTAWESOME_HEAD_HTML
 from openscientist.webapp_components.components.paged_table import PagedTable, PageLoader
 
 #: Attached files a browser shows inline. TIFF and other scientific image
@@ -70,8 +67,7 @@ _FILE_ICONS: dict[str, str] = {
 
 _PROMPT_CSS = """
 <style>
-.os-prompt-question { text-align: justify; text-wrap: pretty; -webkit-hyphens: auto;
-  hyphens: auto; hyphenate-limit-chars: 6 3 3; }
+.os-prompt-question { text-wrap: pretty; overflow-wrap: anywhere; }
 .os-prompt-body { position: relative; }
 .os-prompt-collapsed { max-height: 28rem; overflow: hidden; }
 .os-prompt-collapsed::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0;
@@ -227,9 +223,7 @@ def render_research_question(research_question: str) -> None:
     """The question as the scientist wrote it, with a Show more for a long question."""
     with ui.column().classes("w-full gap-1"):
         with ui.element("div").classes("os-prompt-body w-full") as body:
-            ui.label(research_question).classes(
-                "os-prompt-question text-base whitespace-pre-wrap"
-            ).props(f"lang={DEFAULT_LANGUAGE}")
+            ui.label(research_question).classes("os-prompt-question text-base whitespace-pre-wrap")
         if len(research_question) > _COLLAPSE_CHARS:
             body.classes(add="os-prompt-collapsed")
             more = ui.button("Show more").props("flat dense no-caps color=primary")

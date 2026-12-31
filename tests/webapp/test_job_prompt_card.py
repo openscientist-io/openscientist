@@ -197,9 +197,7 @@ async def test_the_owner_sees_the_question_as_written(
 ) -> None:
     client = await _build(served_page, question_job["owner_token"], question_job["job_id"])
 
-    question = _question_label(client)
-    assert question.text == _QUESTION
-    assert question.props["lang"] == "en", "justified text hyphenates only in a declared language"
+    assert _question_label(client).text == _QUESTION
 
 
 @pytest.mark.asyncio
@@ -275,21 +273,24 @@ async def test_a_long_question_is_collapsed_behind_show_more(
 
 
 @pytest.mark.requires_weasyprint
-def test_the_question_is_justified_and_hyphenated() -> None:
-    """Ragged lines leave a wide empty band down a narrow phone card, so the
-    question's text fills its lines and breaks long words."""
+def test_the_question_aligns_left_and_breaks_a_long_word() -> None:
+    """Justifying pulls the words of a narrow phone card apart, and a word
+    longer than the card still has to stay inside it."""
     from openscientist.webapp_components.pages.job_detail.prompt import _PROMPT_CSS
     from tests.webapp.css_layout import box_by_id, layout
 
     boxes = layout(
         '<div id="prompt" class="os-prompt-body">'
-        '<div id="para" class="os-prompt-question" lang="en">Text</div></div>',
+        f'<div id="para" class="os-prompt-question">Does {"metabolomics" * 10} matter?</div></div>',
         _PROMPT_CSS,
         quasar=True,
+        page_width=390,
     )
-    style = box_by_id(boxes, "para").style
-    assert style["text_align_all"] == "justify"
-    assert style["hyphens"] == "auto"
+    paragraph = box_by_id(boxes, "para")
+    assert paragraph.style["text_align_all"] in ("start", "left")
+    assert all(
+        text.width <= paragraph.width for line in paragraph.children for text in line.children
+    )
 
 
 def _image_data_uri(width: int, height: int) -> str:

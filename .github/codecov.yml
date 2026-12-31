@@ -1,0 +1,8 @@
+# The test and launcher jobs in workflows/ci.yml each upload one report.
+# Reporting on the first alone shows covered lines as missing.
+codecov:
+  notify:
+    after_n_builds: 2
+
+comment:
+  after_n_builds: 2
