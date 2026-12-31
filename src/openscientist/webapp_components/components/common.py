@@ -354,6 +354,17 @@ def empty_on_open(dialog: ui.dialog, field: ui.input) -> None:
     dialog.on_value_change(on_change)
 
 
+def render_user_name_slot() -> str:
+    """Quasar slot template for a user's name, with the email under it on a
+    phone, where the table hides its Email column."""
+    return r"""
+        <q-td :props="props">
+            {{ props.row.name }}
+            <div class="md:hidden text-xs text-grey-7">{{ props.row.email }}</div>
+        </q-td>
+    """
+
+
 def make_action_button_slot(
     label: str,
     event_name: str,

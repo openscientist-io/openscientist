@@ -22,7 +22,11 @@ from openscientist.webapp_components.components.common import (
     render_not_found_state,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    shown_from,
+)
 from openscientist.webapp_components.utils.permissions import admin_access
 
 logger = logging.getLogger(__name__)
@@ -39,20 +43,46 @@ _DIRECTORY_COLUMN: dict[str, object] = {
     "label": "Directory in the source",
     "field": "directory",
     "align": "left",
+    **shown_from("tablet", wraps=True),
 }
 
 _COLUMNS: list[dict[str, object]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left"},
+    {
+        "name": "name",
+        "label": "Name",
+        "field": "name",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
     {
         "name": "description",
         "label": "Description",
         "field": "description",
         "align": "left",
         "style": "max-width: 32rem; white-space: normal",
+        **shown_from("tablet"),
     },
-    {"name": "version", "label": "Version", "field": "version", "align": "center"},
-    {"name": "size", "label": "Size", "field": "size", "align": "right"},
-    {"name": "mount", "label": "Path in jobs", "field": "mount", "align": "left"},
+    {
+        "name": "version",
+        "label": "Version",
+        "field": "version",
+        "align": "center",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "size",
+        "label": "Size",
+        "field": "size",
+        "align": "right",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "mount",
+        "label": "Path in jobs",
+        "field": "mount",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
 ]
 
 _NAME_SLOT = r"""

@@ -49,11 +49,13 @@ from openscientist.webapp_components.components.common import (
     render_dialog_actions,
     render_search_action,
     render_search_actions,
+    render_user_name_slot,
 )
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
     list_page,
+    shown_from,
 )
 from openscientist.webapp_components.pages.settings_panel import DATASET_ACCESS_LABELS
 from openscientist.webapp_components.utils.permissions import (
@@ -72,29 +74,99 @@ _PICKER_WALKS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dataset-pi
 _MEASURING = "measuring…"
 _CATALOG_REFRESH_SECONDS = 3.0
 
+_NAME_COLUMN: dict[str, object] = {
+    "name": "name",
+    "label": "Name",
+    "field": "name",
+    "align": "left",
+    **shown_from("phone", wraps=True),
+}
+_EMAIL_COLUMN: dict[str, object] = {
+    "name": "email",
+    "label": "Email",
+    "field": "email",
+    "align": "left",
+    **shown_from("tablet", wraps=True),
+}
+
 _COLUMNS: list[dict[str, object]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left"},
+    _NAME_COLUMN,
     {
         "name": "description",
         "label": "Description",
         "field": "description",
         "align": "left",
         "style": "max-width: 28rem; white-space: normal",
+        **shown_from("desktop"),
     },
-    {"name": "mount", "label": "Path in jobs", "field": "mount", "align": "left"},
-    {"name": "version", "label": "Version", "field": "version", "align": "center"},
-    {"name": "size", "label": "Size", "field": "size", "align": "right"},
-    {"name": "users", "label": "Users with access", "field": "users", "align": "center"},
+    {
+        "name": "mount",
+        "label": "Path in jobs",
+        "field": "mount",
+        "align": "left",
+        **shown_from("laptop", wraps=True),
+    },
+    {
+        "name": "version",
+        "label": "Version",
+        "field": "version",
+        "align": "center",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "size",
+        "label": "Size",
+        "field": "size",
+        "align": "right",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "users",
+        "label": "Users with access",
+        "field": "users",
+        "align": "center",
+        **shown_from("tablet"),
+    },
     {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
 
 _CATALOG_COLUMNS: list[dict[str, object]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left"},
-    {"name": "source", "label": "Source", "field": "source", "align": "left"},
-    {"name": "release", "label": "Release", "field": "release", "align": "left"},
-    {"name": "size", "label": "Download", "field": "download_size", "align": "right"},
-    {"name": "disk", "label": "Space needed", "field": "disk_size", "align": "right"},
-    {"name": "licence", "label": "Licence", "field": "licence", "align": "left"},
+    _NAME_COLUMN,
+    {
+        "name": "source",
+        "label": "Source",
+        "field": "source",
+        "align": "left",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "release",
+        "label": "Release",
+        "field": "release",
+        "align": "left",
+        **shown_from("laptop"),
+    },
+    {
+        "name": "size",
+        "label": "Download",
+        "field": "download_size",
+        "align": "right",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "disk",
+        "label": "Space needed",
+        "field": "disk_size",
+        "align": "right",
+        **shown_from("laptop"),
+    },
+    {
+        "name": "licence",
+        "label": "Licence",
+        "field": "licence",
+        "align": "left",
+        **shown_from("laptop"),
+    },
     {
         "name": "status",
         "label": "State",
@@ -136,21 +208,45 @@ _CATALOG_ACTIONS_SLOT = f"""
 """
 
 _DIRECTORY_COLUMNS: list[dict[str, object]] = [
-    {"name": "key", "label": "Directory", "field": "key", "align": "left"},
-    {"name": "size", "label": "Size", "field": "size", "align": "right"},
-    {"name": "files", "label": "Files", "field": "files", "align": "right"},
+    {
+        "name": "key",
+        "label": "Directory",
+        "field": "key",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
+    {
+        "name": "size",
+        "label": "Size",
+        "field": "size",
+        "align": "right",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "files",
+        "label": "Files",
+        "field": "files",
+        "align": "right",
+        **shown_from("tablet"),
+    },
 ]
 
 _HOLDER_COLUMNS: list[dict[str, object]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left"},
-    {"name": "email", "label": "Email", "field": "email", "align": "left"},
-    {"name": "since", "label": "Since", "field": "since", "align": "left"},
+    _NAME_COLUMN,
+    _EMAIL_COLUMN,
+    {
+        "name": "since",
+        "label": "Since",
+        "field": "since",
+        "align": "left",
+        **shown_from("tablet"),
+    },
     {"name": "actions", "label": "", "field": "actions", "align": "right"},
 ]
 
 _CANDIDATE_COLUMNS: list[dict[str, object]] = [
-    {"name": "name", "label": "Name", "field": "name", "align": "left"},
-    {"name": "email", "label": "Email", "field": "email", "align": "left"},
+    _NAME_COLUMN,
+    _EMAIL_COLUMN,
     {"name": "actions", "label": "", "field": "actions", "align": "right"},
 ]
 
@@ -595,12 +691,14 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
         )
 
     def setup_holders(table: ui.table) -> None:
+        table.add_slot("body-cell-name", render_user_name_slot())
         table.add_slot("body-cell-actions", _REVOKE_SLOT)
         table.on(
             "revoke", lambda event: _confirm_revoke(UUID(event.args["id"]), event.args["name"])
         )
 
     def setup_candidates(table: ui.table) -> None:
+        table.add_slot("body-cell-name", render_user_name_slot())
         table.add_slot("body-cell-actions", _GIVE_SLOT)
         table.on("give", lambda event: give(UUID(event.args["id"]), event.args["name"]))
 

@@ -185,6 +185,19 @@ def render_question_slot() -> str:
     """
 
 
+def render_job_title_slot(title_field: str, *, job_id_field: str = "job_id") -> str:
+    """Quasar slot template for a job's title linking to the job, for a table
+    that hides the Job ID badge on narrow screens."""
+    return f"""
+        <q-td :props="props">
+            <a
+                class="os-table-link text-inherit no-underline"
+                :href="'/job/' + props.row.{job_id_field}"
+            >{{{{ props.row.{title_field} }}}}</a>
+        </q-td>
+    """
+
+
 def render_actions_slot_with_delete() -> str:
     """Quasar slot template for the actions column with share and delete buttons.
 

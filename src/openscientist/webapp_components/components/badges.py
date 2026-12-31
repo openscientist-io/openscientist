@@ -17,7 +17,7 @@ def render_skill_name_slot() -> str:
             >
                 {{ props.row.name }}
             </a>
-            <div v-if="props.row.description" class="text-caption text-grey-7" style="max-width:400px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            <div v-if="props.row.description" class="text-caption text-grey-7 line-clamp-1" style="max-width:400px;">
                 {{ props.row.description }}
             </div>
         </q-td>

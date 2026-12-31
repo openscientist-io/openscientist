@@ -16,7 +16,11 @@ from openscientist.webapp_components.components.common import (
     render_empty_state,
     render_stat_badges,
 )
-from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    shown_from,
+)
 from openscientist.webapp_components.utils.permissions import AdminAccess, admin_access
 
 logger = logging.getLogger(__name__)
@@ -50,28 +54,61 @@ _NO_COST_RECORDS = "No cost records yet. Costs are recorded per model call by th
 # widths; the table scrolls horizontally inside the card if it still overflows.
 _COST_COLUMNS = [
     {"name": "job_id", "label": "Job", "field": "job_id", "align": "left"},
-    {"name": "iteration", "label": "It.", "field": "iteration", "align": "right"},
-    {"name": "model", "label": "Model", "field": "model", "align": "left"},
-    {"name": "provider", "label": "Prov.", "field": "provider", "align": "left"},
-    {"name": "input_tokens", "label": "In", "field": "input_tokens", "align": "right"},
-    {"name": "output_tokens", "label": "Out", "field": "output_tokens", "align": "right"},
+    {
+        "name": "iteration",
+        "label": "It.",
+        "field": "iteration",
+        "align": "right",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "model",
+        "label": "Model",
+        "field": "model",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
+    {
+        "name": "provider",
+        "label": "Prov.",
+        "field": "provider",
+        "align": "left",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "input_tokens",
+        "label": "In",
+        "field": "input_tokens",
+        "align": "right",
+        **shown_from("tablet"),
+    },
+    {
+        "name": "output_tokens",
+        "label": "Out",
+        "field": "output_tokens",
+        "align": "right",
+        **shown_from("tablet"),
+    },
     {
         "name": "cache_read_tokens",
         "label": "Cache R",
         "field": "cache_read_tokens",
         "align": "right",
+        **shown_from("laptop"),
     },
     {
         "name": "cache_write_tokens",
         "label": "Cache W",
         "field": "cache_write_tokens",
         "align": "right",
+        **shown_from("laptop"),
     },
     {
         "name": "reasoning_tokens",
         "label": "Reason",
         "field": "reasoning_tokens",
         "align": "right",
+        **shown_from("laptop"),
     },
     {"name": "cost_usd", "label": "Cost", "field": "cost_usd", "align": "right"},
     {"name": "created_at", "label": "Date", "field": "created_at", "align": "left"},
@@ -227,7 +264,13 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
     expenditure = PagedTable(
         _expenditure_page,
         columns=[
-            {"name": "user", "label": "User", "field": "user", "align": "left"},
+            {
+                "name": "user",
+                "label": "User",
+                "field": "user",
+                "align": "left",
+                **shown_from("phone", wraps=True),
+            },
             {"name": "cost_usd", "label": "Cost", "field": "cost_usd", "align": "right"},
         ],
         row_key="user_id",

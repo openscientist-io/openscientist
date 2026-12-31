@@ -38,7 +38,11 @@ from openscientist.webapp_components.components.banners import (
     render_pending_approval_notice,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
-from openscientist.webapp_components.components.paged_table import PagedTable, TablePage
+from openscientist.webapp_components.components.paged_table import (
+    PagedTable,
+    TablePage,
+    shown_from,
+)
 from openscientist.webapp_components.pages.datasets_list import granted_datasets_table
 from openscientist.webapp_components.utils.client_guard import safe_run_javascript
 from openscientist.webapp_components.utils.job_draft import CLEAR_DRAFT, keep_job_draft
@@ -365,13 +369,20 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
             table = PagedTable(
                 load,
                 columns=[
-                    {"name": "name", "label": "Dataset", "field": "name", "align": "left"},
+                    {
+                        "name": "name",
+                        "label": "Dataset",
+                        "field": "name",
+                        "align": "left",
+                        **shown_from("phone", wraps=True),
+                    },
                     {
                         "name": "version",
                         "label": "Version",
                         "field": "version",
                         "align": "center",
                         "headerStyle": "width: 5.5rem",
+                        **shown_from("tablet"),
                     },
                     {
                         "name": "size",
@@ -379,6 +390,7 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
                         "field": "size",
                         "align": "right",
                         "headerStyle": "width: 6.5rem",
+                        **shown_from("tablet"),
                     },
                     {
                         "name": "used",
@@ -386,6 +398,7 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
                         "field": "used",
                         "align": "left",
                         "headerStyle": "width: 9.5rem",
+                        **shown_from("tablet"),
                     },
                 ],
                 row_key="id",
@@ -400,7 +413,7 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
                 "body-cell-name",
                 """
                 <q-td :props="props" style="max-width: 0">
-                  <div class="text-sm font-medium ellipsis">{{ props.row.name }}</div>
+                  <div class="text-sm font-medium">{{ props.row.name }}</div>
                   <div class="text-xs text-gray-600 ellipsis">{{ props.row.description }}</div>
                   <q-tooltip max-width="28rem">{{ props.row.description }}</q-tooltip>
                 </q-td>
@@ -502,7 +515,13 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
             table = PagedTable(
                 load,
                 columns=[
-                    {"name": "title", "label": "Job", "field": "title", "align": "left"},
+                    {
+                        "name": "title",
+                        "label": "Job",
+                        "field": "title",
+                        "align": "left",
+                        **shown_from("phone", wraps=True),
+                    },
                     {
                         "name": "status",
                         "label": "Status",
@@ -516,6 +535,7 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
                         "field": "ended",
                         "align": "left",
                         "headerStyle": "width: 7rem",
+                        **shown_from("tablet"),
                     },
                 ],
                 row_key="id",
@@ -530,7 +550,7 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
                 "body-cell-title",
                 """
                 <q-td :props="props" style="max-width: 0">
-                  <div class="text-sm ellipsis">{{ props.row.title }}</div>
+                  <div class="text-sm line-clamp-3">{{ props.row.title }}</div>
                   <q-tooltip max-width="28rem">{{ props.row.title }}</q-tooltip>
                 </q-td>
             """,

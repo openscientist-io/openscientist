@@ -1,7 +1,6 @@
 """The /jobs table on a phone: the question wraps and clamps instead of
-running past the screen edge, the Job ID and stat columns drop out under
-640px, and the row carries the full question so the cell's tooltip can show
-it."""
+running past the screen edge, the Job ID and stat columns drop out, and the
+row carries the full question so the cell's tooltip can show it."""
 
 from __future__ import annotations
 
@@ -38,6 +37,10 @@ _LONG_QUESTION = (
 #: The page's horizontal padding at every viewport (content 16px plus tab
 #: panel 16px, each side).
 _CONTENT_PAD = 32
+
+#: The engine lacks Tailwind and only matches the print medium, so what the
+#: columns' Tailwind classes do on a phone is stated outright.
+_PHONE_HIDING = r".max-md\:hidden, .max-lg\:hidden, .max-xl\:hidden { display: none; }"
 
 
 class _OwnerRow(TypedDict):
@@ -135,9 +138,7 @@ def test_the_table_fits_the_viewport_and_the_question_wraps(page_width: int) -> 
         "<style>"
         ".w-full { width: 100%; }"
         f".nicegui-content {{ box-sizing: border-box; padding: {_CONTENT_PAD}px; width: 100%; }}"
-        # The engine only matches the print medium, so at the phone width the
-        # hiding the page's media query applies there is stated outright.
-        + (".os-jobs-table .os-hide-phone { display: none; }" if page_width <= 640 else "")
+        + (_PHONE_HIDING if page_width == 390 else "")
         + "</style>"
     )
     boxes = layout(fragment, _JOBS_TABLE_STYLES, shim, quasar=True, page_width=page_width)
@@ -159,9 +160,14 @@ def test_the_table_fits_the_viewport_and_the_question_wraps(page_width: int) -> 
     if page_width == 390:
         assert len(_cell_text_lines(question_cell)) >= 2, "the question wraps to a few lines"
         hidden_labels = {
-            c["label"] for c in _OWNED_COLUMNS if "os-hide-phone" in (c.get("headerClasses") or "")
+            "Job ID",
+            "Iterations",
+            "Findings",
+            "Cost",
+            "Created",
         }
         assert not hidden_labels & headers, "the hidden columns are gone at a phone width"
+        assert {"Research Question", "Status", "Actions"} <= headers
     else:
         assert headers == {c["label"] for c in _OWNED_COLUMNS}, "every column stays at 1440"
 
@@ -178,7 +184,7 @@ def test_the_question_cell_aligns_left_and_breaks_a_long_word() -> None:
         "<style>"
         ".w-full { width: 100%; }"
         f".nicegui-content {{ box-sizing: border-box; padding: {_CONTENT_PAD}px; width: 100%; }}"
-        ".os-jobs-table .os-hide-phone { display: none; }"
+        f"{_PHONE_HIDING}"
         "</style>"
     )
     boxes = layout(fragment, _JOBS_TABLE_STYLES, shim, quasar=True, page_width=390)
@@ -213,7 +219,7 @@ def _table_fragment(columns: list[dict[str, str]], row: dict[str, str]) -> str:
     tds = "".join(_cell(c, row) for c in columns)
     return (
         '<div id="content" class="nicegui-content">'
-        '<div class="q-table__container q-table__card q-table--no-wrap w-full os-jobs-table">'
+        '<div class="q-table__container q-table__card q-table--no-wrap w-full">'
         '<div class="q-table__middle">'
         f'<table id="table" class="q-table"><thead><tr>{ths}</tr></thead>'
         f"<tbody><tr>{tds}</tr></tbody></table>"

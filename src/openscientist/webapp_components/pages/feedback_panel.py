@@ -32,6 +32,7 @@ from openscientist.webapp_components.components.common import (
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    shown_from,
 )
 from openscientist.webapp_components.utils import in_page_client
 from openscientist.webapp_components.utils.permissions import admin_access
@@ -240,8 +241,20 @@ def _feedback_row(entry: FeedbackEntry) -> dict[str, Any]:
 
 
 _FEEDBACK_COLUMNS: list[dict[str, Any]] = [
-    {"name": "sender", "label": "Sender", "field": "sender", "align": "left"},
-    {"name": "message", "label": "Message", "field": "message", "align": "left"},
+    {
+        "name": "sender",
+        "label": "Sender",
+        "field": "sender",
+        "align": "left",
+        **shown_from("phone", wraps=True),
+    },
+    {
+        "name": "message",
+        "label": "Message",
+        "field": "message",
+        "align": "left",
+        **shown_from("tablet", wraps=True),
+    },
     {"name": "actions", "label": "", "field": "id", "align": "right"},
 ]
 
@@ -257,6 +270,7 @@ _SENDER_SLOT = r"""
     <span class="q-ml-sm">{{ props.row.jobs }}</span>
   </div>
   <div class="text-xs text-grey-7">{{ props.row.sent }}</div>
+  <div class="md:hidden whitespace-pre-wrap mt-2">{{ props.row.message }}</div>
 </q-td>
 """
 
