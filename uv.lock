@@ -3074,6 +3074,7 @@ executor = [
     { name = "plotly" },
     { name = "polars" },
     { name = "pydeseq2" },
+    { name = "pymol-open-source-whl", marker = "platform_machine == 'x86_64' or sys_platform != 'linux'" },
     { name = "python-igraph" },
     { name = "scanpy" },
     { name = "scikit-learn" },
@@ -3137,6 +3138,7 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=14.0.0" },
     { name = "pydantic-settings", specifier = ">=2.0.0" },
     { name = "pydeseq2", marker = "extra == 'executor'", specifier = ">=0.4.0" },
+    { name = "pymol-open-source-whl", marker = "(platform_machine == 'x86_64' and extra == 'executor') or (sys_platform != 'linux' and extra == 'executor')", specifier = ">=3.2.0.3" },
     { name = "pymupdf", specifier = ">=1.24.0" },
     { name = "pyoxigraph", specifier = ">=0.5.14,<0.6" },
     { name = "python-docx", specifier = ">=1.1.0" },
@@ -3914,6 +3916,28 @@ wheels = [
 [package.optional-dependencies]
 crypto = [
     { name = "cryptography" },
+]
+
+[[package]]
+name = "pymol-open-source-whl"
+version = "3.2.0.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ca/b4/9185c5ad389a1ff9aa871e3eecc8c75185c42143293f4453c4ff6e04df8b/pymol_open_source_whl-3.2.0.3-cp312-cp312-macosx_12_0_arm64.whl", hash = "sha256:1ded4978b714fbb1ae7220dae750e1383eaafa2c34c262db9b6f697eeab79fe5", size = 10240394, upload-time = "2026-11-07T21:42:23.236Z" },
+    { url = "https://files.pythonhosted.org/packages/41/d8/055d17f480b8d6b680960d4f36bf9bb4d70ac7e516165c858aae745f716c/pymol_open_source_whl-3.2.0.3-cp312-cp312-macosx_12_0_x86_64.whl", hash = "sha256:ff68e6edfe95db6415d6bc367fa4562df4d8c8daa814d50ac0531a0e402f0ae8", size = 10832574, upload-time = "2026-11-07T21:42:26.322Z" },
+    { url = "https://files.pythonhosted.org/packages/24/e4/2e6b72fe7f1f48fc635dd0de8952fb95d11925bdfca2a651e6972d84dfe6/pymol_open_source_whl-3.2.0.3-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:92aa1a0214442eae8bc192975d3153a9929be14f03b4f8f4ea84850244cf61ab", size = 14577754, upload-time = "2026-11-07T21:42:28.77Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/46/655557ea632f8c9057f9359af16d69214a6a0fd53e888548e13d7913bfa0/pymol_open_source_whl-3.2.0.3-cp312-cp312-win_amd64.whl", hash = "sha256:0a2dc3977bd24633300ceef25d7c33756d27d421288fdbf0075eb23c29b147d1", size = 9691261, upload-time = "2026-11-07T21:42:31.099Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/3e/32e3c7ebe4bb1963efee77a18a848d098f2208b2f7631b1ec911d42395f1/pymol_open_source_whl-3.2.0.3-cp313-cp313-macosx_12_0_arm64.whl", hash = "sha256:971cd312b197401e6ac01cb1a246091c3b6e0e5b2c341f57665cad5ba78f8e27", size = 10240470, upload-time = "2026-11-07T21:42:33.512Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/2a/39ae0b04d76b799fd9064d9b01ec0f9620be02a4ef6154919ec667480af6/pymol_open_source_whl-3.2.0.3-cp313-cp313-macosx_12_0_x86_64.whl", hash = "sha256:df7144225a238e0c753c358493fbf0b3b8a744aefd94cdef167b0fd2679a56c2", size = 10832345, upload-time = "2026-11-07T21:42:35.913Z" },
+    { url = "https://files.pythonhosted.org/packages/00/02/84c5e5236404f453c1921f6540bafe02d05ebf3fd2ce99983438084822b8/pymol_open_source_whl-3.2.0.3-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:25c8bbc7471b506ce9b4a494997d545a706d526f7f6e5f6c3ea7d8e628b4c249", size = 14577674, upload-time = "2026-11-07T21:42:38.562Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/bc/4cc474aec582116352417340e25bf9590dc73d6ae8338178d2827c039317/pymol_open_source_whl-3.2.0.3-cp313-cp313-win_amd64.whl", hash = "sha256:93c3b5aa44951e82f6c730ceb85cf9c8db88015755603cc3f51447909d54ec83", size = 9691426, upload-time = "2026-11-07T21:42:40.778Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/72/5ca5885302aec50fd63c977ff21f1c6b0de8daeaec8ee4fe7fdd9c31edbf/pymol_open_source_whl-3.2.0.3-cp314-cp314-macosx_12_0_arm64.whl", hash = "sha256:4db2270bf34f98e08ae5791eebc64d03708dd29c64efc0da5f2a78a41b261dae", size = 10240064, upload-time = "2026-11-07T21:42:42.799Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/37/a00dd56d7073cdae7027fef285dacb9ad1e6e5737432ffa666015025b6cc/pymol_open_source_whl-3.2.0.3-cp314-cp314-macosx_12_0_x86_64.whl", hash = "sha256:a6bf5af72291107a58b640b3183e533b7153d1dcf0878a952a309bfaced762fb", size = 10832745, upload-time = "2026-11-07T21:42:44.947Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/87/1306b76f02caf9ff9f293347a137d156c3382e44cce79839f86430701e3c/pymol_open_source_whl-3.2.0.3-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:b9dab5cb0550cb8eea131f2111fce4b1eaf5263d207641712ab9c5c19ffc7fa5", size = 14577609, upload-time = "2026-11-07T21:42:47.235Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/8a/59b856130276a5d56d4141fbb42686f4c9687f3b82a863741dcd26d9e29e/pymol_open_source_whl-3.2.0.3-cp314-cp314-win_amd64.whl", hash = "sha256:788429c378ded3eee411728844bafb83e4ce424ea9ad6393db49a6bc4f979817", size = 9931797, upload-time = "2026-11-07T21:42:49.911Z" },
 ]
 
 [[package]]

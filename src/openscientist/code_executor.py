@@ -3,10 +3,14 @@ Code execution with sandboxing for OpenScientist.
 """
 
 import ast
+import ctypes
+import importlib
+import importlib.util
 import io
 import json
 import os
 import signal
+import tempfile
 import time
 import traceback
 from collections.abc import Iterator
@@ -88,6 +92,8 @@ ALLOWED_IMPORTS = [
     "scanpy",
     "anndata",
     "h5py",
+    # Structural biology
+    "pymol",
 ]
 
 
@@ -320,6 +326,70 @@ def _plot_hooks(
         )
 
 
+@contextmanager
+def _native_output(output: io.StringIO) -> Iterator[None]:
+    """Append to ``output`` what compiled libraries and child processes write straight to
+    file descriptors 1 and 2, where it would corrupt the JSON result printed there."""
+    saved_stdout, saved_stderr = os.dup(1), os.dup(2)
+    with tempfile.TemporaryFile() as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+        try:
+            yield
+        finally:
+            ctypes.CDLL(None).fflush(None)
+            os.dup2(saved_stdout, 1)
+            os.dup2(saved_stderr, 2)
+            os.close(saved_stdout)
+            os.close(saved_stderr)
+            sink.seek(0)
+            output.write(sink.read().decode("utf-8", "replace"))
+
+
+@contextmanager
+def _pymol_hook(
+    *, code: str, description: str, iteration: int, save_code_with_plots: bool
+) -> Iterator[None]:
+    """Start PyMOL without a window for code that uses it, and write the metadata of
+    every PNG it saves."""
+    if "pymol" not in code or importlib.util.find_spec("pymol") is None:
+        yield
+        return
+
+    pymol = importlib.import_module("pymol")
+    pymol.invocation.parse_args(["pymol", "-cq"])
+    # cmd.quit() would end the executor before it prints its result.
+    pymol.invocation.options.no_quit = 1
+    # With PyMOL already running, pymol.finish_launching() does nothing instead of
+    # waiting forever for a window.
+    importlib.import_module("pymol2").SingletonPyMOL().start()
+
+    # cmd.png, cmd.save and the png command all end in this function.
+    native = pymol._cmd
+    original_png = native.png
+
+    def png_hook(instance: object, filename: str, *args: object) -> object:
+        result: object = original_png(instance, filename, *args)
+        picture = Path(filename)
+        if picture.suffix == ".png" and picture.exists():
+            metadata = _plot_metadata(
+                filename=picture.name,
+                code=code,
+                description=description,
+                iteration=iteration,
+                save_code_with_plots=save_code_with_plots,
+                fallback_to_filename=True,
+            )
+            picture.with_suffix(".json").write_text(json.dumps(metadata, indent=2), "utf-8")
+        return result
+
+    native.png = png_hook
+    try:
+        yield
+    finally:
+        native.png = original_png
+
+
 def execute_code(
     code: str,
     data: pd.DataFrame | None,
@@ -332,9 +402,9 @@ def execute_code(
 ) -> dict[str, Any]:
     """Execute Python code in a sandboxed environment.
 
-    Runs inside the executor Docker container for isolation. plt.show() and
-    plt.savefig() are hooked so plots land in plots_dir with metadata JSON
-    files. The code runs against plots_dir as its working directory, so
+    Runs inside the executor Docker container for isolation. plt.show(),
+    plt.savefig() and PyMOL's cmd.png() are hooked so plots land in plots_dir
+    with metadata JSON files. The code runs against plots_dir as its working directory, so
     relative file writes land in the container's mounted output dir.
     """
     try:
@@ -366,7 +436,17 @@ def execute_code(
             _set_timeout_alarm(timeout)
             os.chdir(plots_dir)
 
-            with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
+            with (
+                redirect_stdout(stdout_capture),
+                redirect_stderr(stderr_capture),
+                _native_output(stdout_capture),
+                _pymol_hook(
+                    code=code,
+                    description=description,
+                    iteration=iteration,
+                    save_code_with_plots=save_code_with_plots,
+                ),
+            ):
                 exec(code, namespace)
 
             execution_time = time.time() - start_time
@@ -599,7 +679,6 @@ def execute_rust_code(
 ) -> dict[str, Any]:
     """Execute Rust in an on-disk Cargo project using read-only seeded dependencies."""
     import subprocess
-    import tempfile
 
     _ = (description, iteration, data_files)
     start_time = time.time()

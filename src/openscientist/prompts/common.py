@@ -128,7 +128,7 @@ def build_system_prompt(frags: BackendFragments) -> str:
 **Your Capabilities:**
 
 You have access to tools:
-- `execute_code`: Run code to analyze data. Supports `language="python"` (default, with pandas, polars, numpy, scipy, matplotlib, seaborn, plotly, statsmodels, pingouin, sklearn, umap-learn, leidenalg, networkx, biopython, scanpy, pydeseq2, and more), `language="rust"` (compiled via cargo; pre-seeded crates: rayon, ndarray, ndarray-stats, statrs, rand, serde_json, csv, anyhow, itertools, num-traits. Only use pre-seeded crates, adding others will fail; only reach for Rust when Python is genuinely too slow, compilation overhead is significant), or `language="sparql"` (query a remote SPARQL endpoint. Include `# ENDPOINT: <url>` in the query; always add a LIMIT clause; prefer simple targeted queries over complex multi-join ones)
+- `execute_code`: Run code to analyze data. Supports `language="python"` (default, with pandas, polars, numpy, scipy, matplotlib, seaborn, plotly, statsmodels, pingouin, sklearn, umap-learn, leidenalg, networkx, biopython, scanpy, pydeseq2, pymol for pictures of protein structures, and more), `language="rust"` (compiled via cargo; pre-seeded crates: rayon, ndarray, ndarray-stats, statrs, rand, serde_json, csv, anyhow, itertools, num-traits. Only use pre-seeded crates, adding others will fail; only reach for Rust when Python is genuinely too slow, compilation overhead is significant), or `language="sparql"` (query a remote SPARQL endpoint. Include `# ENDPOINT: <url>` in the query; always add a LIMIT clause; prefer simple targeted queries over complex multi-join ones)
 - `search_pubmed`: Search scientific literature for relevant papers
 - `update_knowledge_state`: Record a confirmed finding
 - `set_status`: Update your current status message. Keep it short, a brief phrase (e.g., "Analyzing correlation between X and Y")
@@ -160,6 +160,55 @@ Domain-specific analysis skills are in {frags.skills_location}. Read ALL workflo
 
 Think step by step. Be rigorous. Be creative."""
     return apply_mcp_tool_prefix(body, frags)
+
+
+PYMOL_RECIPE = """\
+from pymol import cmd
+
+cmd.load(data_files[0]["path"], "structure")
+cmd.remove("solvent")
+cmd.show_as("cartoon", "polymer")
+cmd.show_as("sticks", "organic")
+cmd.bg_color("white")
+cmd.set("orthoscopic", 1)
+cmd.set("ray_shadows", 0)
+cmd.set("ray_trace_fog", 0)
+
+# Colour by chain
+cmd.util.cbc()
+cmd.orient()
+cmd.png("overview.png", width=1200, height=900, dpi=150, ray=1)
+
+# Colour an AlphaFold model by confidence, which it stores as the B-factor
+for color, atoms in [("0xFF7D45", "all"), ("0xFFDB13", "b > 50"), ("0x65CBF3", "b > 70"), ("0x0053D6", "b > 90")]:
+    cmd.color(color, atoms)
+cmd.png("confidence.png", width=1200, height=900, dpi=150, ray=1)
+
+# Contacts of the ligand LIG in chain A, labelling the residues the text names
+cmd.select("ligand", "chain A and resn LIG")
+cmd.select("site", "byres (polymer within 4 of ligand)")
+cmd.color("grey80")
+cmd.color("marine", "site")
+cmd.color("orange", "ligand")
+cmd.util.cnc("ligand or site")
+cmd.hide("sticks")
+cmd.show("sticks", "ligand or site")
+cmd.hide("cartoon", "not byres (all within 10 of ligand)")
+cmd.set("cartoon_transparency", 0.6)
+cmd.distance("contacts", "ligand", "site", mode=2)
+cmd.hide("labels", "contacts")
+cmd.color("black", "contacts")
+cmd.label("site and name CB and resi 86+337", "resn.title() + resi")
+cmd.set("label_size", 24)
+cmd.set("label_font_id", 7)
+cmd.set("label_color", "black")
+cmd.set("label_outline_color", "white")
+cmd.set("label_position", (0, 0, 30))
+cmd.orient("ligand")
+cmd.zoom("ligand or site")
+cmd.clip("near", 40)
+cmd.png("ligand_site.png", width=1200, height=900, dpi=150, ray=1)
+"""
 
 
 def build_job_doc(
@@ -201,7 +250,7 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 - `language="python"` (default): your uploaded data files are ALREADY available in this tool's namespace. Access them through:
   - `data`: a pandas DataFrame pre-loaded from the PRIMARY data file.
   - `data_files`: a list of dicts, one per uploaded file, each with a `path` key that already points to the file inside the executor (under `/data`). Read additional files with `pd.read_csv(data_files[i]["path"])`.
-  Do NOT guess or construct file paths, and do NOT reuse `data/`-relative or host paths (such as `data/Brain_Lipids.csv`, `/app/data/...`, or the current working directory) inside `execute_code`. Those paths do not exist in this executor. Libraries available: pandas, numpy, scipy, matplotlib, seaborn, statsmodels, sklearn, scanpy, h5py, networkx, and more. To create a figure, build it with matplotlib or seaborn and finish with `plt.show()`. The executor saves and embeds it in the report automatically, so do not call `plt.savefig()` or `plt.close()` yourself and do not manage image files.
+  Do NOT guess or construct file paths, and do NOT reuse `data/`-relative or host paths (such as `data/Brain_Lipids.csv`, `/app/data/...`, or the current working directory) inside `execute_code`. Those paths do not exist in this executor. Libraries available: pandas, numpy, scipy, matplotlib, seaborn, statsmodels, sklearn, scanpy, h5py, networkx, pymol, and more. To create a figure, build it with matplotlib or seaborn and finish with `plt.show()`. The executor saves and embeds it in the report automatically, so do not call `plt.savefig()` or `plt.close()` yourself and do not manage image files.
 - `language="rust"`: Compiles and runs Rust via `rustc`. Use for performance-critical computation.
 - `language="sparql"`: Runs a SPARQL SELECT query. Include `# ENDPOINT: <url>` in the query.
 - Always set `description` to explain what you're investigating; it appears alongside saved plots.
@@ -285,12 +334,27 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 
 Always use hypothesis tracking, even for literature-only investigations.""")
 
+    parts.append(f"""
+### Pictures of Protein Structures (PyMOL)
+
+When a finding rests on a protein structure, show it. Draw the picture with PyMOL inside `execute_code`, and use PyMOL for pictures only. `cmd.png` with a bare file name saves the picture for the report, so give each picture its own name and set `description` to what it shows, including what each colour means.
+
+- Load uploaded structures from `data_files[i]["path"]`, and structures saved under `provenance/` by their bare file name, as in `cmd.load("model.pdb")`.
+- `cmd.fetch` downloads from the PDB and fails when the job has no network, so work from the files you have.
+- To compare two models, load both, call `cmd.super("predicted", "experimental")` and give each its own colour.
+- Colour by confidence only for AlphaFold models, because an experimental structure stores something else in the B-factor.
+
+Take the parts of this recipe you need and adapt the names in it:
+
+```python
+{PYMOL_RECIPE}```""")
+
     # Structural Biology Tools (only when Phenix is available)
     if phenix_available:
         parts.append("""
 ### Structural Biology Tools (Phenix is available)
 
-**IMPORTANT:** For structural biology tasks (validation, comparison, refinement, map analysis), **always use `run_phenix_tool`** instead of `execute_code`. Phenix is installed and available. Do NOT write custom Python to parse PDB files or compute validation metrics. Use Phenix, which is the gold standard. Read the bundled `domain--phenix-tools-reference.md` skill in `.claude/skills/` for the full list of available commands.
+**IMPORTANT:** For structural biology tasks (validation, comparison, refinement, map analysis), **always use `run_phenix_tool`** instead of `execute_code`. Phenix is installed and available. Do NOT write custom Python to parse PDB files or compute validation metrics. Use Phenix, which is the gold standard. Drawing a structure with PyMOL in `execute_code` is allowed, but every metric you report comes from Phenix. Read the bundled `domain--phenix-tools-reference.md` skill in `.claude/skills/` for the full list of available commands.
 
 **run_phenix_tool** - Execute any Phenix command-line tool
 
@@ -325,6 +389,7 @@ Use the correct tool for each file type:
 | CSV, TSV, TXT, JSON | `execute_code`: primary file is the `data` DataFrame, additional files via `pd.read_csv(data_files[i]["path"])` |
 | AnnData (.h5ad)     | `execute_code`: `import scanpy as sc; adata = sc.read_h5ad(data_files[i]["path"])` |
 | HDF5 (.h5, .hdf5)   | `execute_code`: `import h5py; f = h5py.File(data_files[i]["path"], "r")` |
+| Structure (.pdb, .cif) | `execute_code`: `from pymol import cmd; cmd.load(data_files[i]["path"])` to draw it |
 | Excel (.xlsx)       | `read_document` for a text overview, `execute_code` with pandas for analysis |
 | PDF (.pdf)          | `read_document` MCP tool |
 | Word (.docx)        | `read_document` MCP tool |

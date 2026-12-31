@@ -124,6 +124,8 @@ executor = [
 
     # Bioinformatics
     "biopython>=1.84",
+    # No wheel exists for Linux on ARM.
+    "pymol-open-source-whl>=3.2.0.3; sys_platform != 'linux' or platform_machine == 'x86_64'",
 
     # Dimensionality reduction and clustering
     "umap-learn>=0.5.0",
