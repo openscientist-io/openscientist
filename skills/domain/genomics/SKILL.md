@@ -193,9 +193,10 @@ sample_meta = (
 from pydeseq2.dds import DeseqDataSet
 from pydeseq2.ds import DeseqStats
 
-dds = DeseqDataSet(counts=pb, metadata=sample_meta, design_factors="condition")
+# Without n_cpus=1 PyDESeq2 starts one process per host CPU and execute_code times out
+dds = DeseqDataSet(counts=pb, metadata=sample_meta, design_factors="condition", n_cpus=1)
 dds.deseq2()
-res = DeseqStats(dds, contrast=["condition", "disease", "control"])
+res = DeseqStats(dds, contrast=["condition", "disease", "control"], n_cpus=1)
 res.summary()
 print(res.results_df.sort_values("padj").head())
 ```
