@@ -120,6 +120,10 @@ if [ "$MODE" = "restrict" ]; then
         ${family} daddr ${ns} tcp dport 53 accept
 "
     done
+    # Docker's embedded resolver forwards lookups from inside this namespace as root,
+    # to resolvers the drops may cover. The run user is never root.
+    dns_rules="${dns_rules}        meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept
+"
 fi
 
 # Nothing in a run serves the network. A listener a neighbour reached would answer

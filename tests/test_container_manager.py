@@ -746,5 +746,5 @@ class TestContainerManagerLauncherIntegration:
             clear_settings_cache()
             network.remove()
 
-        assert result["success"] is True
+        assert result["success"] is True, result
         assert "NETWORK_OK" in result["output"]

@@ -374,6 +374,7 @@ class TestRestrictedRulesetRendering:
                     ("ip6" if ":" in server else "ip", "tcp"),
                 )
             ],
+            "        meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept",
             "        ip daddr 169.254.0.0/16 drop",
             "        ip daddr 10.0.0.0/8 drop",
             "        ip daddr 172.16.0.0/12 drop",
@@ -872,6 +873,7 @@ class _Lab:
         extra_networks: list[Any] | None = None,
         resolv_conf: Path | None = None,
         network: Any | None = None,
+        dns: list[str] | None = None,
     ) -> dict[str, Any]:
         """The first network connected is the default route; the extras add
         direct routes for the link-local listeners. `resolv_conf` bind-mounts
@@ -902,6 +904,7 @@ class _Lab:
             user="root",
             cap_add=["NET_ADMIN"],
             security_opt=["no-new-privileges:true"],
+            dns=dns,
         )
         self.started.append(container)
         (network or self.network).connect(container)
@@ -1415,6 +1418,67 @@ class TestRestrictedResolverEgress:
 
     def test_every_other_port_on_the_resolver_is_blocked(self, probe: dict[str, Any]) -> None:
         assert probe["tcp_other_port"] == "TimeoutError"
+
+
+_DNS_SERVER_SOURCE = dedent(
+    """
+    import socket
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("0.0.0.0", 53))
+    while True:
+        query, client = server.recvfrom(4096)
+        end = query.index(0, 12) + 5
+        is_a = query[end - 4:end - 2] == bytes([0, 1])
+        reply = query[:2] + bytes([0x81, 0x80, 0, 1, 0, int(is_a), 0, 0, 0, 0]) + query[12:end]
+        if is_a:
+            reply += bytes([0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 203, 0, 113, 7])
+        server.sendto(reply, client)
+    """
+)
+
+_FORWARDED_DNS_PROBE = dedent(
+    """
+    import json, os, socket
+
+    def attempt(action):
+        try:
+            return action()
+        except OSError as exc:
+            return type(exc).__name__
+
+    direct = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    print(json.dumps({
+        "uid": os.getuid(),
+        "resolved": attempt(lambda: socket.gethostbyname("host.example.org")),
+        "direct": attempt(lambda: direct.sendto(b"probe", (os.environ["PROBE_TARGET"], 53))),
+    }))
+    """
+)
+
+
+@pytest.mark.integration
+def test_restrict_lets_dockers_resolver_forward_to_a_blocked_address(
+    docker_client: Any, firewall_image: str
+) -> None:
+    """On a user network Docker forwards a lookup from inside the container's
+    namespace, so a resolver in a private range needs an exception that the run
+    user cannot use."""
+    with _lab(docker_client) as lab:
+        name = f"openscientist-firewall-resolver-{lab.suffix}"
+        server = docker_client.containers.create(
+            firewall_image,
+            entrypoint=["python3", "-c", _DNS_SERVER_SOURCE],
+            name=name,
+            network=lab.network.name,
+        )
+        lab.started.append(server)
+        server.start()
+        address = lab.address_of(name, lab.network)
+        probe = lab.run_probe("", _FORWARDED_DNS_PROBE, address, mode="restrict", dns=[address])
+    assert probe["uid"] != 0
+    assert probe["resolved"] == "203.0.113.7"
+    assert probe["direct"] == "PermissionError"
 
 
 #: The launcher's exec endpoint runs the code through the executor's import
