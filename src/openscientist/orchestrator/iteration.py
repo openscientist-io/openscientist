@@ -259,14 +259,18 @@ def build_report_prompt(
     mechanism_section = """- **Mechanistic Model/Interpretation**: synthesize findings into a coherent
      narrative; use a Graphviz diagram or a table where helpful"""
     drawing_guidance = namespace_tool_mentions(
-        """   - Give a node of that diagram a drawing when it is a thing readers know by sight, such as
-     a cell, an organelle, a vessel or an organ. Look for each with `find_drawings` and add
-     the `icon` it returns, as in `astro [label="Reactive astrocyte", icon="reactome:Astrocyte"]`.
-     Leave the node plain when it is a process or a measurement, or when nothing fits, and
-     never use the drawing of something else. Use `rankdir=TB` with drawings, which widen
-     their boxes. The report adds the credits itself, so write none.
-   - A polished diagram makes a guess look established. Say in the text beside it which steps
-     have evidence, with its source, and which are hypothesis, and draw those `style=dashed`.""",
+        """   - Take the nodes and arrows of a diagram from the findings and hypotheses alone. An arrow
+     is solid only where a finding or a cited paper shows that one thing leads to the other.
+     A correlation, two things found close together, and a step nobody tested are dashed, as in
+     `astro -> synapse [style=dashed, label="found together"]`. Say in the text beside the
+     diagram which steps have evidence, with its source, and which are hypothesis.
+   - Then, before you write the file, call `find_drawings` once for each node that is itself a
+     cell, an organelle, a vessel or an organ, and add the `icon` it returns, as in
+     `astro [label="Reactive astrocyte", icon="reactome:Astrocyte"]`. A measurement, a score
+     or a process stays plain, even one of an organ, and so does a node without a match. A
+     diagram of how variables relate in a statistical model has no drawings at all. Never add
+     a node to show a drawing, and never use the drawing of something else. A diagram with
+     drawings always has `rankdir=TB`. The report adds the credits itself, so write none.""",
         tool_prefix,
     )
     rules_section = ""
