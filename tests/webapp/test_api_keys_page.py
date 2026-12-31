@@ -341,6 +341,37 @@ async def test_a_user_revokes_only_their_own_ticked_active_keys(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["key", "session"])
+async def test_a_tick_the_user_can_no_longer_revoke_asks_nothing(
+    database: Forwarder, key_holders: dict[str, str], test_engine: AsyncEngine, ended: str
+) -> None:
+    """The key was revoked, or the user signed out, in another tab."""
+    async with user_simulation(root=api_keys_page) as browser:
+        browser.http_client.cookies.set("session_token", key_holders["user_token"])
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        [table] = browser.find(ui.table).elements
+        _tick(browser, key_holders["user_key"])
+        async with AsyncSession(test_engine) as db:
+            if ended == "key":
+                key = await db.get_one(APIKey, UUID(key_holders["user_key"]))
+                key.is_active = False
+            else:
+                await db.execute(
+                    delete(Session).where(Session.user_id == UUID(key_holders["user_id"]))
+                )
+            await db.commit()
+
+        browser.find(marker="revoke-keys").click()
+        deadline = time.monotonic() + 5
+        while table.selected or (ended == "key" and table.rows[0]["is_active"]):
+            assert time.monotonic() < deadline, f"still ticked or active: {table.rows}"
+            await asyncio.sleep(0.02)
+        await browser.should_not_see("This cannot be undone.")
+    assert (key_holders["user_key"] in await _active(test_engine)) == (ended == "session")
+
+
+@pytest.mark.asyncio
 async def test_an_admin_sees_whose_keys_go_and_which_one_stayed(
     database: Forwarder,
     key_holders: dict[str, str],

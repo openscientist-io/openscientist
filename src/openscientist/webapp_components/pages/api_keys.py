@@ -109,13 +109,8 @@ def _api_key_columns(is_admin: bool) -> list[dict[str, Any]]:
     return columns
 
 
-def _user_display(user: User | None) -> str:
-    """The user's name with their email, whichever exist."""
-    if not user:
-        return ""
-    if user.name and user.email:
-        return f"{user.name} ({user.email})"
-    return user.name or user.email
+def _user_display(user: User) -> str:
+    return f"{user.name} ({user.email})" if user.name else user.email
 
 
 def _api_key_rows(api_keys: list[APIKey]) -> list[dict[str, Any]]:

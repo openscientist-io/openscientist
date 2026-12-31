@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from nicegui import ui
+from nicegui import app, ui
 from nicegui.client import Client
 from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
@@ -189,6 +189,21 @@ async def test_another_users_ticked_job_is_neither_named_nor_deleted(
         await browser.should_see("Deleted 1 job", retries=100)
     assert world.ended not in await _left(test_engine, world)
     assert world.strangers in await _left(test_engine, world)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_who_signed_out_in_another_tab_deletes_nothing(
+    world: DeleteWorld, test_engine: AsyncEngine
+) -> None:
+    async with user_simulation(root=jobs_page) as browser:
+        client = await _open(browser, world)
+        _tick(browser, world.ended)
+        with client:
+            app.storage.user.clear()
+        browser.find(marker="delete-jobs").click()
+        await _until(lambda: _table(browser).selected == [])
+        await browser.should_not_see("This cannot be undone.")
+    assert world.ended in await _left(test_engine, world)
 
 
 @pytest.mark.asyncio
