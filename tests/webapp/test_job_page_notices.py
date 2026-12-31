@@ -93,6 +93,7 @@ async def test_a_finding_that_cannot_be_read_is_reported(
 
 
 _NEW_JOB = "Start a new job with the same question and files"
+_NEEDS_ADMIN = "This error requires administrator assistance."
 
 
 @pytest.mark.asyncio
@@ -156,6 +157,7 @@ async def test_a_rejected_api_key_asks_for_new_credentials(labels_of: LabelsOf, 
     labels = await labels_of(status="failed", error_message=error)
     assert "Cloud Provider Error" in labels
     assert "Contact your administrator to update the API credentials" in labels
+    assert _NEEDS_ADMIN in labels
 
 
 @pytest.mark.asyncio
@@ -172,3 +174,4 @@ async def test_a_reached_rate_limit_asks_to_wait(labels_of: LabelsOf, error: str
     labels = await labels_of(status="failed", error_message=error)
     assert "Cloud Provider Error" in labels
     assert f"Wait a few minutes, then {_NEW_JOB[0].lower()}{_NEW_JOB[1:]}" in labels
+    assert _NEEDS_ADMIN not in labels
