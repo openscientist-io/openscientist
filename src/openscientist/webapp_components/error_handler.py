@@ -9,6 +9,8 @@ import json
 import re
 from typing import Any
 
+from openscientist.job.types import AGENT_TIMEOUT_PREFIX
+
 # Error category constants
 CATEGORY_CONFIGURATION = "configuration"
 CATEGORY_PROVIDER = "provider"
@@ -25,6 +27,7 @@ _RATE_LIMIT_PATTERN = r"rate[ _-]limit"
 # As budget.py words it, or CostView.redact for a reader who may not see the amounts
 _PROJECT_LIMIT_PATTERN = r"project (?:monthly|24-hour) spend limit|the project reached its (?:monthly|24-hour) cost limit"
 _REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
+_JOB_TIMEOUT = AGENT_TIMEOUT_PREFIX.lower()
 _COMMON_ERROR_INDICATORS = [
     "does not exist",
     "not found",
@@ -195,6 +198,7 @@ def categorize_error(error_msg: str) -> str:
         "server",
         "subprocess",
         "timeout",
+        _JOB_TIMEOUT,
         "connection",
         "failed to start",
         "crashed",
@@ -290,6 +294,11 @@ def _provider_steps(error_lower: str) -> list[str]:
 
 def _runtime_steps(error_lower: str) -> list[str]:
     """Get actionable steps for runtime errors."""
+    if _JOB_TIMEOUT in error_lower:
+        return [
+            "Start a new job with a simpler question or fewer iterations",
+            "Contact your administrator about a longer time limit",
+        ]
     if "timeout" in error_lower and "mcp" not in error_lower:
         return [
             "Start a new job with a simpler question or fewer iterations",
@@ -374,6 +383,9 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         message = (
             "There was an issue with your cloud provider (authentication, billing, or quotas)."
         )
+    elif _JOB_TIMEOUT in error_msg.lower():
+        title = "Job Timed Out"
+        message = "The job ran longer than its time limit."
     elif category == CATEGORY_RUNTIME:
         title = "Runtime Error"
         message = "OpenScientist encountered an error during execution. This may be temporary - try running the job again."

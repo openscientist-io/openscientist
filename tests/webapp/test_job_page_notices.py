@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
 from openscientist.database.models import Finding, Job, Session, User
+from openscientist.job.types import AGENT_TIMEOUT_PREFIX
 from openscientist.job_manager import JobManager
 from openscientist.webapp_components.pages.job_detail import job_detail_page
 from tests.db_outage import Forwarder
@@ -252,3 +253,23 @@ async def test_a_reached_project_limit_asks_to_raise_it(
     assert "Start a new job with fewer iterations once there is budget" in labels
     assert _NEW_JOB not in labels
     assert _NEEDS_ADMIN in labels
+
+
+@pytest.mark.asyncio
+async def test_a_job_out_of_time_does_not_ask_to_repeat_it(labels_of: LabelsOf) -> None:
+    labels = await labels_of(status="failed", error_message=f"{AGENT_TIMEOUT_PREFIX} 6.0 hours")
+    assert "Job Timed Out" in labels
+    assert "The job ran longer than its time limit." in labels
+    assert "Start a new job with a simpler question or fewer iterations" in labels
+    assert "Contact your administrator about a longer time limit" in labels
+    assert _NEW_JOB not in labels
+    assert _NEEDS_ADMIN not in labels
+
+
+@pytest.mark.asyncio
+async def test_a_connection_out_of_time_still_asks_to_repeat_the_job(labels_of: LabelsOf) -> None:
+    labels = await labels_of(
+        status="failed", error_message="Iteration 1 failed: Connection timed out"
+    )
+    assert "Runtime Error" in labels
+    assert _NEW_JOB in labels
