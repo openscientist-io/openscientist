@@ -120,6 +120,10 @@ async with user_simulation(root=some_page) as browser:
 
 **Component reuse is critical.** All UI elements with similar functionality MUST use shared components from the `src/openscientist/webapp_components/components/` package (`agent_markdown`, `badges`, `banners`, `common`, `dialogs`, `job_table`, `navigation`, `notifications`, `paged_table`).
 
+### Flat Surfaces
+
+Cards, tables and buttons are flat with 4px corners, and cards and tables have a 1px grey border, all set for the whole app by `FLAT_SURFACE_STYLES` in `openscientist.webapp_components.components.common`. Only dialogs, menus, tooltips and toasts have a shadow, and a card with a coloured left edge colours that side alone, as in `border-l-4 border-l-red-500`.
+
 ### Error Banners
 
 Use these instead of creating inline error displays:

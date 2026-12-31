@@ -291,9 +291,9 @@ def _render_iteration_literature(
 
 
 _HYPOTHESIS_STATUS_CLASSES: dict[str, str] = {
-    "supported": "bg-green-50 border-l-4 border-green-500",
-    "rejected": "bg-red-50 border-l-4 border-red-400",
-    "testing": "bg-blue-50 border-l-4 border-blue-400",
+    "supported": "bg-green-50 border-l-4 border-l-green-500",
+    "rejected": "bg-red-50 border-l-4 border-l-red-400",
+    "testing": "bg-blue-50 border-l-4 border-l-blue-400",
     "pending": "bg-gray-50",
 }
 

@@ -142,7 +142,7 @@ def _render_admin_standing(admin: AdminStanding) -> None:
 def _render_queue_card(card: QueueCard, context: _JobDetailContext) -> None:
     with (
         ui.card()
-        .classes("w-full mb-4 border-l-4 border-blue-500 bg-blue-50 gap-3")
+        .classes("w-full mb-4 border-l-4 border-l-blue-500 bg-blue-50 gap-3")
         .mark("queue-card")
     ):
         with ui.row().classes("w-full items-center justify-between gap-3"):
