@@ -1,5 +1,5 @@
 # OpenScientist Executor Container
-# Minimal image for isolated Python code execution
+# Image for isolated Python, R, Rust and SPARQL code execution
 
 ARG BASE_IMAGE=openscientist-base:latest
 FROM ${BASE_IMAGE}
@@ -50,6 +50,45 @@ COPY cargo-seed /tmp/cargo-seed
 RUN cargo build --manifest-path /tmp/cargo-seed/Cargo.toml \
     && rm -rf /tmp/cargo-seed \
     && chmod -R a+rwX $CARGO_HOME
+
+# R with the packages execute_code offers. Debian's binary packages pull in the
+# Boost headers and MathJax, which only compiling packages and HTML help use.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    -o Dpkg::Options::=--path-exclude=/usr/include/boost/* \
+    -o Dpkg::Options::=--path-exclude=/usr/share/javascript/mathjax/* \
+    r-base-core \
+    r-bioc-complexheatmap \
+    r-bioc-deseq2 \
+    r-bioc-edger \
+    r-bioc-limma \
+    r-cran-broom \
+    r-cran-broom.mixed \
+    r-cran-car \
+    r-cran-coin \
+    r-cran-dplyr \
+    r-cran-emmeans \
+    r-cran-ggbeeswarm \
+    r-cran-ggplot2 \
+    r-cran-ggpubr \
+    r-cran-ggrepel \
+    r-cran-glmmtmb \
+    r-cran-jsonlite \
+    r-cran-lme4 \
+    r-cran-lmertest \
+    r-cran-metafor \
+    r-cran-mice \
+    r-cran-patchwork \
+    r-cran-proc \
+    r-cran-pwr \
+    r-cran-ragg \
+    r-cran-readr \
+    r-cran-readxl \
+    r-cran-rstatix \
+    r-cran-survival \
+    r-cran-survminer \
+    r-cran-tibble \
+    r-cran-tidyr \
+    && rm -rf /var/lib/apt/lists/*
 
 # Install the `executor` extra from the lock. The base image already carries
 # the main dependencies.

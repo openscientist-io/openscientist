@@ -167,6 +167,23 @@ def _base_image_unavailable() -> str | None:
     return None
 
 
+@cache
+def _r_unavailable() -> str | None:
+    """Why R code cannot run here, or None when it can."""
+    try:
+        subprocess.run(
+            ["Rscript", "--vanilla", "-e", "library(jsonlite); library(ragg)"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError as exc:
+        return str(exc)
+    except subprocess.CalledProcessError as exc:
+        return str(exc.stderr)
+    return None
+
+
 def _executor_image_unavailable() -> str | None:
     """Why the launcher cannot run this checkout's executor image, or None when it can."""
     from tests.launcher import executor_image_problem
@@ -192,6 +209,7 @@ _SYSTEM_REQUIREMENTS: dict[str, tuple[Callable[[], str | None], str]] = {
         _graphviz_unavailable,
         "Graphviz (the dot command) not installed; see CONTRIBUTING",
     ),
+    "requires_r": (_r_unavailable, "R with jsonlite and ragg not installed; see CONTRIBUTING"),
     "requires_docker_compose": (_docker_compose_unavailable, "Docker Compose not available"),
     "requires_docker": (_docker_unavailable, "Docker not available"),
     "requires_base_image": (_base_image_unavailable, f"{BASE_IMAGE} not built"),

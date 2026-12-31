@@ -395,4 +395,4 @@ async def test_a_language_other_than_python_is_named(
     row = _row_of_title(actions, "Run the R model")
     assert _marked(row, "action-inline-output") == [FAILED_INLINE_OUTPUT]
     texts = [e.text for e in row.descendants() if isinstance(e, ui.label)]
-    assert texts[texts.index("Language") + 1] == "r"
+    assert texts[texts.index("Language") + 1] == "R"

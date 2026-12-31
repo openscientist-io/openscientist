@@ -277,6 +277,16 @@ class TestExecBrokerServer:
         assert resp.status_code == 403
         manager.execute_code.assert_not_called()
 
+    @pytest.mark.parametrize("language", ["python", "r", "rust", "sparql"])
+    def test_runs_every_supported_language(self, token_for, language: str) -> None:
+        manager = _manager({"success": True, "output": ""})
+        token = token_for("job-1")
+        resp = _client(manager).post(
+            "/execute", json=_body(language=language), headers={EXEC_TOKEN_HEADER: token}
+        )
+        assert resp.status_code == 200
+        assert manager.execute_code.call_args.kwargs["language"] == language
+
     def test_rejects_unsupported_language(self, token_for) -> None:
         manager = _manager({})
         token = token_for("job-1")

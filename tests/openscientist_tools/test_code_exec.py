@@ -430,6 +430,39 @@ async def test_a_figure_linking_out_of_the_job_gets_no_copy(
     assert not (state_job_dir / ".figure_views").exists()
 
 
+async def test_execute_code_r_gets_the_data_files_and_is_logged_as_r(
+    monkeypatch: pytest.MonkeyPatch,
+    state_job_dir: Path,
+    patched_ks_persistence: KnowledgeState,
+) -> None:
+    data_file = state_job_dir / "a.csv"
+    data_file.write_text("col\n1\n")
+    monkeypatch.setattr(STATE, "data_files", (data_file,))
+    (state_job_dir / "provenance").mkdir()
+    Image.new("RGB", (8, 8)).save(state_job_dir / "provenance" / "plot_1.png")
+    broker = _mock_broker(
+        monkeypatch,
+        {
+            "success": True,
+            "output": "[1] 1",
+            "execution_time": 0.3,
+            "plots": ["/output/plot_1.png"],
+        },
+    )
+
+    result = await execute_code("nrow(data)\nplot(1)", language="R")
+
+    assert ".figure_views/plot_1.png.jpg" in result
+    assert (state_job_dir / ".figure_views/plot_1.png.jpg").is_file()
+
+    call_kwargs = broker.call_args.kwargs
+    assert call_kwargs["language"] == "r"
+    assert call_kwargs["timeout"] == 240
+    assert call_kwargs["data_path"] == str(data_file.resolve())
+    assert [entry["name"] for entry in call_kwargs["data_files"]] == ["a.csv"]
+    assert patched_ks_persistence.data["analysis_log"][-1]["language"] == "r"
+
+
 async def test_execute_code_invalid_language_returns_error(
     monkeypatch: pytest.MonkeyPatch,
     state_job_dir: Path,

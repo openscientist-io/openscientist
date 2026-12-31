@@ -15,6 +15,7 @@ from uuid import UUID
 
 from nicegui import ui
 
+from openscientist.code_languages import LANGUAGE_LABELS
 from openscientist.database.session import thread_safe_user_session
 from openscientist.knowledge_state_db import load_iteration_analysis_log
 from openscientist.webapp_components.components.common import render_code
@@ -138,7 +139,8 @@ def _action_fields(entry: dict[str, Any]) -> list[tuple[str, str]]:
     elif "run_phenix_tool" in action_type:
         fields = [("Tool", entry.get("tool_name"))]
     elif "execute_code" in action_type and entry.get("language") != "python":
-        fields = [("Language", entry.get("language"))]
+        language = str(entry.get("language") or "")
+        fields = [("Language", LANGUAGE_LABELS.get(language, language))]
 
     return [(name, str(value)) for name, value in fields if value not in (None, "")]
 

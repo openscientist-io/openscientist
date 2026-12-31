@@ -738,6 +738,35 @@ async def test_a_new_plot_file_rerenders_the_open_cards_visualizations(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "fence"),
+    [({"language": "r"}, "```r\n"), ({}, "```python\n"), ({"language": ["r"]}, "```python\n")],
+)
+async def test_a_plots_code_is_highlighted_in_its_language(
+    database: Forwarder,
+    running_job: dict[str, str],
+    served_page: ServedPage,
+    metadata: dict[str, object],
+    fence: str,
+) -> None:
+    job = running_job
+    job_manager = web_app._state.job_manager
+    assert job_manager is not None
+    plot_dir = job_manager.jobs_dir / job["job_id"] / "provenance"
+    plot_dir.mkdir(parents=True)
+    (plot_dir / "plot_1.png").write_bytes(b"\x89PNG")
+    (plot_dir / "plot_1.json").write_text(
+        json.dumps({"iteration": 1, "description": "", "code": "plot(1)", **metadata})
+    )
+    client = await _build(served_page, job)
+    card = _card(client, 1)
+    await _open_card(client, card)
+
+    (code,) = (e for e in card.descendants() if isinstance(e, ui.code) and e.content == "plot(1)")
+    assert code.markdown.content.startswith(fence)
+
+
+@pytest.mark.asyncio
 async def test_an_iteration_advance_updates_the_badge_and_appends_the_new_card(
     database: Forwarder,
     running_job: dict[str, str],

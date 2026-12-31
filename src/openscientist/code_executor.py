@@ -202,6 +202,7 @@ def _plot_metadata(
     iteration: int,
     save_code_with_plots: bool,
     fallback_to_filename: bool,
+    language: str = "python",
 ) -> dict[str, Any]:
     resolved_description = description
     if not resolved_description and fallback_to_filename:
@@ -212,6 +213,7 @@ def _plot_metadata(
         "description": resolved_description,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "code": code if save_code_with_plots else None,
+        "language": language,
     }
 
 

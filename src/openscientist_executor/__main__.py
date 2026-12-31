@@ -20,6 +20,7 @@ from openscientist.code_executor import (  # noqa: E402
     execute_sparql_code,
     load_data,
 )
+from openscientist.r_executor import execute_r_code  # noqa: E402
 
 
 def main():
@@ -44,6 +45,16 @@ def main():
                 timeout=timeout,
                 description=description,
                 iteration=iteration,
+                data_files=data_files,
+            )
+        elif language == "r":
+            result = execute_r_code(
+                code=code,
+                plots_dir=output_dir,
+                timeout=timeout,
+                description=description,
+                iteration=iteration,
+                data_path=data_path,
                 data_files=data_files,
             )
         elif language == "sparql":

@@ -37,6 +37,7 @@ Only use `execute_code` when the user explicitly asks for follow-up analysis, vi
 When you do use it:
 
 - `language="python"`: `data` is the loaded DataFrame (if a data file exists), plus pandas, numpy, scipy, matplotlib, seaborn, sklearn, scanpy, h5py
+- `language="r"`: `data` is the same table as a tibble. Use it when the user asks for R or `ggplot2`, or for a statistical method R does better. Printed plots are saved automatically
 - `language="sparql"`: Include `# ENDPOINT: <url>` in the query
 
 Always set `description` to explain what you're computing.

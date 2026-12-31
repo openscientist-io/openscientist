@@ -54,6 +54,14 @@ class TestBackendJobDocs:
         assert "add_hypothesis" in doc
         assert "save_iteration_summary" in doc
 
+    def test_docs_offer_r_beside_the_default_python(self):
+        doc = generate_job_claude_md()
+        assert '`language="python"` (default)' in doc
+        assert '`language="r"`' in doc
+        (figure_rule,) = (line for line in doc.splitlines() if "Visualize every" in line)
+        assert "matplotlib" in figure_rule
+        assert "ggplot2" in figure_rule
+
     def test_docs_route_tabular_to_execute_code(self):
         """Tabular analysis must go through execute_code with the
         data/data_files contract, not a file reader, so the model stops
