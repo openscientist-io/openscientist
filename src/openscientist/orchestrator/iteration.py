@@ -310,7 +310,7 @@ and iteration summaries.
 3. **Formatting:**
    - Use markdown tables for comparative data and study results
    - Draw a pathway, mechanism, causal chain or study flow as a Graphviz diagram in a
-     fenced ```dot block, never as ASCII art. Write a `digraph` with short node labels
+     fenced ```dot block, never as ASCII art or a plotted figure. Write a `digraph` with short node labels
      (`\\n` breaks a long one) and arrows for effects. Use `rankdir=LR` when a node
      branches into several, `rankdir=TB` for a single chain, and `style=dashed` for an
      uncertain link. The page styles the boxes. For example:
@@ -335,7 +335,7 @@ and iteration summaries.
 
 4. **Embedding figures (required):**
    - You MUST embed every available figure that supports a finding, using this syntax: `{{{{figure:filename.png|caption=Your caption here}}}}`
-   - Include a figure for each major finding that has one. A report that omits available figures is incomplete
+   - Include a figure for each major finding that has one. A report that omits available figures is incomplete, except for figures that are hard to read
    - Place figures near the text that discusses them
    - Only reference figures listed in the "Available Figures" section above
 

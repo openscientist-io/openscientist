@@ -210,6 +210,7 @@ def test_concrete_subclass_without_backend_is_rejected() -> None:
                     skills_location="",
                     builtin_read_tool="",
                     builtin_read_tool_short="",
+                    image_tool="`Read`",
                     mcp_tool_prefix="",
                 )
 

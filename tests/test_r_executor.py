@@ -325,7 +325,7 @@ class TestFigures:
             run_r("plot(1)\noptions(repr.plot.width = 4, repr.plot.height = 8)\nplot(2)\nplot(3)")
         )
         sizes = [Image.open(job_dir / "provenance" / name).size for name in _figures(job_dir)]
-        assert sizes == [(2100, 1500), (1200, 2400), (1200, 2400)]
+        assert sizes == [(1400, 1000), (800, 1600), (800, 1600)]
 
     def test_a_figure_saved_by_name_gets_metadata_once(self, run_r: RunR, job_dir: Path) -> None:
         _succeeded(

@@ -10,6 +10,7 @@ CLAUDE_FRAGMENTS = BackendFragments(
     skills_location="`.claude/skills/`",
     builtin_read_tool="Claude's built-in `Read` tool",
     builtin_read_tool_short="Claude's `Read` tool",
+    image_tool="`Read`",
     # Claude exposes the MCP tools under their bare names.
     mcp_tool_prefix="",
 )

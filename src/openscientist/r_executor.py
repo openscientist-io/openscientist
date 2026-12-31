@@ -13,29 +13,30 @@ from typing import Any
 
 from PIL import Image
 
-from openscientist.code_executor import _execution_failure, _next_plot_number, _plot_metadata
+from openscientist.code_executor import (
+    FIGURE_DPI,
+    _execution_failure,
+    _figure_versions,
+    _next_plot_number,
+    _plot_metadata,
+)
 
 _RUNTIME_DIR = Path(__file__).resolve().parent / "r_runtime"
 
 
-def _png_times(plots_dir: Path) -> dict[str, int]:
-    return {path.name: path.stat().st_mtime_ns for path in plots_dir.glob("*.png")}
-
-
 def _describe_saved_figures(
-    plots_dir: Path, before: dict[str, int], metadata: dict[str, Any]
+    plots_dir: Path, before: dict[Path, int], metadata: dict[str, Any]
 ) -> list[Path]:
     """Write metadata for the PNG files the code saved by name, as with ``ggsave``."""
     saved = []
-    for name, modified in sorted(_png_times(plots_dir).items()):
-        if before.get(name) == modified:
+    for png, modified in sorted(_figure_versions(plots_dir).items()):
+        if before.get(png) == modified:
             continue
-        png = plots_dir / name
         companion = png.with_suffix(".json")
         # Another execution of the job writes its own metadata beside its figure.
         if companion.exists() and companion.stat().st_mtime_ns >= modified:
             continue
-        described = _plot_metadata(filename=name, fallback_to_filename=True, **metadata)
+        described = _plot_metadata(filename=png.name, fallback_to_filename=True, **metadata)
         companion.write_text(json.dumps(described, indent=2), encoding="utf-8")
         saved.append(png)
     return saved
@@ -126,7 +127,7 @@ def execute_r_code(
         "save_code_with_plots": True,
         "language": "r",
     }
-    before = _png_times(plots_dir)
+    before = _figure_versions(plots_dir)
 
     with tempfile.TemporaryDirectory(prefix="r-") as scratch_name:
         scratch = Path(scratch_name)
@@ -140,6 +141,7 @@ def execute_r_code(
             "data_path": data_path,
             "data_files": data_files or [],
             "figures_dir": str(figures_dir),
+            "figure_dpi": FIGURE_DPI,
             "error_file": str(error_file),
             "python": sys.executable,
             "parquet_to_csv": str(_RUNTIME_DIR / "parquet_to_csv.py"),

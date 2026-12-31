@@ -11,6 +11,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from openscientist.image_previews import FIGURE_VIEW_DIR, preview_name
+
 logger = logging.getLogger(__name__)
 
 
@@ -137,6 +139,10 @@ def format_figure_inventory_prompt(cards: list[FigureCard]) -> str:
         "",
         "Include a figure for each major finding that has one, placed near the "
         "text that discusses it.",
+        "",
+        "Look at a figure you have not seen yet before you embed it. The viewing "
+        f"copy of `plot_1.png` is `{FIGURE_VIEW_DIR}/{preview_name('plot_1.png')}`. "
+        "Leave out a figure whose text overlaps or cannot be read.",
         "",
     ]
     for card in cards:

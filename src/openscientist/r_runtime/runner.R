@@ -76,7 +76,7 @@ local({
                             height = getOption("repr.plot.height"), ...) {
     figure_devices <<- figure_devices + 1L
     pages <- file.path(request$figures_dir, sprintf("%04d-%%04d.png", figure_devices))
-    ragg::agg_png(pages, width = width, height = height, units = "in", res = 300)
+    ragg::agg_png(pages, width = width, height = height, units = "in", res = request$figure_dpi)
   }
   options(device = figure_device)
 

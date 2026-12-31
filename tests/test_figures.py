@@ -66,3 +66,10 @@ def test_inventory_mandates_embedding() -> None:
     assert "plot_1.png" in prompt
     # The prompt shows the embed placeholder id, without pinning its example sentence
     assert "{{figure:filename.png|caption=" in prompt
+
+
+def test_inventory_lets_the_report_leave_out_an_unreadable_figure() -> None:
+    card = FigureCard(figure_id="p", filename="plot_1.png", path=Path("/tmp/plot_1.png"))
+    prompt = format_figure_inventory_prompt([card])
+    assert ".figure_views/" in prompt
+    assert "Leave out a figure" in prompt
