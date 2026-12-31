@@ -65,23 +65,17 @@ _FILE_ICONS: dict[str, str] = {
     ".tiff": "fa-file-image",
 }
 
-_PROMPT_CSS = """
-<style>
-.os-prompt-question { text-wrap: pretty; overflow-wrap: anywhere; }
-.os-prompt-body { position: relative; }
-.os-prompt-collapsed { max-height: 28rem; overflow: hidden; }
-.os-prompt-collapsed::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0;
-  height: 4rem; pointer-events: none;
-  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff); }
-.os-attachment-image { max-height: 14rem; max-width: 100%; border-radius: .25rem;
-  border: 1px solid #e5e7eb; }
-.os-attachment { display: inline-flex; align-items: center; gap: .4rem; padding: .25rem .6rem;
-  border: 1px solid #e5e7eb; border-radius: 9999px; color: #374151; text-decoration: none;
-  font-size: .875rem; }
-.os-attachment:hover { background: #f9fafb; }
-.os-attachment i { color: #6b7280; }
-</style>
-"""
+#: The height cap of a collapsed question and the fade over its last lines.
+_COLLAPSED_CLASSES = (
+    "max-h-112 overflow-hidden after:absolute after:inset-x-0 after:bottom-0 after:h-16 "
+    "after:pointer-events-none after:bg-linear-to-b after:from-white/0 after:to-white"
+)
+
+_LINK_CLASSES = (
+    "inline-flex items-center gap-[.4rem] px-[.6rem] py-1 rounded-full border border-gray-200 "
+    "text-[.875rem] text-[#374151] no-underline hover:bg-gray-50"
+)
+_LINK_ICON_CLASSES = "fa-solid text-[#6b7280]"
 
 
 def attachment_url(job_id: str, file_path: str) -> str:
@@ -107,16 +101,17 @@ def attachment_row(
     }
 
 
-_ATTACHMENT_ITEM_SLOT = r"""
+_ATTACHMENT_ITEM_SLOT = f"""
 <div class="q-pa-xs">
   <a v-if="props.row.image" :href="props.row.url" target="_blank" rel="noopener noreferrer"
      :title="props.row.title">
-    <img class="os-attachment-image" :src="props.row.url" :alt="props.row.name">
+    <img class="max-h-56 max-w-full rounded border border-gray-200"
+         :src="props.row.url" :alt="props.row.name">
   </a>
-  <a v-else class="os-attachment" :href="props.row.url" target="_blank"
+  <a v-else class="{_LINK_CLASSES}" :href="props.row.url" target="_blank"
      rel="noopener noreferrer" :title="props.row.title">
-    <i :class="['fa-solid', props.row.icon]"></i>
-    <span>{{ props.row.name }}</span>
+    <i class="{_LINK_ICON_CLASSES}" :class="props.row.icon"></i>
+    <span v-text="props.row.name"></span>
   </a>
 </div>
 """
@@ -143,11 +138,11 @@ async def render_attachments(load: PageLoader) -> None:
     await table.reload()
 
 
-_DATASET_ITEM_SLOT = r"""
+_DATASET_ITEM_SLOT = f"""
 <div class="q-pa-xs">
-  <a class="os-attachment" :href="'/dataset/' + props.row.slug" :title="props.row.title">
-    <i class="fa-solid fa-database"></i>
-    <span>{{ props.row.name }}, version {{ props.row.version }}</span>
+  <a class="{_LINK_CLASSES}" :href="'/dataset/' + props.row.slug" :title="props.row.title">
+    <i class="{_LINK_ICON_CLASSES} fa-database"></i>
+    <span v-text="props.row.name + ', version ' + props.row.version"></span>
   </a>
 </div>
 """
@@ -174,11 +169,11 @@ async def render_job_datasets(load: PageLoader) -> None:
     await table.reload()
 
 
-_PRIOR_JOB_ITEM_SLOT = r"""
+_PRIOR_JOB_ITEM_SLOT = f"""
 <div class="q-pa-xs">
-  <a class="os-attachment" :href="'/job/' + props.row.id" :title="props.row.title">
-    <i class="fa-solid fa-clock-rotate-left"></i>
-    <span>{{ props.row.title }}</span>
+  <a class="{_LINK_CLASSES}" :href="'/job/' + props.row.id" :title="props.row.title">
+    <i class="{_LINK_ICON_CLASSES} fa-clock-rotate-left"></i>
+    <span v-text="props.row.title"></span>
   </a>
 </div>
 """
@@ -206,25 +201,23 @@ async def render_prior_jobs(load: PageLoader) -> None:
 
 
 def _toggle_collapsed(body: ui.element, button: ui.button) -> None:
-    if "os-prompt-collapsed" in body.classes:
-        body.classes(remove="os-prompt-collapsed")
-        button.set_text("Show less")
-    else:
-        body.classes(add="os-prompt-collapsed")
-        button.set_text("Show more")
+    body.classes(toggle=_COLLAPSED_CLASSES)
+    button.set_text("Show less" if button.text == "Show more" else "Show more")
 
 
 def add_prompt_head_html() -> None:
-    """The question card's styles and the Font Awesome icons of its attachments."""
-    ui.add_head_html(_PROMPT_CSS + FONTAWESOME_HEAD_HTML)
+    """The Font Awesome icons of the question card's attachments."""
+    ui.add_head_html(FONTAWESOME_HEAD_HTML)
 
 
 def render_research_question(research_question: str) -> None:
     """The question as the scientist wrote it, with a Show more for a long question."""
     with ui.column().classes("w-full gap-1"):
-        with ui.element("div").classes("os-prompt-body w-full") as body:
-            ui.label(research_question).classes("os-prompt-question text-base whitespace-pre-wrap")
+        with ui.element("div").classes("relative w-full").mark("prompt-body") as body:
+            ui.label(research_question).classes(
+                "text-base whitespace-pre-wrap text-pretty wrap-anywhere"
+            ).mark("prompt-question")
         if len(research_question) > _COLLAPSE_CHARS:
-            body.classes(add="os-prompt-collapsed")
+            body.classes(add=_COLLAPSED_CLASSES)
             more = ui.button("Show more").props("flat dense no-caps color=primary")
             more.on_click(lambda: _toggle_collapsed(body, more))

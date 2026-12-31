@@ -4,6 +4,7 @@ ten at a time, images shown inline and other files as links."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,11 @@ from openscientist import web_app
 from openscientist.database.models import Job, JobDataFile, Session, User
 from openscientist.job.types import JobStatus
 from openscientist.webapp_components.pages.job_detail import job_detail_page
-from openscientist.webapp_components.pages.job_detail.prompt import attachment_url
+from openscientist.webapp_components.pages.job_detail.prompt import (
+    _ATTACHMENT_ITEM_SLOT,
+    _COLLAPSED_CLASSES,
+    attachment_url,
+)
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
 
@@ -31,6 +36,17 @@ _JOB = "0190b6c4-0000-7000-8000-000000000001"
 def test_attachment_url_quotes_the_path() -> None:
     assert attachment_url(_JOB, "data/fig 1.png") == f"/web/jobs/{_JOB}/files/data/fig%201.png"
 
+
+#: The utilities these tests lay out, which the layout engine does not
+#: generate as the browser does.
+_TAILWIND_SHIM = """
+<style>
+.whitespace-pre-wrap { white-space: pre-wrap; }
+.wrap-anywhere { overflow-wrap: anywhere; }
+.max-h-56 { max-height: 14rem; }
+.max-w-full { max-width: 100%; }
+</style>
+"""
 
 _QUESTION = "Aims: compare the bands in counts.csv, see fig 1.png"
 
@@ -159,7 +175,7 @@ def _elements[T](client: Client, kind: type[T]) -> list[T]:
 
 
 def _question_label(client: Client) -> ui.label:
-    return next(e for e in _elements(client, ui.label) if "os-prompt-question" in e.classes)
+    return next(e for e in _elements(client, ui.label) if "prompt-question" in e._markers)
 
 
 def _button(client: Client, text: str) -> ui.button | None:
@@ -168,7 +184,11 @@ def _button(client: Client, text: str) -> ui.button | None:
 
 def _body(client: Client) -> ui.element:
     with client:
-        return next(e for e in client.elements.values() if "os-prompt-body" in e.classes)
+        return next(e for e in client.elements.values() if "prompt-body" in e._markers)
+
+
+def _is_collapsed(client: Client) -> bool:
+    return set(_COLLAPSED_CLASSES.split()) <= set(_body(client).classes)
 
 
 def _click(client: Client, button: ui.button) -> None:
@@ -252,7 +272,7 @@ async def test_a_short_question_has_no_show_more(
     client = await _build(served_page, short_job["owner_token"], short_job["job_id"])
 
     assert _button(client, "Show more") is None
-    assert "os-prompt-collapsed" not in _body(client).classes
+    assert not _is_collapsed(client)
 
 
 @pytest.mark.asyncio
@@ -261,28 +281,31 @@ async def test_a_long_question_is_collapsed_behind_show_more(
 ) -> None:
     client = await _build(served_page, long_job["owner_token"], long_job["job_id"])
 
-    assert "os-prompt-collapsed" in _body(client).classes
+    assert _is_collapsed(client)
     more = _button(client, "Show more")
     assert more is not None
     _click(client, more)
-    assert "os-prompt-collapsed" not in _body(client).classes
+    assert not _is_collapsed(client)
     assert more.text == "Show less"
     _click(client, more)
-    assert "os-prompt-collapsed" in _body(client).classes
+    assert _is_collapsed(client)
     assert more.text == "Show more"
 
 
+@pytest.mark.asyncio
 @pytest.mark.requires_weasyprint
-def test_the_question_aligns_left_and_breaks_a_long_word() -> None:
+async def test_the_question_aligns_left_and_breaks_a_long_word(
+    database: Forwarder, question_job: dict[str, str], served_page: ServedPage
+) -> None:
     """Justifying pulls the words of a narrow phone card apart, and a word
     longer than the card still has to stay inside it."""
-    from openscientist.webapp_components.pages.job_detail.prompt import _PROMPT_CSS
     from tests.webapp.css_layout import box_by_id, layout
 
+    client = await _build(served_page, question_job["owner_token"], question_job["job_id"])
+    classes = " ".join(_question_label(client).classes)
     boxes = layout(
-        '<div id="prompt" class="os-prompt-body">'
-        f'<div id="para" class="os-prompt-question">Does {"metabolomics" * 10} matter?</div></div>',
-        _PROMPT_CSS,
+        f'<div id="para" class="{classes}">Does {"metabolomics" * 10} matter?</div>',
+        _TAILWIND_SHIM,
         quasar=True,
         page_width=390,
     )
@@ -309,15 +332,16 @@ def _image_data_uri(width: int, height: int) -> str:
 def test_a_tall_attached_image_is_capped_without_distorting_its_ratio() -> None:
     """A portrait figure fits the height cap by shrinking to keep its ratio,
     not by stretching a full width at a clamped height."""
-    from openscientist.webapp_components.pages.job_detail.prompt import _PROMPT_CSS
     from tests.webapp.css_layout import box_by_id, layout
 
+    image = re.search(r'<img class="([^"]+)"', _ATTACHMENT_ITEM_SLOT)
+    assert image is not None
     fragment = (
         '<div id="prompt">'
-        f'<img id="tall" class="os-attachment-image" src="{_image_data_uri(200, 1000)}" '
+        f'<img id="tall" class="{image[1]}" src="{_image_data_uri(200, 1000)}" '
         'alt="Tall"></div>'
     )
-    boxes = layout(fragment, _PROMPT_CSS, quasar=True)
+    boxes = layout(fragment, _TAILWIND_SHIM, quasar=True)
     box = box_by_id(boxes, "tall")
     assert box.height <= 14 * 16
     assert box.width / box.height == pytest.approx(200 / 1000, rel=0.01)
