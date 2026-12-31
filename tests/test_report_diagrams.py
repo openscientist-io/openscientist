@@ -9,7 +9,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import FrameType
@@ -22,7 +22,8 @@ from openscientist.drawings import catalogue
 from openscientist.drawings.build import write_archive
 from openscientist.drawings.catalogue import Drawing
 from openscientist.knowledge_state import KnowledgeState
-from openscientist.orchestrator.iteration import build_report_prompt
+from openscientist.orchestrator.iteration import build_report_prompt, build_report_retry_prompt
+from openscientist.prompts.omp import OMP_FRAGMENTS
 from openscientist.report import diagrams
 from openscientist.report.pdf import render_report_pdf
 from openscientist.report.renderer import render_report_html
@@ -124,6 +125,21 @@ def test_the_report_prompt_asks_for_dot_and_never_ascii() -> None:
     assert "```dot" in prompt
     assert "use ASCII diagrams" not in prompt
     assert "never as ASCII art" in prompt
+
+
+@pytest.mark.parametrize("build", [build_report_prompt, build_report_retry_prompt])
+def test_the_report_prompt_names_the_drawing_tool_as_the_backend_does(
+    build: Callable[..., str],
+) -> None:
+    prompt = build(
+        "What does find_drawings do?",
+        KnowledgeState("job", "What does find_drawings do?", 3),
+        context_window_tokens=131072,
+        tool_prefix=OMP_FRAGMENTS.mcp_tool_prefix,
+    )
+    assert f"`{OMP_FRAGMENTS.mcp_tool_prefix}find_drawings`" in prompt
+    assert "`find_drawings`" not in prompt
+    assert "What does find_drawings do?" in prompt
 
 
 @pytest.mark.requires_graphviz
