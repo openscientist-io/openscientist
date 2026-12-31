@@ -746,7 +746,7 @@ async def download_artifacts(
     # A job readable only because it is public comes without the owner's uploads
     # and the agent's raw tool output.
     public_reader = not await viewer_has_direct_access(session, job, user.id)
-    report_pdf = await report_pdf_for_archive(
+    report_pdf, report_pdf_problem = await report_pdf_for_archive(
         job_dir, run_environment_text(job.version_info), public_reader=public_reader
     )
 
@@ -767,6 +767,7 @@ async def download_artifacts(
             version_info=job.version_info,
             public_reader=public_reader,
             report_pdf=report_pdf,
+            report_pdf_problem=report_pdf_problem,
         )
     except Exception:
         archive_path.unlink(missing_ok=True)

@@ -199,6 +199,7 @@ def _write_artifacts_zip(
     job_dir: Path,
     excluded_paths: set[Path] | None = None,
     public_reader: bool = False,
+    report_pdf_problem: str | None = None,
 ) -> int:
     """Write job artifacts into an open zip file and return number of files
     written. Each file is read from the fd the walk opened, so a file the
@@ -231,8 +232,18 @@ def _write_artifacts_zip(
         finally:
             job_file.close()
 
+    notes = []
+    if report_pdf_problem:
+        notes.append(
+            f"{REPORT_PDF_FILE} was left out of this archive. {report_pdf_problem} "
+            "The report's text is in final_report.md.\n"
+        )
     if oversized:
-        zip_file.writestr(EXCLUDED_FILES_MANIFEST, _format_excluded_manifest(oversized))
+        notes.append(_format_excluded_manifest(oversized))
+    if notes:
+        zip_file.writestr(EXCLUDED_FILES_MANIFEST, "\n".join(notes))
+
+    if oversized:
         logger.info(
             "Excluded %d oversized file(s) from artifacts archive (over %d MB): %s",
             len(oversized),
@@ -250,12 +261,14 @@ def create_artifacts_zip_file(
     version_info: dict[str, str] | None = None,
     public_reader: bool = False,
     report_pdf: bytes | None = None,
+    report_pdf_problem: str | None = None,
 ) -> int:
     """Create an artifacts ZIP archive on disk and return number of files written.
 
     ``version_info`` is the environment the run recorded, written as
     ``provenance.json`` when the run recorded one. ``report_pdf`` is the
-    report rendered for the viewer, written as ``final_report.pdf``."""
+    report rendered for the viewer, written as ``final_report.pdf``, and
+    ``report_pdf_problem`` says why it could not be rendered."""
     excluded_paths: set[Path] = set()
     archive_path_resolved = archive_path.resolve()
     if archive_path_resolved.is_relative_to(job_dir.resolve()):
@@ -267,6 +280,7 @@ def create_artifacts_zip_file(
             job_dir,
             excluded_paths=excluded_paths,
             public_reader=public_reader,
+            report_pdf_problem=report_pdf_problem,
         )
         if version_info:
             zip_file.writestr(

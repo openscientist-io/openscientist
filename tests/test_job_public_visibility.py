@@ -11,7 +11,7 @@ import base64
 import contextlib
 import io
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,13 +22,14 @@ import pymupdf  # type: ignore[import-untyped]
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, HTTPException
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from nicegui.events import ValueChangeEventArguments
 from PIL import Image
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.artifact_packager import (
+    EXCLUDED_FILES_MANIFEST,
     ITERATION_LOG_FILE,
     artifact_file,
     create_artifacts_zip_file,
@@ -36,6 +37,8 @@ from openscientist.artifact_packager import (
 from openscientist.database.models import Job, JobShare, Session, User
 from openscientist.database.rls import set_current_user
 from openscientist.job.types import JobInfo, JobStatus
+from openscientist.report import pdf
+from openscientist.settings import clear_settings_cache
 from openscientist.share_service import set_job_public, viewer_has_direct_access
 from openscientist.webapp_components.components import dialogs as dialog_module
 from openscientist.webapp_components.pages.job_detail import _owner_name, timeline
@@ -680,6 +683,97 @@ async def test_the_owner_zip_carries_a_fresh_pdf_and_a_reader_zip_none(
     assert owner_pdf is not None
     assert_cjk_drawn(owner_pdf)
     assert pdfs["viewer"] is None
+
+
+@pytest.fixture
+def pdf_limits(monkeypatch: pytest.MonkeyPatch) -> Iterator[pytest.MonkeyPatch]:
+    """Lets a test set the renderer's limits through the environment."""
+    clear_settings_cache()
+    yield monkeypatch
+    monkeypatch.undo()
+    clear_settings_cache()
+
+
+async def _owner_zip(
+    surface: str,
+    committed_public_job: tuple[User, User, Job, str, str],
+    db_session: AsyncSession,
+    jobs_dir: Path,
+) -> Response:
+    owner, _, job, owner_token, _ = committed_public_job
+    app = _api_app(db_session, owner) if surface == "api" else _web_app()
+    path = (
+        f"/api/v1/jobs/{job.id}/artifacts"
+        if surface == "api"
+        else f"/web/jobs/{job.id}/artifacts.zip"
+    )
+    with (
+        patch("openscientist.web_app.get_job_manager", return_value=_manager(jobs_dir)),
+        patch("openscientist.api.endpoints.jobs._get_jobs_dir", return_value=jobs_dir),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            client.cookies.set("session_token", owner_token)
+            return await client.get(path)
+
+
+@pytest.mark.requires_weasyprint
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["api", "web"])
+@pytest.mark.parametrize(
+    ("report", "timeout", "reason"),
+    [
+        ("\n".join("    " * depth + "- x" for depth in range(400)), "30", "could not be rendered"),
+        ("# Report", "0.01", "took too long"),
+    ],
+    ids=["unrenderable", "timeout"],
+)
+async def test_the_owner_zip_says_why_it_lacks_the_report_pdf(
+    committed_public_job: tuple[User, User, Job, str, str],
+    db_session: AsyncSession,
+    tmp_path: Path,
+    pdf_limits: pytest.MonkeyPatch,
+    surface: str,
+    report: str,
+    timeout: str,
+    reason: str,
+):
+    pdf_limits.setenv("OPENSCIENTIST_REPORT_PDF_TIMEOUT_SECONDS", timeout)
+    job_dir = tmp_path / str(committed_public_job[2].id)
+    job_dir.mkdir()
+    (job_dir / "final_report.md").write_text(report)
+    (job_dir / "plot.png").write_bytes(b"plot")
+
+    response = await _owner_zip(surface, committed_public_job, db_session, tmp_path)
+
+    assert response.status_code == 200, response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+        assert "final_report.pdf" not in zf.namelist()
+        assert zf.read("final_report.md").decode() == report
+        assert zf.read("plot.png") == b"plot"
+        manifest = zf.read(EXCLUDED_FILES_MANIFEST).decode()
+    assert "final_report.pdf" in manifest
+    assert reason in manifest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["api", "web"])
+async def test_the_owner_zip_asks_for_a_retry_while_the_renderer_is_busy(
+    committed_public_job: tuple[User, User, Job, str, str],
+    db_session: AsyncSession,
+    tmp_path: Path,
+    pdf_limits: pytest.MonkeyPatch,
+    surface: str,
+):
+    pdf_limits.setenv("OPENSCIENTIST_REPORT_PDF_OWNER_MAX_CONCURRENT", "1")
+    job_dir = tmp_path / str(committed_public_job[2].id)
+    job_dir.mkdir()
+    (job_dir / "final_report.md").write_text("# Report")
+
+    with pdf._render_slot(False, 1):
+        response = await _owner_zip(surface, committed_public_job, db_session, tmp_path)
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "5"
 
 
 @pytest.mark.asyncio

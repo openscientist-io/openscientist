@@ -77,12 +77,22 @@ async def report_pdf_for_archive(
     run_environment: str | None,
     *,
     public_reader: bool,
-) -> bytes | None:
-    """The report PDF an artifacts ZIP carries for the viewer, rendered now.
-    A public reader's ZIP and a job without a markdown report carry none."""
+) -> tuple[bytes | None, str | None]:
+    """The report PDF an artifacts ZIP carries for the viewer, rendered now,
+    and the reason when it cannot be rendered. A public reader's ZIP and a job
+    without a markdown report carry none. A busy renderer still raises, since
+    a retry gets the complete ZIP."""
     if public_reader or not report_source_available(job_dir):
-        return None
-    return await render_report_pdf_for_download(job_dir, run_environment, public_reader=False)
+        return None, None
+    try:
+        return (
+            await render_report_pdf_for_download(job_dir, run_environment, public_reader=False),
+            None,
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise
+        return None, exc.detail
 
 
 async def report_download_response(
