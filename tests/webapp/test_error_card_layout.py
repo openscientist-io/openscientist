@@ -22,7 +22,7 @@ _PHONE_STEPS_WIDTH = 282
 
 @pytest.fixture
 def step_rows() -> Iterator[list[ui.row]]:
-    """The step rows of the card a data file error renders."""
+    """The step rows of the card an unexpected error renders."""
     job = JobInfo(
         job_id="j1",
         research_question="Q?",
@@ -31,7 +31,7 @@ def step_rows() -> Iterator[list[ui.row]]:
     )
     client = Client(page(""))
     with client:
-        render_error_card(get_user_friendly_error("Malformed CSV"), job, Path("/nonexistent"))
+        render_error_card(get_user_friendly_error("KeyError: 'column'"), job, Path("/nonexistent"))
         rows = [
             e
             for e in client.elements.values()
@@ -56,11 +56,11 @@ def test_a_step_that_wraps_on_a_phone_stays_beside_its_bullet(step_rows: list[ui
         )
     boxes = layout(fragment, quasar=True, page_width=_PHONE_STEPS_WIDTH)
 
-    heights = []
+    wrapped = []
     for index in range(len(step_rows)):
         bullet_box = box_by_id(boxes, f"bullet-{index}")
         text_box = box_by_id(boxes, f"text-{index}")
         assert float(text_box.position_y) == pytest.approx(float(bullet_box.position_y), abs=1)
         assert float(text_box.position_x) > float(bullet_box.position_x)
-        heights.append(float(text_box.height))
-    assert max(heights) > min(heights), "one step is long enough to wrap"
+        wrapped.append(float(text_box.height) > float(bullet_box.height) * 1.5)
+    assert any(wrapped), "one step is long enough to wrap"
