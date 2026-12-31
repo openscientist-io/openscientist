@@ -1,0 +1,212 @@
+# Drawings left out by hand, as shell patterns of identifiers.
+
+# A plain shape that shows nothing of what it is named after
+reactome:Antigen 0?
+reactome:Cargo
+reactome:Cleavage body
+reactome:DNA damaged base*
+reactome:Exocytic vesicle
+reactome:Gem
+reactome:Generic nucleotide*
+reactome:Germ granule*
+reactome:Lamellar body
+reactome:Lewy bodies
+reactome:Lysosome
+reactome:Melanosome
+reactome:Neurotransmitter*
+reactome:OPT domain
+reactome:P-body
+reactome:Paraspeckle
+reactome:Pathogenic alteration
+reactome:PcG body
+reactome:RNA granule
+reactome:Stress granule*
+reactome:Tight junction
+reactome:U body
+reactome:Vacuole
+bioicons:antibody-ligand-*
+bioicons:cell-culture-equipment-*
+bioicons:cell-cultuure-quipment-*
+bioicons:emptycell-*
+bioicons:emtpycell-*
+bioicons:enzyme-*
+bioicons:exchange*-protein-*
+bioicons:fibrin-*
+bioicons:hexagon-*
+bioicons:ions-*
+bioicons:nucleotide-*
+bioicons:protein-[1-9]*
+bioicons:tRNA
+bioicons:tight-junction-[123]
+
+# Text, letters or a logo inside the drawing
+bioicons:Mosquito_gender
+reactome:Adenylated mRNA
+reactome:CLR
+reactome:MT-*
+reactome:HSP[12]
+reactome:LSP
+reactome:PANX1 heptamer
+reactome:SHR
+reactome:Scavenger receptor*
+reactome:Uridylated mRNA
+bioicons:adp
+bioicons:amp
+bioicons:atp
+bioicons:camp
+bioicons:cgmp
+bioicons:gdp
+bioicons:gmp
+bioicons:gtp
+bioicons:Comparative_Genome_*
+bioicons:GEO_logo
+bioicons:Human_heart
+bioicons:inorganic-phosphate
+bioicons:ln2_tank
+bioicons:mhc*
+bioicons:restriction_enzyme
+bioicons:t_cell_receptor*
+
+# A process, a scene or an experiment
+bioicons:Chromosome
+bioicons:Insertion
+bioicons:Isochromosome
+bioicons:*_eggs
+bioicons:library_for_RNA_sequencing
+bioicons:protein-link
+bioicons:pulmonary-embolism
+bioicons:two-spotted_cricket
+bioicons:Bench_*
+bioicons:Child
+bioicons:Colonoscopy
+bioicons:Conidia_germlings*
+bioicons:Duplication
+bioicons:Endoscopy_*
+bioicons:Eppendorf_dilutionseries
+bioicons:Erlenmeyer_withcirclelabel
+bioicons:Examination_*
+bioicons:Falcon_*
+bioicons:Female
+bioicons:Genetic_Counseling*
+bioicons:Incubator_*
+bioicons:Inversion
+bioicons:Meeting
+bioicons:Pipetting_*
+bioicons:Protein_purification_*
+bioicons:Scale_*
+bioicons:Teaching_classroom
+bioicons:X-ray_*
+bioicons:carrying
+bioicons:counseling*
+bioicons:cricket_*
+bioicons:desk-job
+bioicons:drip_iv_treatment
+bioicons:honey_*
+bioicons:meiosis
+bioicons:pheromone_*
+bioicons:precounseling*
+bioicons:presentation_*
+bioicons:rnai
+bioicons:taking-blood-sample
+bioicons:ultrasonic-examination
+
+# Laboratory tools too thin or too plain to recognise in a node
+bioicons:bacteria_culture_*
+bioicons:1000_ml_Erlenmeyer_flask
+bioicons:clamp-2d-*
+bioicons:counting-*
+bioicons:cuvette-*
+bioicons:glass*
+bioicons:implant
+bioicons:lab-tong
+bioicons:laboratory-scissor-jack
+bioicons:magnet
+bioicons:microtube-*
+bioicons:multiwell-plate-liquids
+bioicons:petri-dish-*
+bioicons:ring_tweezers
+bioicons:spatula-*
+bioicons:spoon-spatula-*
+bioicons:tube-*
+bioicons:tubes-*
+bioicons:tweezers_*
+bioicons:wooden-clamp
+bioicons:*-lens
+
+# Not about biology or medicine, or unsuitable in a report
+bioicons:Human_female
+bioicons:SmilingMouseHead
+bioicons:avocet
+bioicons:couch-potato
+bioicons:excess-weight-*-naked
+bioicons:img_sequencer_*
+bioicons:obese-*
+bioicons:radio-tag
+bioicons:rickets-*-naked
+bioicons:toxicity_study
+
+# Drawn wrongly in the PDF of a report
+bioicons:poxvirus
+reactome:9-1-1 complex
+reactome:Chromatid Recombination in Meiosis
+reactome:Chromosome [12]*
+reactome:Chromosome Isometric 0?
+reactome:Exosome complex
+bioicons:C-DNA
+bioicons:DNA_colored
+bioicons:Protein_colored
+bioicons:Tree_Life_Prokarytes
+bioicons:heart-outline
+bioicons:labcoat
+bioicons:lentivirus_library
+bioicons:powdery_mildew_*
+
+# The same drawing in another colour or pose
+bioicons:membrane-3d-[!b]*
+bioicons:membrane-3d-bluepurple
+bioicons:membrane-3d-blueyellow
+bioicons:*cardiomyocytes-[2-9]
+bioicons:Conidia_*
+bioicons:Germlings_*
+bioicons:Mycelium_*
+bioicons:adipocyte-[3-9]
+bioicons:antibody-1?
+bioicons:antibody-[2-9]
+bioicons:antibody-radio-tag-[2-9]
+bioicons:basophil-granulocyte-[2-9]
+bioicons:cancerous-cell-[2-9]
+bioicons:chromosome-?*
+bioicons:collagen-[2-9]
+bioicons:drug-tablet-[3-9]
+bioicons:eosinophil-granulocyte-[2-9]
+bioicons:eosinophil_ok
+bioicons:erythrocyte-[3-9]
+bioicons:fibroblast-[2-9]
+bioicons:fibrocyte-[2-9]
+bioicons:foam-cell-[2-9]
+bioicons:fruitfly_drosophila-[!r]*
+bioicons:guineapig-[!w]*
+bioicons:hdl-[2-9]
+bioicons:immuneglobuline_igG_[!b]*
+bioicons:karyotype-*
+bioicons:ldl-[2-9]
+bioicons:lipid-[!y]*
+bioicons:lymphocytes-[2-9]
+bioicons:membrane-2d-[!y]*
+bioicons:mitochondrium-faint-*
+bioicons:monocyte-??
+bioicons:monocyte-[2-9]
+bioicons:mouse-cyan
+bioicons:mouse-green
+bioicons:mouse-orange
+bioicons:mouse-yellow
+bioicons:neutrophil-granulocyte-[2-9]
+bioicons:normal-cell-[2-9]
+bioicons:pig-[!w]*
+bioicons:platetelet-[2-9]
+bioicons:rabbit-[!b]*
+bioicons:rabbit-blue
+bioicons:rat-blue
+bioicons:rat-orange
+bioicons:rat-yellow
+bioicons:vldl-[2-9]

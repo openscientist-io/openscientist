@@ -29,6 +29,7 @@ DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}\Z")
 FROM_RE = re.compile(r"^\s*FROM\s+(?:--[^\s]+\s+)*(\S+)", re.MULTILINE)
 COPY_FROM_RE = re.compile(r"^\s*COPY\s+--from=(\S+)", re.MULTILINE)
 UV_RE = re.compile(r"\buv\s+(?:sync|run|export)\b")
+STAGE_RE = re.compile(r"^\s*FROM\s.*\sAS\s+(\S+)", re.MULTILINE | re.IGNORECASE)
 ARG_RE = re.compile(r"^\s*ARG\s+(\w+)=(\S+)", re.MULTILINE)
 VARIABLE_RE = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
 
@@ -135,7 +136,8 @@ def test_dockerfile_from_lines_are_pinned(path: Path) -> None:
 
 @pytest.mark.parametrize("path", DOCKERFILES, ids=lambda p: p.name)
 def test_dockerfile_copy_from_lines_are_pinned(path: Path) -> None:
-    for ref in COPY_FROM_RE.findall(path.read_text()):
+    text = path.read_text()
+    for ref in set(COPY_FROM_RE.findall(text)) - set(STAGE_RE.findall(text)):
         _assert_digest(ref, f"{path.name} COPY --from")
 
 
