@@ -118,6 +118,32 @@ plt.savefig('custom.png')
         # savefig should redirect to plots_dir
         assert (plots_dir / "custom.png").exists()
 
+    @pytest.mark.parametrize("filename", ["first.png", "second.png"])
+    def test_pymol_pictures_get_plot_metadata_and_leave_pymol_unhooked(self, plots_dir, filename):
+        code = (
+            "from pymol import cmd\n"
+            "cmd.fragment('ala')\n"
+            f"cmd.do('png {filename}, width=80, height=60, ray=1')\n"
+        )
+
+        # Importing PyMOL sets PYMOL_PATH and its other variables.
+        with patch.dict(os.environ):
+            pymol = pytest.importorskip("pymol", exc_type=ImportError)
+            original_png = pymol._cmd.png
+            result = execute_code(code, None, plots_dir, description="Alanine", iteration=4)
+
+        assert result["success"] is True, result
+        assert f'wrote 80x60 pixel image to file "{filename}"' in result["output"]
+        metadata = json.loads((plots_dir / filename).with_suffix(".json").read_text("utf-8"))
+        assert metadata.pop("timestamp")
+        assert metadata == {
+            "filename": filename,
+            "iteration": 4,
+            "description": "Alanine",
+            "code": code,
+        }
+        assert pymol._cmd.png is original_png
+
     def test_cjk_labels_are_drawn_after_a_seaborn_theme(self, plots_dir):
         code = """
 import matplotlib

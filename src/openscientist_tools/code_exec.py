@@ -96,12 +96,13 @@ async def execute_code(code: str, language: str = "python", description: str = "
           directly with the matching library, e.g.
           `scanpy.read_h5ad(data_files[i]["path"])` for `.h5ad`,
           `biopython`/`Bio.SeqIO` for sequence files, `PIL.Image.open(...)`
-          for images.
+          for images, `pymol.cmd.load(...)` to draw structures.
       Also available: pandas, polars, numpy, scipy, matplotlib, seaborn,
       statsmodels, pingouin, sklearn, umap (umap-learn), igraph, leidenalg,
       networkx, Bio (Biopython), PIL (Pillow), scanpy, h5py, pydeseq2 (always
-      pass `n_cpus=1`), and more.
-      Figures shown with matplotlib's `plt.show()` are saved to the job's
+      pass `n_cpus=1`), pymol, and more.
+      Figures shown with matplotlib's `plt.show()` and pictures PyMOL's
+      `cmd.png()` writes to a bare file name are saved to the job's
       plots directory. Choose Python unless a specific reason (performance,
       structured knowledge lookup) justifies another language.
     - "rust": Use when Python is too slow — e.g., tight inner loops over >1M rows,

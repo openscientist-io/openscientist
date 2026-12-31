@@ -124,6 +124,8 @@ executor = [
 
     # Bioinformatics
     "biopython>=1.84",
+    # No wheel exists for Linux on ARM.
+    "pymol-open-source-whl>=3.2.0.3; sys_platform != 'linux' or platform_machine == 'x86_64'",
 
     # Dimensionality reduction and clustering
     "umap-learn>=0.5.0",
@@ -208,6 +210,7 @@ dev = [
     "pre-commit>=3.5.0",
     "testcontainers[postgres]>=4.0.0",
     "cairosvg>=2.9.1",
+    "pymol-open-source-whl>=3.2.0.3; sys_platform != 'linux' or platform_machine == 'x86_64'",
 ]
 
 [tool.uv]
