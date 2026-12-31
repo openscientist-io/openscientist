@@ -197,6 +197,7 @@ def build_report_prompt(
     context_window_tokens: int,
     report_rules: str | None = None,
     ended_early: bool = False,
+    tool_prefix: str = "",
 ) -> str:
     """Build the prompt for the final report generation iteration.
 
@@ -219,6 +220,7 @@ def build_report_prompt(
             lines that would contradict it change with it.
         ended_early: The iterations stopped before all of them ran, so the
             report covers the findings so far and names that as a limitation.
+        tool_prefix: The backend's prefix for the MCP tool named in the prompt.
     """
     if job_dir is not None:
         report_path = str(job_dir.resolve() / "final_report.md")
@@ -256,6 +258,17 @@ def build_report_prompt(
     )
     mechanism_section = """- **Mechanistic Model/Interpretation**: synthesize findings into a coherent
      narrative; use a Graphviz diagram or a table where helpful"""
+    drawing_guidance = namespace_tool_mentions(
+        """   - Give a node of that diagram a drawing when it is a thing readers know by sight, such as
+     a cell, an organelle, a vessel or an organ. Look for each with `find_drawings` and add
+     the `icon` it returns, as in `astro [label="Reactive astrocyte", icon="reactome:Astrocyte"]`.
+     Leave the node plain when it is a process or a measurement, or when nothing fits, and
+     never use the drawing of something else. Use `rankdir=TB` with drawings, which widen
+     their boxes. The report adds the credits itself, so write none.
+   - A polished diagram makes a guess look established. Say in the text beside it which steps
+     have evidence, with its source, and which are hypothesis, and draw those `style=dashed`.""",
+        tool_prefix,
+    )
     rules_section = ""
     if report_rules:
         # "confirmed" would tell the writer every recorded finding passed its controls.
@@ -321,6 +334,7 @@ and iteration summaries.
        "Energy deficit" -> "Micronutrient depletion" -> "Folate 3.1";
      }}
      ```
+{drawing_guidance}
    - Include PMID links as `[PMID: 12345678](https://pubmed.ncbi.nlm.nih.gov/12345678/)`
    - Use proper heading hierarchy (h2 for sections, h3 for subsections)
    - Use **bold** for key terms, *italic* for paper titles
@@ -381,6 +395,7 @@ def build_report_retry_prompt(
     file_write_tool: str = "Write",
     context_window_tokens: int,
     ended_early: bool = False,
+    tool_prefix: str = "",
 ) -> str:
     """Re-ask for the report when the previous turn ended without the file.
 
@@ -420,6 +435,7 @@ The full task is restated below so nothing is missing. Follow it exactly.
         file_write_tool=file_write_tool,
         context_window_tokens=context_window_tokens,
         ended_early=ended_early,
+        tool_prefix=tool_prefix,
     )
     return correction + base
 

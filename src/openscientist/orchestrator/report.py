@@ -209,6 +209,7 @@ async def _run_report_turn(
     # stale file from a prior run cannot be mistaken for this turn's output.
     baseline_mtime_ns = report_path.stat().st_mtime_ns if report_path.exists() else None
     file_write_tool = executor.file_write_tool
+    tool_prefix = executor.prompt_fragments().mcp_tool_prefix
     budget_tokens = executor.model_profile.context_window_tokens
 
     report_rules = _report_rules_skill(executor, job_dir)
@@ -223,6 +224,7 @@ async def _run_report_turn(
             context_window_tokens=budget_tokens,
             report_rules=report_rules,
             ended_early=ended_early,
+            tool_prefix=tool_prefix,
         )
 
     prompt = report_prompt()
@@ -267,6 +269,7 @@ async def _run_report_turn(
                 file_write_tool=file_write_tool,
                 context_window_tokens=budget_tokens,
                 ended_early=ended_early,
+                tool_prefix=tool_prefix,
             ),
             reset_session=False,
         )
