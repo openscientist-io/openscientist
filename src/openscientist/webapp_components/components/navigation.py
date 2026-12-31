@@ -1,26 +1,9 @@
-"""Navigation header, mobile drawer and responsive CSS for the web app."""
+"""Navigation header and mobile drawer for the web app."""
 
 from nicegui import app, ui
 
 from openscientist.webapp_components.components.common import OPENSCIENTIST_DOCS_URL
 from openscientist.webapp_components.utils.job_draft import CLEAR_DRAFT
-
-
-def _inject_navigation_responsive_css() -> None:
-    """Inject responsive CSS toggling mobile drawer button vs desktop nav."""
-    ui.add_css(
-        """
-        @media (max-width: 1279px) {
-            .mobile-menu-btn { display: inline-flex !important; }
-            .desktop-nav { display: none !important; }
-        }
-        @media (min-width: 1280px) {
-            .mobile-menu-btn { display: none !important; }
-            .desktop-nav { display: flex !important; }
-        }
-        .desktop-nav .q-btn { padding-left: 8px; padding-right: 8px; }
-    """
-    )
 
 
 def _build_navigation_items(
@@ -94,11 +77,10 @@ def _render_mobile_drawer(
 
 
 _C_BRAIN_CREDIT = (
-    '<span class="c-brain-credit" style="color:#ffffff;font-size:10px;font-weight:700;'
-    'letter-spacing:0.05em;line-height:16px;white-space:nowrap;">'
-    '<span style="font-weight:400;opacity:0.85">by</span> '
-    '<span style="background:#ffffff;color:#000000;border-radius:3px;padding:0 4px">'
-    'C-BR<span style="color:#aa0010">AI</span>N</span></span>'
+    '<span class="text-white text-[10px] font-bold tracking-wider leading-4 whitespace-nowrap">'
+    '<span class="font-normal opacity-85">by</span> '
+    '<span class="bg-white text-black rounded-[3px] px-1">'
+    'C-BR<span class="text-[#aa0010]">AI</span>N</span></span>'
 )
 
 
@@ -111,9 +93,7 @@ def _render_navigation_brand() -> None:
         with ui.element("div").classes(
             "w-10 h-10 rounded-full bg-white flex items-center justify-center"
         ):
-            ui.image("/assets/logo.svg").classes("w-8 h-8").style(
-                "width:32px;height:32px;min-width:32px;min-height:32px;"
-            )
+            ui.image("/assets/logo.svg").classes("w-8 h-8 min-w-8 min-h-8")
         with ui.column().classes("gap-0 items-start"):
             ui.label("OpenScientist").classes("text-white text-h5 font-bold leading-tight")
             ui.html(_C_BRAIN_CREDIT)
@@ -126,17 +106,17 @@ def _render_desktop_navigation(
 ) -> None:
     """Render desktop navigation button row."""
     with (
-        ui.element("nav").props('aria-label="Main"').classes("desktop-nav"),
+        ui.element("nav").props('aria-label="Main"').classes("max-xl:hidden xl:flex"),
         ui.row().classes("gap-5"),
     ):
         for label, icon, route, is_active in nav_items:
             style = active_style if is_active else inactive_style
-            _render_navigation_link(label, icon, route, is_active, style)
+            _render_navigation_link(label, icon, route, is_active, style).classes("px-2")
         ui.button(
             "Logout",
             on_click=sign_out,
             icon="logout",
-        ).props(inactive_style)
+        ).props(inactive_style).classes("px-2")
 
 
 def render_navigator(
@@ -144,8 +124,6 @@ def render_navigator(
     show_new_job: bool = True,
 ) -> None:
     """Render the standard navigation header for all authenticated pages."""
-    _inject_navigation_responsive_css()
-
     show_admin = app.storage.user.get("is_admin", False)
     can_start_jobs = app.storage.user.get("can_start_jobs", False)
     active_style = "color=white text-color=primary"
@@ -157,10 +135,9 @@ def render_navigator(
 
     with ui.header().classes("items-center justify-between"):
         _render_navigation_brand()
-        hamburger = ui.button(icon="menu", on_click=lambda: drawer.set_value(True)).props(
+        ui.button(icon="menu", on_click=lambda: drawer.set_value(True)).props(
             'flat color=white aria-label="Open navigation menu"'
-        )
-        hamburger.style("display: none").classes("mobile-menu-btn")
+        ).classes("xl:hidden")
         _render_desktop_navigation(nav_items, active_style, inactive_style)
         # Toasts are placed below the header, whatever its height.
         ui.element("q-resize-observer").on(
