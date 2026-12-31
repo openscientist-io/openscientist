@@ -57,6 +57,7 @@ from openscientist.job.repository import (
     set_job_status,
     set_queue_reason,
 )
+from openscientist.job.rules import MIN_QUESTION_LENGTH, default_iterations, fewest_iterations
 from openscientist.job.types import (
     AGENT_TIMEOUT_PREFIX,
     FINISH_EARLY_STATUSES,
@@ -318,7 +319,7 @@ class JobManager:
         job_id: str,
         research_question: str,
         data_files: list[Path],
-        max_iterations: int = 10,
+        max_iterations: int | None = None,
         use_hypotheses: bool = False,
         auto_start: bool = True,
         investigation_mode: str = "autonomous",
@@ -338,6 +339,11 @@ class JobManager:
         """
         if await self.get_job(job_id) is not None:
             raise ValueError(f"Job {job_id} already exists")
+        research_question = research_question.strip()
+        if len(research_question) < MIN_QUESTION_LENGTH:
+            raise ValueError(
+                f"The research question needs at least {MIN_QUESTION_LENGTH} characters."
+            )
         admin = await current_admin_settings()
         cap = admin.max_iterations
         if dataset_slugs is not None:
@@ -347,6 +353,14 @@ class JobManager:
                 raise DatasetError("Dataset selection requires an owner")
             picked_datasets = await picked_dataset_ids(UUID(owner_id), dataset_slugs)
         selected_datasets = (picked_datasets or []) if admin.dataset_access == "picked" else None
+        if max_iterations is None:
+            max_iterations = default_iterations(cap)
+        fewest = fewest_iterations(cap)
+        if max_iterations < fewest:
+            raise IterationLimitError(
+                f"A job must run at least {fewest} iterations, "
+                f"and this one asks for {max_iterations}."
+            )
         if max_iterations > cap:
             raise IterationLimitError(
                 f"A job may run at most {cap} iterations, and this one asks for {max_iterations}."

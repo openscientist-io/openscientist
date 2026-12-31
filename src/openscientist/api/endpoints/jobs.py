@@ -35,6 +35,7 @@ from openscientist.database.rls import set_current_user
 from openscientist.database.session import get_session
 from openscientist.datasets import DatasetError
 from openscientist.file_loader import FileTooBigError, validate_uploaded_file
+from openscientist.job.rules import DEFAULT_ITERATIONS, MIN_ITERATIONS, MIN_QUESTION_LENGTH
 from openscientist.job.types import JobStatus
 from openscientist.job_manager import JobManager
 from openscientist.prior_jobs import MAX_PRIOR_JOBS, PriorJobError
@@ -79,16 +80,14 @@ class JobCreate(BaseModel):
     )
     research_question: str = Field(
         ...,
-        min_length=1,
-        description="Research question for the analysis",
+        description=f"Research question for the analysis, at least {MIN_QUESTION_LENGTH} characters",
         examples=["What are the key binding sites in this protein structure?"],
     )
     max_iterations: int | None = Field(
         None,
-        ge=1,
         description=(
-            "Maximum number of analysis iterations, at most the admin cap. "
-            "Omitted, the lesser of 5 and the cap."
+            f"Maximum number of analysis iterations, at least {MIN_ITERATIONS} "
+            f"and at most the admin cap. Omitted, the lesser of {DEFAULT_ITERATIONS} and the cap."
         ),
     )
     use_hypotheses: bool = Field(
@@ -495,11 +494,7 @@ async def create_job(
                 job_id=str(job_uuid),
                 research_question=job_data.research_question,
                 data_files=data_files,
-                max_iterations=(
-                    min(5, admin.max_iterations)
-                    if job_data.max_iterations is None
-                    else job_data.max_iterations
-                ),
+                max_iterations=job_data.max_iterations,
                 use_hypotheses=job_data.use_hypotheses,
                 auto_start=True,
                 investigation_mode=job_data.investigation_mode,

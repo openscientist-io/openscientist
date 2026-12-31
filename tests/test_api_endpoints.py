@@ -1473,20 +1473,33 @@ class TestJobEndpoints:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("cap", "asked", "status_code", "stored"),
-        [(3, None, 201, 3), (30, 25, 201, 25), (3, 3, 201, 3), (3, 4, 400, None)],
+        ("question", "cap", "asked", "stored", "refusal"),
+        [
+            ("How many iterations?", 3, None, 3, None),
+            ("How many iterations?", 30, None, 10, None),
+            ("How many iterations?", 30, 25, 25, None),
+            ("How many iterations?", 3, 3, 3, None),
+            ("How many iterations?", 1, 1, 1, None),
+            ("How many iterations?", 3, 4, None, "at most 3 iterations"),
+            ("How many iterations?", 3, 1, None, "at least 2 iterations"),
+            ("How many iterations?", 1, 0, None, "at least 1 iterations"),
+            ("short", 3, 3, None, "at least 10 characters"),
+            ("  short      ", 3, 3, None, "at least 10 characters"),
+            ("", 3, 3, None, "at least 10 characters"),
+        ],
     )
-    async def test_create_job_honours_the_rows_iteration_cap(
+    async def test_create_job_applies_the_rules_of_the_website(
         self,
         test_engine: AsyncEngine,
         tmp_path: Path,
+        question: str,
         cap: int,
         asked: int | None,
-        status_code: int,
         stored: int | None,
+        refusal: str | None,
     ):
-        """The admin row's cap bounds the iterations a request may ask for, and
-        a request that names none asks for the lesser of 5 and the cap."""
+        """A request gets the website's limits on the question and the iterations,
+        and one that names no iterations gets the lesser of 10 and the cap."""
         from fastapi import FastAPI
 
         from openscientist.api.auth import get_current_user_from_api_key
@@ -1514,7 +1527,7 @@ class TestJobEndpoints:
         app.dependency_overrides[get_current_user_from_api_key] = current_user
         app.include_router(router)
         manager = JobManager(jobs_dir=tmp_path)
-        body: dict[str, object] = {"research_question": "How many iterations?"}
+        body: dict[str, object] = {"research_question": question}
         if asked is not None:
             body["max_iterations"] = asked
         try:
@@ -1537,10 +1550,10 @@ class TestJobEndpoints:
                 await cleanup.commit()
             await reset_admin_settings_row(test_engine)
 
-        assert response.status_code == status_code, response.text
-        if stored is None:
+        assert response.status_code == (400 if refusal else 201), response.text
+        if refusal:
             assert rows == []
-            assert f"at most {cap} iterations" in response.json()["detail"]
+            assert refusal in response.json()["detail"]
         else:
             assert rows == [stored]
             assert response.json()["max_iterations"] == stored
