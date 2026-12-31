@@ -553,7 +553,10 @@ async def test_a_new_finding_rerenders_the_open_card_and_marks_its_border(
                 text="The first pass ran",
                 finding_type="discovery",
                 source="agent",
-                data={"evidence": "Run 1 and Run 2 completed"},
+                data={
+                    "evidence": "Run 1 and Run 2 completed",
+                    "biological_interpretation": "Both runs agree",
+                },
             )
         )
         await db.commit()
@@ -567,6 +570,7 @@ async def test_a_new_finding_rerenders_the_open_card_and_marks_its_border(
     assert "border-blue-300" not in card1.classes
     assert _section_label(card1, "Findings") == "Findings (1)"
     assert "The first pass ran" in _body_text(card1)
+    assert "Both runs agree" in _body_text(card1)
 
 
 @pytest.mark.asyncio

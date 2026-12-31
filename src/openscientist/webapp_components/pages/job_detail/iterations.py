@@ -27,7 +27,6 @@ from openscientist.webapp_components.components.badges import (
     render_pmid_badge,
     render_text_with_pmid_links,
 )
-from openscientist.webapp_components.components.banners import render_justified_text
 from openscientist.webapp_components.components.common import render_code
 from openscientist.webapp_components.pages.job_detail.analysis_log import (
     _ActionsState,
@@ -368,10 +367,7 @@ def _render_iteration_findings(iter_ks_data: dict[str, Any], iter_num: int) -> N
                     "interpretation", ""
                 )
                 if interpretation:
-                    render_justified_text(
-                        interpretation,
-                        text_classes="text-sm text-gray-600 italic mt-1",
-                    )
+                    ui.label(interpretation).classes("text-sm text-gray-600 italic wrap-anywhere")
 
 
 def _render_summary_section(summary_text: str) -> None:

@@ -251,7 +251,7 @@ def _prompt_block(client: Client, question: ui.label) -> str:
         column = _parent(client, body)
         parts = [
             f'<div id="body" class="{" ".join(body.classes)}">'
-            f'<div class="{" ".join(question.classes)}" lang="en">'
+            f'<div class="{" ".join(question.classes)}">'
             f"{html.escape(question.text)}</div></div>"
         ]
         parts.append("</div>")

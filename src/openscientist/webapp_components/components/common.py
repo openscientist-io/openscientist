@@ -84,12 +84,6 @@ FONTAWESOME_HEAD_HTML = (
 )
 
 
-#: The language the browser hyphenates justified text in when the content
-#: declares none, set on the elements that justify so the browser can break
-#: words.
-DEFAULT_LANGUAGE = "en"
-
-
 STATUS_COLORS = {
     JobStatus.PENDING: "grey-8",
     JobStatus.QUEUED: "blue",
