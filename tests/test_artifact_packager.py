@@ -205,6 +205,23 @@ class TestOversizedFileExclusion:
             manifest = zf.read(EXCLUDED_FILES_MANIFEST).decode()
             assert "data/huge_reference_data.jsonl" in manifest
 
+    def test_manifest_names_the_missing_pdf_and_the_oversized_files(self, tmp_path):
+        with open(tmp_path / "huge.bin", "wb") as f:
+            f.seek(MAX_ARTIFACT_FILE_SIZE_BYTES + 1024)
+            f.write(b"\0")
+        archive_path = tmp_path / "artifacts.zip"
+
+        create_artifacts_zip_file(
+            tmp_path, archive_path, "j1", report_pdf_problem="The report took too long to render."
+        )
+
+        with zipfile.ZipFile(archive_path) as zf:
+            assert zf.namelist() == [EXCLUDED_FILES_MANIFEST]
+            manifest = zf.read(EXCLUDED_FILES_MANIFEST).decode()
+        assert "final_report.pdf was left out" in manifest
+        assert "The report took too long to render." in manifest
+        assert "huge.bin" in manifest
+
     def test_no_manifest_when_nothing_excluded(self, tmp_path):
         (tmp_path / "report.md").write_text("# Report")
 
