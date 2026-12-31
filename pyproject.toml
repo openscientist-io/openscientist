@@ -185,6 +185,7 @@ markers = [
     "network: marks tests that call a live third-party API (deselected in CI, which shares egress IPs and gets rate limited)",
     "requires_weasyprint: renders with WeasyPrint, which needs the Pango system libraries (skipped without them, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_graphviz: draws report diagrams with the Graphviz dot command (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
+    "requires_r: runs R code on this host with the jsonlite and ragg packages (skipped without them, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_docker_compose: runs the real docker compose (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_docker: starts a container of its own (skipped without Docker, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
     "requires_base_image: builds an image from openscientist-base:latest (skipped without it, failed instead when OPENSCIENTIST_REQUIRE_SYSTEM_TESTS is set)",
