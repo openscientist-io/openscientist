@@ -156,3 +156,19 @@ async def test_a_rejected_api_key_asks_for_new_credentials(labels_of: LabelsOf, 
     labels = await labels_of(status="failed", error_message=error)
     assert "Cloud Provider Error" in labels
     assert "Contact your administrator to update the API credentials" in labels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Error code: 429 - rate_limit_error: This request would go over the limit",
+        "Error code: 429 - {'type': 'error', 'error': {'type': 'rate_limit_error'}}",
+        'API Error: 429 {"type":"error","error":{"type":"rate_limit_error",'
+        '"message":"This request would go over the limit"}}',
+    ],
+)
+async def test_a_reached_rate_limit_asks_to_wait(labels_of: LabelsOf, error: str) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    assert "Cloud Provider Error" in labels
+    assert f"Wait a few minutes, then {_NEW_JOB[0].lower()}{_NEW_JOB[1:]}" in labels
