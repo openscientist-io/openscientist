@@ -4,6 +4,10 @@ from collections.abc import Awaitable, Callable
 
 from nicegui import ui
 
+from openscientist.webapp_components.components.badges import (
+    JOB_ID_BADGE_CLASSES,
+    JOB_ID_BADGE_ICON,
+)
 from openscientist.webapp_components.components.common import name_icon_button
 
 
@@ -16,14 +20,11 @@ def render_job_id_slot(field_name: str = "job_id") -> str:
     return f"""
         <q-td :props="props">
             <a
-                class="job-id-badge os-table-link"
+                class="os-table-link {JOB_ID_BADGE_CLASSES}"
                 :href="'/job/' + props.row.{field_name}"
                 :title="'View job ' + props.row.{field_name}"
-                style="display:inline-flex;align-items:center;white-space:nowrap;"
             >
-                <svg width="14" height="14" style="display:inline !important;width:14px;height:14px;min-width:14px;min-height:14px;margin-right:4px;fill:currentColor;flex-shrink:0;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                    <path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 0h-4V4h4v2z"/>
-                </svg>
+                {JOB_ID_BADGE_ICON}
                 {{{{ props.row.{field_name}.slice(-8) }}}}
             </a>
         </q-td>
@@ -43,7 +44,7 @@ def render_status_cell_slot() -> str:
                     text-color="white"
                     class="px-1.5 py-0.5 font-bold cursor-pointer"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">✗&nbsp;{{ props.row.status }}</span>
+                    <span class="row items-center whitespace-nowrap">✗&nbsp;{{ props.row.status }}</span>
                     <q-tooltip
                         v-if="props.row.error"
                         class="bg-red-800 text-white text-sm"
@@ -63,7 +64,7 @@ def render_status_cell_slot() -> str:
                     color="green"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">✓&nbsp;{{ props.row.status }}</span>
+                    <span class="row items-center whitespace-nowrap">✓&nbsp;{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Running status: Teal badge -->
@@ -72,7 +73,7 @@ def render_status_cell_slot() -> str:
                     color="teal"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">▶&nbsp;{{ props.row.status }}</span>
+                    <span class="row items-center whitespace-nowrap">▶&nbsp;{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Queued status: Blue badge -->
@@ -81,7 +82,7 @@ def render_status_cell_slot() -> str:
                     color="blue"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">⟳&nbsp;{{ props.row.status }}</span>
+                    <span class="row items-center whitespace-nowrap">⟳&nbsp;{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Awaiting feedback: Orange badge -->
@@ -90,7 +91,7 @@ def render_status_cell_slot() -> str:
                     color="orange"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">⏸&nbsp;{{ props.row.status }}</span>
+                    <span class="row items-center whitespace-nowrap">⏸&nbsp;{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Generating report status: Teal badge -->
@@ -99,7 +100,7 @@ def render_status_cell_slot() -> str:
                     color="teal"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">⟳&nbsp;generating report</span>
+                    <span class="row items-center whitespace-nowrap">⟳&nbsp;generating report</span>
                 </q-badge>
 
                 <!-- Cancelled status: Gray badge -->
@@ -108,7 +109,7 @@ def render_status_cell_slot() -> str:
                     color="grey"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">⊗&nbsp;{{ props.row.status }}</span>
+                    <span class="row items-center whitespace-nowrap">⊗&nbsp;{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Default: Gray badge -->
@@ -117,7 +118,7 @@ def render_status_cell_slot() -> str:
                     color="grey"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">○&nbsp;{{ props.row.status }}</span>
+                    <span class="row items-center whitespace-nowrap">○&nbsp;{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Public: teal badge when the owner has opened the job up -->
@@ -126,13 +127,12 @@ def render_status_cell_slot() -> str:
                     color="teal"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center" style="white-space:nowrap;">◎&nbsp;public</span>
+                    <span class="row items-center whitespace-nowrap">◎&nbsp;public</span>
                 </q-badge>
 
                 <span
                     v-if="props.row.queue_note"
-                    class="os-queue-note row items-center gap-1 text-xs text-grey-8 cursor-pointer"
-                    style="white-space:nowrap;"
+                    class="os-queue-note row items-center gap-1 text-xs text-grey-8 cursor-pointer whitespace-nowrap"
                 >
                     <q-icon :name="props.row.queue_wait ? 'schedule' : 'info_outline'" size="14px" />
                     {{ props.row.queue_wait }}

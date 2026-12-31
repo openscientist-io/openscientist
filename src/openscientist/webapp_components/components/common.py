@@ -450,7 +450,7 @@ FLAT_SURFACE_STYLES = """
 def _inject_density_styles() -> None:
     """Register the shared CSS for flat surfaces, compact cards, field rows and the env tooltip.
 
-    Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
+    Call exactly once at app bootstrap (same reason as ``register_badge_head_html``).
     """
     ui.add_head_html(
         """
@@ -495,7 +495,7 @@ def place_toasts_below_header() -> None:
     in Quasar's ``notify`` config never applies. ``render_navigator`` reports
     the header height, and pages without a header leave it unset.
 
-    Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
+    Call exactly once at app bootstrap (same reason as ``register_badge_head_html``).
     """
     ui.notify.__kwdefaults__ = {**(ui.notify.__kwdefaults__ or {}), "position": "top-right"}
     ui.add_head_html(
@@ -513,7 +513,7 @@ def place_toasts_below_header() -> None:
 def _inject_thinking_status_styles() -> None:
     """Register thinking-status CSS into the app-wide page head.
 
-    Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
+    Call exactly once at app bootstrap (same reason as ``register_badge_head_html``).
     """
     ui.add_head_html(
         """

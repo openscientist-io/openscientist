@@ -8,6 +8,10 @@ from nicegui import ui
 from pygments.token import STANDARD_TYPES  # type: ignore[import-untyped]
 
 from openscientist.report.icons import REPORT_ICONS
+from openscientist.webapp_components.components.badges import (
+    PUBMED_BADGE_CLASSES,
+    PUBMED_ICON_CLASSES,
+)
 
 
 def _filter_url(tag: str, attribute: str, value: str) -> str | None:
@@ -93,9 +97,9 @@ _CLEANER = nh3.Cleaner(
     allowed_classes={
         "div": {"codehilite"},
         "span": set(STANDARD_TYPES.values()),
-        "a": {"pubmed-badge"},
+        "a": set(PUBMED_BADGE_CLASSES.split()),
         "i": {"fa-solid", *(f"fa-{name}" for name in REPORT_ICONS)},
-        "svg": {"pubmed-icon"},
+        "svg": set(PUBMED_ICON_CLASSES.split()),
     },
     tag_attribute_values={"rect": {"fill": {"#326599"}}, "text": {"fill": {"white"}}},
     filter_style_properties={"text-align"},
