@@ -19,53 +19,14 @@ from matplotlib.figure import Figure
 from openscientist import code_executor
 from openscientist.code_executor import (
     SPARQL_USER_AGENT,
-    ForbiddenImportError,
     execute_code,
     execute_rust_code,
     execute_sparql_code,
     format_execution_result,
     load_data,
-    validate_imports,
 )
 
 cargo_available = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
-
-
-class TestValidateImports:
-    """Tests for AST-based import validation."""
-
-    def test_allowed_import(self):
-        validate_imports("import pandas", ["pandas", "numpy"])
-
-    def test_allowed_from_import(self):
-        validate_imports("from scipy.stats import ttest_ind", ["scipy"])
-
-    def test_forbidden_import_raises(self):
-        with pytest.raises(ForbiddenImportError, match="not allowed"):
-            validate_imports("import subprocess", ["pandas"])
-
-    def test_forbidden_from_import_raises(self):
-        with pytest.raises(ForbiddenImportError, match="not allowed"):
-            validate_imports("from os.path import join", ["pandas"])
-
-    def test_syntax_error_raises(self):
-        with pytest.raises(SyntaxError):
-            validate_imports("def f(\n", ["pandas"])
-
-    def test_multiple_imports(self):
-        code = "import pandas\nimport numpy\nimport scipy"
-        validate_imports(code, ["pandas", "numpy", "scipy"])
-
-    def test_partial_module_name_checked_at_top_level(self):
-        # "from scipy.stats import ttest_ind" → top-level is "scipy"
-        validate_imports("from scipy.stats import ttest_ind", ["scipy"])
-
-    def test_os_allowed_when_listed(self):
-        validate_imports("import os", ["os"])
-
-    def test_os_forbidden_when_not_listed(self):
-        with pytest.raises(ForbiddenImportError):
-            validate_imports("import os", ["pandas"])
 
 
 class TestExecuteCode:
@@ -101,10 +62,11 @@ class TestExecuteCode:
         assert result["success"] is True
         assert "(3, 1)" in result["output"]
 
-    def test_forbidden_import_fails(self, plots_dir):
-        result = execute_code("import subprocess", data=None, plots_dir=plots_dir)
-        assert result["success"] is False
-        assert "not allowed" in result["error"]
+    def test_any_installed_module_can_be_imported(self, plots_dir):
+        code = "import io, pathlib, subprocess, warnings; print('imported')"
+        result = execute_code(code, data=None, plots_dir=plots_dir)
+        assert result["success"] is True, result["error"]
+        assert "imported" in result["output"]
 
     def test_syntax_error_fails(self, plots_dir):
         result = execute_code("def f(\n", data=None, plots_dir=plots_dir)
