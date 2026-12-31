@@ -288,7 +288,7 @@ class VertexProvider(ClaudeCompatible):
                             "contextWindow": context_window,
                             "maxTokens": 32768,
                             "reasoning": True,
-                            "input": ["text"],
+                            "input": ["text", "image"],
                         }
                     ],
                 }

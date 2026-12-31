@@ -12,6 +12,7 @@ from tests.cli.conftest import REPO_ROOT
 NOT_ASKED = {
     "GITHUB_TOKEN": "optional skill-sync token, edited in .env",
     "OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "advanced context-window override, probed at job launch",
+    "OPENSCIENTIST_MODEL_IMAGE_INPUT": "advanced image-input override, probed at job launch",
     "ANTHROPIC_CHAT_MODEL": "model override, edited in .env",
     "ANTHROPIC_SMALL_FAST_MODEL": "model override, edited in .env",
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "model override, edited in .env",

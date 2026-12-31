@@ -183,7 +183,7 @@ class JobContainerRunner:
 
     @staticmethod
     def _provider_environment(settings: Settings, credentials: RunCredentials) -> dict[str, str]:
-        """The provider's env for the container, plus the self-hosted window."""
+        """The provider's env for the container, plus what its server says about the model."""
         provider = get_provider()
         routing_error = provider.prelaunch_routing_error()
         if routing_error is not None:
@@ -192,9 +192,7 @@ class JobContainerRunner:
             proxy_base_url=container_proxy_base_url(),
             placeholder=credentials.llm_placeholder,
         )
-        # Resolve a self-hosted model's window app-side and pass it in, since the
-        # proxied container cannot probe a root path like llama.cpp's /props.
-        env.update(provider.prelaunch_model_context_env())
+        env.update(provider.prelaunch_model_env())
         return env
 
     @staticmethod

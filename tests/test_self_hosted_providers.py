@@ -57,6 +57,7 @@ class Spec:
         provider = SimpleNamespace(
             model=self.sample_model if model is _UNSET else model,
             model_context_tokens=model_context_tokens,
+            model_image_input=None,
         )
         setattr(provider, self.base_url_attr, base_url or self.default_base_url)
         setattr(provider, self.api_key_attr, api_key)
@@ -385,7 +386,7 @@ def test_prelaunch_env_injects_the_probed_window(spec: Spec) -> None:
         patch(_BASE_SETTINGS_PATH, return_value=spec.settings()),
         patch.object(spec.cls, "_probe_context_tokens", return_value=40960),
     ):
-        env = spec.cls().prelaunch_model_context_env()
+        env = spec.cls().prelaunch_model_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "40960"}
 
 
@@ -397,7 +398,7 @@ def test_prelaunch_env_forwards_the_operator_pin(spec: Spec) -> None:
         patch(_BASE_SETTINGS_PATH, return_value=spec.settings(model_context_tokens=1234)),
         patch.object(spec.cls, "_probe_context_tokens") as probe,
     ):
-        env = spec.cls().prelaunch_model_context_env()
+        env = spec.cls().prelaunch_model_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "1234"}
     probe.assert_not_called()
 
@@ -407,5 +408,5 @@ def test_prelaunch_env_is_empty_when_the_probe_fails(spec: Spec) -> None:
         patch(_BASE_SETTINGS_PATH, return_value=spec.settings()),
         patch.object(spec.cls, "_probe_context_tokens", return_value=None),
     ):
-        env = spec.cls().prelaunch_model_context_env()
+        env = spec.cls().prelaunch_model_env()
     assert env == {}

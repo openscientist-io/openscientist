@@ -23,6 +23,7 @@ def _settings(
             ollama_base_url=base_url,
             model=model,
             model_context_tokens=model_context_tokens,
+            model_image_input=None,
         )
     )
 
@@ -220,7 +221,7 @@ def test_prelaunch_env_injects_the_probed_window() -> None:
         patch("openscientist.providers.base.get_settings", return_value=s),
         patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=40960),
     ):
-        env = OllamaProvider().prelaunch_model_context_env()
+        env = OllamaProvider().prelaunch_model_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "40960"}
 
 
@@ -232,7 +233,7 @@ def test_prelaunch_env_forwards_the_operator_pin() -> None:
         patch("openscientist.providers.base.get_settings", return_value=s),
         patch.object(ollama_mod, "_probe_ollama_context_tokens") as probe,
     ):
-        env = OllamaProvider().prelaunch_model_context_env()
+        env = OllamaProvider().prelaunch_model_env()
     assert env == {"OPENSCIENTIST_MODEL_CONTEXT_TOKENS": "1234"}
     probe.assert_not_called()
 
@@ -246,5 +247,5 @@ def test_prelaunch_env_is_empty_when_the_probe_fails() -> None:
         patch("openscientist.providers.base.get_settings", return_value=s),
         patch.object(ollama_mod, "_probe_ollama_context_tokens", return_value=None),
     ):
-        env = OllamaProvider().prelaunch_model_context_env()
+        env = OllamaProvider().prelaunch_model_env()
     assert env == {}

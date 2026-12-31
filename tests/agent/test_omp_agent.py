@@ -50,6 +50,7 @@ class _CatalogProvider(_Provider):
             base_url="http://127.0.0.1:9/v1",
             model_id="claude-omp-test",
             context_window=context_window,
+            image_input=False,
             api_key=None,
         )
 
