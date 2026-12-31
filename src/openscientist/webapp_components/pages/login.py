@@ -20,6 +20,7 @@ from openscientist.settings import get_settings
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     OPENSCIENTIST_THINKING_SVG,
+    render_page_title,
     render_project_resource_links,
 )
 
@@ -74,6 +75,7 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
     since it outlives an expired cookie.
     """
     ui.page_title("Login - OpenScientist")
+    render_page_title("Login")
     session_token = get_session_token()
     next_target = _next_target()
     if session_token:

@@ -19,6 +19,7 @@ from openscientist.webapp_components.components.badges import render_skill_name_
 from openscientist.webapp_components.components.common import (
     format_relative_time,
     get_category_color,
+    render_page_title,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
@@ -199,6 +200,7 @@ async def skills_page() -> None:
     """Skills list page."""
     ui.page_title("Skills - OpenScientist")
     render_navigator(active_page="skills")
+    render_page_title("Skills", visible=True)
     current_user_id = get_current_user_id()
     assert current_user_id is not None
     user_id = UUID(current_user_id)

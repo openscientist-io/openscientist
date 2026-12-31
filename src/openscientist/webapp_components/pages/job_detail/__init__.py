@@ -17,7 +17,10 @@ from openscientist.webapp_components.components.banners import (
     render_alert_banner,
     render_error_card,
 )
-from openscientist.webapp_components.components.common import render_not_found_state
+from openscientist.webapp_components.components.common import (
+    render_not_found_state,
+    render_page_title,
+)
 from openscientist.webapp_components.components.dialogs import (
     PreparedDialog,
     render_delete_dialog,
@@ -297,9 +300,11 @@ async def job_detail_page(job_id: str) -> None:
         _render_job_not_found()
         return
 
-    ui.page_title(f"{_job_page_title(context.job_info)} - OpenScientist")
+    title = _job_page_title(context.job_info)
+    ui.page_title(f"{title} - OpenScientist")
     add_prompt_head_html()
     render_navigator()
+    render_page_title(title)
 
     @ui.refreshable
     def render_notices() -> None:

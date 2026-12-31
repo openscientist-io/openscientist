@@ -11,7 +11,10 @@ from openscientist.auth.account import (
     AdministratorAccountError,
     delete_account,
 )
-from openscientist.webapp_components.components.common import render_dialog_actions
+from openscientist.webapp_components.components.common import (
+    render_dialog_actions,
+    render_page_title,
+)
 from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.navigation import render_navigator, sign_out
 from openscientist.webapp_components.utils import in_page_client
@@ -87,10 +90,10 @@ async def user_settings_page() -> None:
     """The settings page of the signed-in user."""
     ui.page_title("Settings - OpenScientist")
     render_navigator(active_page="settings")
+    render_page_title("Settings")
     user = app.storage.user
 
-    with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-4"):
-        ui.markdown("# Settings")
+    with ui.column().classes("w-full max-w-5xl mx-auto px-4 gap-4"):
         with ui.tabs().classes("w-full") as tabs:
             account_tab = ui.tab("Account", icon="person")
         with ui.tab_panels(tabs, value=account_tab).classes("w-full"):

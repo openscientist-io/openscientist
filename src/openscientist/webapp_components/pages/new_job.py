@@ -37,6 +37,7 @@ from openscientist.webapp_components.components.banners import (
     render_config_error_banner,
     render_pending_approval_notice,
 )
+from openscientist.webapp_components.components.common import render_page_title
 from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
@@ -605,6 +606,9 @@ async def _render_datasets_line(user_id: uuid.UUID) -> None:
         ui.button("View", on_click=view).props("flat dense no-caps color=primary")
 
 
+_TITLE = "Submit discovery job"
+
+
 @ui.page("/new")
 @require_auth
 async def new_job_page() -> None:
@@ -628,6 +632,7 @@ async def new_job_page() -> None:
     render_navigator(active_page="new", show_new_job=is_configured)
 
     if not user_can_start_jobs:
+        render_page_title(_TITLE)
         await render_pending_approval_notice(user_id)
         ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs")).props(
             "outline color=primary"
@@ -635,18 +640,15 @@ async def new_job_page() -> None:
         return
 
     if not is_configured:
+        render_page_title(_TITLE)
         render_config_error_banner(provider_name, config_errors, show_back_button=True)
         return
 
-    # The page height minus the header (4.5rem) and the page padding, so the card centres.
     with (
-        ui.column()
-        .classes("w-full items-center justify-center")
-        .style("min-height: calc(100vh - 6.5rem)"),
+        ui.column().classes("w-full items-center"),
         ui.card().classes("w-full max-w-2xl p-6 gap-4"),
     ):
-        ui.label("Submit Discovery Job").classes("text-h6")
-
+        render_page_title(_TITLE, visible=True)
         research_question = (
             ui.textarea(
                 label="Research Question",

@@ -23,6 +23,7 @@ from openscientist.knowledge_state_db import (
     job_page_snapshot,
 )
 from openscientist.prior_jobs import job_prior_job_rows
+from openscientist.webapp_components.components.common import render_page_title
 from openscientist.webapp_components.components.dialogs import PreparedDialog
 from openscientist.webapp_components.components.paged_table import TablePage
 from openscientist.webapp_components.pages.job_detail.prompt import attachment_row
@@ -165,7 +166,7 @@ async def load_prior_job_page(
 def _render_access_lost() -> None:
     """The page body once the caller can no longer view the job."""
     with ui.column().classes("w-full items-center mt-16 gap-4"):
-        ui.label("Access to this job has been revoked.").classes("text-h5")
+        render_page_title("Access to this job has been revoked.", visible=True)
         ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs"))
 
 

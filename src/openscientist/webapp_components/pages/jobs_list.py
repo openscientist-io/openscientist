@@ -36,6 +36,7 @@ from openscientist.webapp_components.components.banners import (
     render_pending_approval_notice,
 )
 from openscientist.webapp_components.components.common import (
+    render_page_title,
     render_permission_badge_slot,
     render_stat_badges,
 )
@@ -568,6 +569,7 @@ async def jobs_page() -> None:
     can_start_jobs = can_current_user_start_jobs()
 
     render_navigator(active_page="jobs", show_new_job=is_configured)
+    render_page_title("Jobs")
     ui.add_head_html(_JOBS_TABLE_STYLES)
     if not is_configured:
         render_config_error_banner(provider_name, config_errors)

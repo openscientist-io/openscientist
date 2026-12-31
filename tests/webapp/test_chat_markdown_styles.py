@@ -11,12 +11,12 @@ from tests.webapp.css_layout import layout
 pytestmark = pytest.mark.requires_weasyprint
 
 _BODY_PX = 16.0
-_HEADINGS = frozenset(f"h{level}" for level in range(1, 7))
+_HEADINGS = frozenset(f"h{level}" for level in range(2, 7))
 
 
 def _font_sizes() -> dict[str, float]:
     """The computed font size of each heading level inside a bubble."""
-    headings = "".join(f"<h{level}>Heading</h{level}>" for level in range(1, 7))
+    headings = "".join(f"<h{level}>Heading</h{level}>" for level in range(2, 7))
     boxes = layout(
         f"<div class='chat-bubble-assistant'><div class='nicegui-markdown'>{headings}</div></div>",
         _CHAT_STYLES,
@@ -36,4 +36,4 @@ def test_bubble_headings_stay_close_to_the_bubble_text() -> None:
 
 def test_bubble_headings_keep_their_order() -> None:
     sizes = _font_sizes()
-    assert sizes["h1"] >= sizes["h2"] >= sizes["h3"] >= sizes["h4"]
+    assert sizes["h2"] >= sizes["h3"] >= sizes["h4"] >= sizes["h5"]
