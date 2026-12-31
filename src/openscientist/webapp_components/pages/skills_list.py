@@ -200,7 +200,7 @@ async def skills_page() -> None:
     """Skills list page."""
     ui.page_title("Skills - OpenScientist")
     render_navigator(active_page="skills")
-    render_page_title("Skills")
+    render_page_title("Skills", visible=True)
     current_user_id = get_current_user_id()
     assert current_user_id is not None
     user_id = UUID(current_user_id)

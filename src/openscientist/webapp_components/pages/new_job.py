@@ -606,6 +606,9 @@ async def _render_datasets_line(user_id: uuid.UUID) -> None:
         ui.button("View", on_click=view).props("flat dense no-caps color=primary")
 
 
+_TITLE = "Submit discovery job"
+
+
 @ui.page("/new")
 @require_auth
 async def new_job_page() -> None:
@@ -627,9 +630,9 @@ async def new_job_page() -> None:
     max_file_size_mb = admin.max_file_size_mb
     iteration_cap = admin.max_iterations
     render_navigator(active_page="new", show_new_job=is_configured)
-    render_page_title("New job")
 
     if not user_can_start_jobs:
+        render_page_title(_TITLE)
         await render_pending_approval_notice(user_id)
         ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs")).props(
             "outline color=primary"
@@ -637,6 +640,7 @@ async def new_job_page() -> None:
         return
 
     if not is_configured:
+        render_page_title(_TITLE)
         render_config_error_banner(provider_name, config_errors, show_back_button=True)
         return
 
@@ -644,6 +648,7 @@ async def new_job_page() -> None:
         ui.column().classes("w-full items-center"),
         ui.card().classes("w-full max-w-2xl p-6 gap-4"),
     ):
+        render_page_title(_TITLE, visible=True)
         research_question = (
             ui.textarea(
                 label="Research Question",

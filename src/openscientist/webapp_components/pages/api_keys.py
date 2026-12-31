@@ -478,12 +478,12 @@ async def api_keys_page() -> None:
     ui.page_title("API Keys - OpenScientist")
     is_admin = is_current_user_admin()
     render_navigator(active_page="api-keys")
-    render_page_title("API keys")
 
     user_id = get_current_user_id()
     assert user_id is not None
 
     with ui.column().classes("w-full max-w-5xl mx-auto px-4 gap-6"):
+        render_page_title("API keys", visible=True)
         ui.markdown(_api_keys_intro(is_admin))
 
         with ui.row().classes("w-full items-center gap-2 text-sm text-gray-600"):

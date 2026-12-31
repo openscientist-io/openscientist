@@ -148,7 +148,7 @@ async def datasets_page() -> None:
     """The datasets the signed-in user has access to."""
     ui.page_title("Datasets - OpenScientist")
     render_navigator(active_page="datasets")
-    render_page_title("Datasets")
+    render_page_title("Datasets", visible=True)
     with ui.column().classes("w-full"):
         datasets = granted_datasets_table(_signed_in_user())
     # NiceGUI sends an async page once it returns, so loading here puts the

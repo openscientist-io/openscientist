@@ -172,7 +172,7 @@ Fields and the buttons acting on them sit in `render_field_row()` from `openscie
 
 ### Page Titles
 
-Every page has exactly one `h1`, which screen readers use to tell what the page is. Render it with `render_page_title(title)` from `openscientist.webapp_components.components.common`, right after `render_navigator`. Only screen readers get it, because the highlighted navigation entry or the open tab already names the page, so never repeat that name in a visible heading. A page about one item, such as a skill or a dataset, shows its name with `render_page_title(name, visible=True)`, and so does a page that only reports an error. A job page already shows its question in full, so its title is for screen readers only.
+Every page has exactly one `h1`, which screen readers use to tell what the page is. Render it with `render_page_title(title, visible=True)` from `openscientist.webapp_components.components.common`. Leave `visible` out on a page with tabs, where the open tab names the content and a title above it would only repeat the navigation, so that only screen readers get the title. A page about one item, such as a skill or a dataset, has the item's name as its title.
 
 ### Dialog Titles
 
