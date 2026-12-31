@@ -21,7 +21,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from nicegui import background_tasks, events, storage, ui
+from nicegui import ElementFilter, background_tasks, events, storage, ui
 from nicegui.client import Client
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -207,7 +207,11 @@ async def test_the_jobs_list_share_dialog_opens_with_its_share_list(
     client, _ = await served_page(dialog_world["token"], jobs_page, lambda client: None)
     snaps = _open_snapshots(monkeypatch)
 
-    await _fire_table_event(_owned_table(client), "shareJob", dialog_world["shared_job"], client)
+    ticked = {"added": True, "rows": [{"job_id": dialog_world["shared_job"]}], "keys": []}
+    await _fire_table_event(_owned_table(client), "selection", ticked, client)
+    with client:
+        [button] = ElementFilter(kind=ui.button, marker="share-job")
+    await _fire_click(button, client, monkeypatch)
 
     assert len(snaps) == 1, f"expected one opened dialog, saw {len(snaps)}"
     snap = snaps[0]
@@ -231,7 +235,11 @@ async def test_the_jobs_list_delete_dialog_opens_with_its_content(
     client, _ = await served_page(dialog_world["token"], jobs_page, lambda client: None)
     snaps = _open_snapshots(monkeypatch)
 
-    await _fire_table_event(_owned_table(client), "deleteJob", dialog_world["shared_job"], client)
+    ticked = {"added": True, "rows": [{"job_id": dialog_world["shared_job"]}], "keys": []}
+    await _fire_table_event(_owned_table(client), "selection", ticked, client)
+    with client:
+        [button] = ElementFilter(kind=ui.button, marker="delete-jobs")
+    await _fire_click(button, client, monkeypatch)
 
     assert len(snaps) == 1, f"expected one opened dialog, saw {len(snaps)}"
     snap = snaps[0]

@@ -4,7 +4,7 @@ so a long list never reaches the browser whole, with the search box above it."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Literal
@@ -14,6 +14,7 @@ from nicegui.events import GenericEventArguments
 
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
+    CountedAction,
     render_empty_state,
     render_field_row,
     render_table_search,
@@ -123,6 +124,57 @@ EmptyState = str | Callable[[], None]
 """The message shown, or the renderer of what is shown, while a table has no rows at all."""
 
 
+class TickedAction(CountedAction):
+    """A button acting on the ticked rows of the ``PagedTable`` it is given to
+    as one of its ``ticked_actions``.
+
+    ``on_click`` hears the keys of the ticked rows ``applies`` accepts, which
+    are the rows the badge counts. The browser chose those keys, so the action
+    checks the caller's rights on each. An action with ``unless_one`` takes a
+    single row and is otherwise disabled with that text as its tooltip. With
+    ``always_enabled`` it also runs on no row."""
+
+    def __init__(
+        self,
+        marker: str,
+        icon: str,
+        color: str,
+        tooltip: str,
+        on_click: Callable[[list[str]], Awaitable[None] | None],
+        *,
+        applies: Callable[[Mapping[str, object]], bool] | None = None,
+        unless_one: str | None = None,
+        always_enabled: bool = False,
+    ) -> None:
+        super().__init__(marker, icon, color, tooltip, lambda: on_click(list(self._keys)))
+        self._name = tooltip
+        self._applies = applies
+        self._unless_one = unless_one
+        self._always_enabled = always_enabled
+        self.show_ticked({})
+
+    def show_ticked(self, rows: Mapping[str, Mapping[str, object]]) -> None:
+        """Act on ``rows``, the ticked rows by key, from now on."""
+        self._keys = [
+            key for key, row in rows.items() if self._applies is None or self._applies(row)
+        ]
+        if self._unless_one is not None:
+            if len(self._keys) != 1:
+                self._keys = []
+            self.rename(self._name if self._keys else self._unless_one)
+        self.show(len(self._keys), always_enabled=self._always_enabled)
+
+
+def _add_selection_slots(table: ui.table, name_field: str) -> None:
+    """Quasar's own tick boxes, with a name for screen readers."""
+    checkbox = """
+        <q-checkbox :dense="props.dense" :color="props.color" :model-value="props.selected"
+            @update:model-value="value => props.selected = value" :aria-label="{name}" />
+    """
+    table.add_slot("header-selection", checkbox.format(name="'Select every row on this page'"))
+    table.add_slot("body-selection", checkbox.format(name=f"'Select ' + props.row.{name_field}"))
+
+
 class PagedTable:
     """A ``ui.table`` showing the page ``load`` returns for the text in the
     search box above it.
@@ -139,8 +191,13 @@ class PagedTable:
     hears the empty string. ``marker`` marks the table, its search box with
     ``-search``, its empty state with ``-empty`` and its error banner with
     ``-load-error`` appended.
-    ``setup`` adds the slots and event handlers to the table. With
-    ``selection`` the ticked rows stay ticked across pages. ``beside_search``
+    ``setup`` adds the slots and event handlers to the table.
+
+    With ``selection`` the ticked rows stay ticked across pages and loads, each
+    tick box named after the row's ``row_name`` field, by default the first
+    column's, and ``ticked_actions`` hear every change of them. ``existing``
+    returns which of the given keys still exist, so a ticked row that went away
+    while another page was shown no longer counts. ``beside_search``
     moves next to the search box. With ``sort`` the table starts in that
     order, and a click on the header of a column marked ``sortable`` reorders
     every page by it. The search box starts with the text ``search``, and
@@ -159,6 +216,9 @@ class PagedTable:
         setup: Callable[[ui.table], None] | None = None,
         dense: bool = False,
         selection: Literal["single", "multiple"] | None = None,
+        row_name: str | None = None,
+        ticked_actions: Sequence[TickedAction] = (),
+        existing: Callable[[list[str]], Awaitable[Collection[str]]] | None = None,
         beside_search: ui.element | None = None,
         sort: TableSort | None = None,
         search: str = "",
@@ -166,6 +226,9 @@ class PagedTable:
     ) -> None:
         self._load = load
         self._on_search = on_search
+        self._row_key = row_key
+        self._ticked_actions = ticked_actions
+        self._existing = existing
         self._sort = sort
         self._sortable = {column["name"] for column in columns if column.get("sortable")}
         self._page = 1
@@ -201,6 +264,8 @@ class PagedTable:
             self._table.props("dense")
         if selection is not None:
             self._table.set_selection(selection)
+            self._table.on_select(self._show_ticked)
+            _add_selection_slots(self._table, row_name or columns[0]["field"])
         if setup is not None:
             setup(self._table)
         self._table.on("request", self._on_request, args=["pagination"])
@@ -258,6 +323,35 @@ class PagedTable:
     def clear_selection(self) -> None:
         """Untick every row."""
         self._table.selected = []
+        self._show_ticked()
+
+    def _key(self, row: Mapping[str, object]) -> str:
+        return str(row[self._row_key])
+
+    def _show_ticked(self) -> None:
+        ticked = {self._key(row): row for row in self._table.selected}
+        for action in self._ticked_actions:
+            action.show_ticked(ticked)
+
+    async def _gone(self, rows: Sequence[dict[str, Any]]) -> set[str]:
+        """The keys of the ticked rows that no longer exist, given the ``rows``
+        of the page just loaded."""
+        away = {self._key(row) for row in self._table.selected} - {self._key(row) for row in rows}
+        if self._existing is None or not away:
+            return set()
+        return away - set(await self._existing(list(away)))
+
+    def _refresh_ticked(self, rows: Sequence[dict[str, Any]], gone: Collection[str]) -> None:
+        """Take the ticked rows' state from the loaded ``rows`` and untick those ``gone``."""
+        loaded = {self._key(row): row for row in rows}
+        ticked = [
+            loaded.get(self._key(row), row)
+            for row in self._table.selected
+            if self._key(row) not in gone
+        ]
+        if ticked != self._table.selected:
+            self._table.selected = ticked
+            self._show_ticked()
 
     def _restore_pagination(self) -> None:
         """Put back the loaded page over the initial pagination Quasar emits on mount."""
@@ -294,6 +388,7 @@ class PagedTable:
                 and loaded.unsearched_total is None
             ):
                 unfiltered = await self._load("", 0, 1)
+            gone = set() if loaded is None else await self._gone(loaded.rows)
         except Exception:
             logger.exception("Error loading a page of the %s table", self._table.row_key)
             if load == self._loads:
@@ -308,6 +403,7 @@ class PagedTable:
         self._page, self._rows_per_page, self._total = page, rows_per_page, loaded.total
         if loaded.rows != self._table.rows:
             self._table.rows = loaded.rows
+        self._refresh_ticked(loaded.rows, gone)
         pagination = self._pagination(page, loaded.total)
         if pagination != self._table.pagination:
             self._table.pagination = pagination

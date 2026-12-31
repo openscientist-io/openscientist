@@ -47,7 +47,7 @@ from openscientist.webapp_components.pages.admin import (
     render_users_panel,
     show_assign_dialog,
 )
-from openscientist.webapp_components.pages.api_keys import _show_key_created_dialog
+from openscientist.webapp_components.pages.api_keys import _show_key_created_dialog, api_keys_page
 from openscientist.webapp_components.pages.datasets_list import dataset_detail_page
 from openscientist.webapp_components.pages.datasets_panel import (
     _open_catalog_dialog,
@@ -241,16 +241,14 @@ async def _ntfy_topic(world: _World) -> None:
     _render_ntfy_topic_details("topic")
 
 
-_ENDED = "['completed', 'failed', 'cancelled'].includes(props.row.status)"
-
 _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = [
     (
         "jobs",
         lambda world: jobs_page(),
         {
             "menu": "Open navigation menu",
-            "share": "'Share job'",
-            "delete": f"{_ENDED} ? 'Delete job' : 'End or delete job'",
+            "share": "Tick exactly one job to share it",
+            "delete": "Delete the ticked jobs",
         },
     ),
     (
@@ -302,6 +300,7 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
             ),
         },
     ),
+    ("API keys", lambda world: api_keys_page(), {"block": "Revoke the ticked active keys"}),
     ("admin users", lambda world: render_users_panel(), {}),
     ("orphaned jobs", lambda world: render_orphaned_jobs_panel(), {"person_add": "'Assign'"}),
     ("assign dialog", lambda world: show_assign_dialog(world.job), {"person_add": "'Assign'"}),

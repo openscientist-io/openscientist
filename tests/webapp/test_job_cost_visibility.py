@@ -6,7 +6,7 @@ import pytest
 from openscientist.database.models import Job
 from openscientist.job.types import JobInfo
 from openscientist.webapp_components.pages.job_detail.timeline import _stats_badges
-from openscientist.webapp_components.pages.jobs_list import _ListedJob, _owned_rows
+from openscientist.webapp_components.pages.jobs_list import _job_cells, _ListedJob
 
 
 @pytest.mark.parametrize("status,field", [("queued", "queue_reason"), ("completed", "stop_note")])
@@ -36,6 +36,6 @@ def test_hidden_owned_rows_omit_cost_data() -> None:
         created_at=datetime.now(UTC),
         is_public=False,
     )
-    rows = _owned_rows([job], {}, {job.id: 12.0}, show_costs=False, standings={})
-    assert "cost" not in rows[0]
-    assert "$" not in str(rows[0])
+    cells = _job_cells(job, {}, {job.id: 12.0}, False, {})
+    assert "cost" not in cells
+    assert "$" not in str(cells)

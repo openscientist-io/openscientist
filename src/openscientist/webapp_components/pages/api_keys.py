@@ -1,13 +1,14 @@
 """API Keys management page."""
 
 import logging
-from collections.abc import Awaitable, Callable
-from functools import partial
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
 from nicegui import ui
-from sqlalchemy import ColumnElement, Select, func, select, union
+from sqlalchemy import ColumnElement, Select, String, func, select, union
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from openscientist.api.auth import generate_api_key_secret, hash_secret
@@ -18,6 +19,7 @@ from openscientist.database.rls import set_current_user
 from openscientist.database.search import contains
 from openscientist.database.session import get_admin_session, get_session_ctx
 from openscientist.webapp_components.components.common import (
+    counted,
     empty_on_open,
     format_relative_time,
     name_icon_button,
@@ -25,12 +27,17 @@ from openscientist.webapp_components.components.common import (
     render_search_action,
     render_search_actions,
 )
-from openscientist.webapp_components.components.dialogs import render_dialog_title
+from openscientist.webapp_components.components.dialogs import (
+    notify_outcome,
+    open_confirm_dialog,
+    render_dialog_title,
+)
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
     TableSort,
+    TickedAction,
     shown_from,
 )
 from openscientist.webapp_components.utils import in_page_client
@@ -45,21 +52,6 @@ _STATUS_SLOT = r"""
     <q-badge :color="props.row.status_color" outline>
         {{ props.row.status }}
     </q-badge>
-</q-td>
-"""
-
-_ACTIONS_SLOT = r"""
-<q-td :props="props">
-    <q-btn
-        v-if="props.row.is_active"
-        flat
-        dense
-        color="negative"
-        icon="delete"
-        label="Revoke"
-        @click="$parent.$emit('revoke', props.row)"
-    />
-    <span v-else class="text-grey">-</span>
 </q-td>
 """
 
@@ -112,32 +104,29 @@ def _api_key_columns(is_admin: bool) -> list[dict[str, Any]]:
                 **shown_from("tablet"),
             },
             {"name": "status", "label": "Status", "field": "status", "align": "center"},
-            {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
         ]
     )
     return columns
 
 
-def _user_display(user: User | None) -> tuple[str, str]:
-    """Build user display labels for admin table rows."""
+def _user_display(user: User | None) -> str:
+    """The user's name with their email, whichever exist."""
     if not user:
-        return "", ""
+        return ""
     if user.name and user.email:
-        return f"{user.name} ({user.email})", user.name
-    return user.name or user.email, user.name or ""
+        return f"{user.name} ({user.email})"
+    return user.name or user.email
 
 
 def _api_key_rows(api_keys: list[APIKey]) -> list[dict[str, Any]]:
     """Serialize API keys for table rows."""
     rows: list[dict[str, Any]] = []
     for api_key in api_keys:
-        user_label, user_name = _user_display(api_key.user)
         rows.append(
             {
                 "id": str(api_key.id),
                 "name": api_key.name,
-                "user": user_label,
-                "user_name": user_name,
+                "user": _user_display(api_key.user),
                 "created_at": format_relative_time(api_key.created_at),
                 "last_used_at": format_relative_time(api_key.last_used_at)
                 if api_key.last_used_at
@@ -199,10 +188,19 @@ async def _create_key_for_user(user_id: str, key_name: str) -> str:
     return full_key
 
 
+async def _still_allowed(user_id: str, is_admin: bool) -> bool:
+    """Whether the caller is still signed in as ``user_id``, and as an admin with ``is_admin``."""
+    caller = await revalidate_session()
+    return (
+        caller is not None
+        and caller["user_id"] == user_id
+        and (not is_admin or bool(caller["is_admin"]))
+    )
+
+
 async def _revoke_key(api_key_id: str, requester_id: str, is_admin: bool) -> bool:
     """Revoke API key by id, enforcing ownership for non-admin users."""
-    caller = await revalidate_session()
-    if caller is None or caller["user_id"] != requester_id or (is_admin and not caller["is_admin"]):
+    if not await _still_allowed(requester_id, is_admin):
         return False
     key_uuid = UUID(api_key_id)
     requester_uuid = UUID(requester_id)
@@ -265,6 +263,34 @@ _KEY_SORT_KEYS: dict[str, ColumnElement[Any]] = {
 _NEWEST_FIRST = TableSort("created_at", descending=True)
 
 
+@asynccontextmanager
+async def _keys_session(owner: UUID | None) -> AsyncIterator[AsyncSession]:
+    """A session reading the keys of ``owner``, or of every user when None."""
+    if owner is None:
+        async with get_admin_session() as session:
+            yield session
+    else:
+        async with get_session_ctx() as session:
+            await set_current_user(session, owner)
+            yield session
+
+
+async def _active_keys(key_ids: list[str], user_id: str, is_admin: bool) -> list[APIKey]:
+    """The active keys among ``key_ids``, which the browser names, that the
+    caller may revoke, by name."""
+    if not await _still_allowed(user_id, is_admin):
+        return []
+    owner = None if is_admin else UUID(user_id)
+    async with _keys_session(owner) as session:
+        found = await session.scalars(
+            _api_keys_query("", owner)
+            .where(APIKey.is_active, APIKey.id.cast(String).in_(key_ids))
+            .options(selectinload(APIKey.user))
+            .order_by(func.lower(APIKey.name), APIKey.id)
+        )
+        return list(found)
+
+
 async def _api_key_page(
     user_id: str,
     is_admin: bool,
@@ -276,8 +302,7 @@ async def _api_key_page(
 ) -> TablePage | None:
     """One page of the keys the caller sees in the order ``sort``, or None
     once the caller's session or admin role ended."""
-    caller = await revalidate_session()
-    if caller is None or caller["user_id"] != user_id or (is_admin and not caller["is_admin"]):
+    if not await _still_allowed(user_id, is_admin):
         return None
     expression = _KEY_SORT_KEYS[sort.column]
     order = expression.desc() if sort.descending else expression.asc()
@@ -289,25 +314,14 @@ async def _api_key_page(
         .offset(offset)
         .limit(limit)
     )
-    if owner is None:
-        async with get_admin_session() as session:
-            total = await count_rows(session, listed)
-            api_keys = list(await session.scalars(paged))
-    else:
-        async with get_session_ctx() as session:
-            await set_current_user(session, owner)
-            total = await count_rows(session, listed)
-            api_keys = list(await session.scalars(paged))
+    async with _keys_session(owner) as session:
+        total = await count_rows(session, listed)
+        api_keys = list(await session.scalars(paged))
     return TablePage(_api_key_rows(api_keys), total)
 
 
-def _setup_api_keys_table(
-    table: ui.table, on_revoke: Callable[[dict[str, Any]], Awaitable[None]]
-) -> None:
-    """Add the status badge and the revoke button to ``table``."""
+def _add_status_slot(table: ui.table) -> None:
     table.add_slot("body-cell-status", _STATUS_SLOT)
-    table.add_slot("body-cell-actions", _ACTIONS_SLOT)
-    table.on("revoke", lambda event: on_revoke(event.args))
 
 
 async def _show_key_created_dialog(full_key: str) -> None:
@@ -340,55 +354,45 @@ async def _show_key_created_dialog(full_key: str) -> None:
     dialog.open()
 
 
-def _open_revoke_dialog(
-    *,
-    api_key_id: str,
-    api_key_name: str,
-    owner_name: str,
-    is_admin: bool,
-    on_revoked: Callable[[], Awaitable[None]],
+async def _open_revoke_dialog(
+    key_ids: list[str], user_id: str, is_admin: bool, on_revoked: Callable[[], Awaitable[None]]
 ) -> None:
-    """Open confirmation dialog for key revocation."""
+    """Ask before revoking the keys among ``key_ids`` the caller may revoke."""
+    keys = await _active_keys(key_ids, user_id, is_admin)
+    if not keys:
+        await on_revoked()
+        return
+    names = {str(key.id): key.name for key in keys}
+    count = counted(len(keys), "API key")
 
     @in_page_client
-    async def do_revoke() -> None:
-        try:
-            requester_id = get_current_user_id()
-            if not requester_id:
-                ui.notify("You must be signed in to revoke API keys", type="negative")
-                dialog.close()
-                return
-            success = await _revoke_key(api_key_id, requester_id, is_admin)
-            if not success:
-                ui.notify("API key not found", type="negative")
-                dialog.close()
-                return
-            ui.notify("API key revoked", type="positive")
-            dialog.close()
-            await on_revoked()
-        except Exception as exc:
-            logger.error("Failed to revoke API key: %s", exc, exc_info=True)
-            ui.notify("Failed to revoke key. Please try again.", type="negative")
-
-    with ui.dialog() as dialog, ui.card().classes("w-96"):
-        render_dialog_title(dialog, "Revoke API Key").classes("text-lg font-bold mb-2")
-        if is_admin and owner_name:
-            ui.label(
-                f'Are you sure you want to revoke the key "{api_key_name}" owned by {owner_name}?'
-            ).classes("mb-2")
-        else:
-            ui.label(f'Are you sure you want to revoke the key "{api_key_name}"?').classes("mb-2")
-        ui.label(
-            "This action cannot be undone. Any applications using this key "
-            "will no longer be able to authenticate."
-        ).classes("text-sm text-gray-600 mb-4")
-        render_dialog_actions(
-            on_confirm=do_revoke,
-            on_cancel=dialog.close,
-            confirm_label="Revoke",
-            confirm_props="color=negative",
+    async def revoke() -> None:
+        stayed = []
+        for key_id, name in names.items():
+            try:
+                revoked = await _revoke_key(key_id, user_id, is_admin)
+            except Exception:
+                logger.exception("Failed to revoke API key %s", key_id)
+                revoked = False
+            if not revoked:
+                stayed.append(name)
+        done = len(names) - len(stayed)
+        notify_outcome(
+            f"Revoked {counted(done, 'API key')}" if done else "", "Could not revoke", stayed
         )
-    dialog.open()
+        await on_revoked()
+
+    open_confirm_dialog(
+        title="Revoke API key" if len(keys) == 1 else "Revoke API keys",
+        question="Revoke this API key?" if len(keys) == 1 else f"Revoke these {count}?",
+        items=[
+            f"{key.name}, owned by {key.user.name or key.user.email}" if is_admin else key.name
+            for key in keys
+        ],
+        detail="Applications using a revoked key can no longer sign in. This cannot be undone.",
+        confirm_label=f"Revoke {count}",
+        run=revoke,
+    )
 
 
 def _api_keys_intro(is_admin: bool) -> str:
@@ -493,7 +497,23 @@ async def api_keys_page() -> None:
             ).classes("m-0")
 
         create_dialog = _create_key_dialog(user_id, lambda: keys.show_first_page())
+
+        async def keys_changed() -> None:
+            keys.clear_selection()
+            await keys.reload()
+
+        async def revoke_ticked(ticked: list[str]) -> None:
+            await _open_revoke_dialog(ticked, user_id, is_admin, keys_changed)
+
         with render_search_actions() as actions:
+            revoke_button = TickedAction(
+                "revoke-keys",
+                "block",
+                "negative",
+                "Revoke the ticked active keys",
+                revoke_ticked,
+                applies=lambda row: bool(row["is_active"]),
+            )
             render_search_action(
                 "open-create-key", "add", "primary", "Create an API key", create_dialog.open
             )
@@ -508,15 +528,6 @@ async def api_keys_page() -> None:
                 sort=keys.sort or _NEWEST_FIRST,
             )
 
-        async def handle_revoke(row: dict[str, Any]) -> None:
-            _open_revoke_dialog(
-                api_key_id=row["id"],
-                api_key_name=row["name"],
-                owner_name=row.get("user_name", ""),
-                is_admin=is_admin,
-                on_revoked=keys.reload,
-            )
-
         keys = PagedTable(
             load_page,
             columns=_api_key_columns(is_admin),
@@ -524,7 +535,10 @@ async def api_keys_page() -> None:
             search_placeholder=_search_placeholder(is_admin),
             empty="No API keys yet. Create one to get started.",
             error_message="Failed to load API keys. Check server logs.",
-            setup=partial(_setup_api_keys_table, on_revoke=handle_revoke),
+            setup=_add_status_slot,
+            dense=True,
+            selection="multiple",
+            ticked_actions=[revoke_button],
             sort=_NEWEST_FIRST,
             beside_search=actions,
         )
