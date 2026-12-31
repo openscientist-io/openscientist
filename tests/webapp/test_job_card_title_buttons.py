@@ -21,7 +21,6 @@ from openscientist import web_app
 from openscientist.database.models import Job, Session, User
 from openscientist.job.types import JobStatus
 from openscientist.webapp_components.pages.job_detail import job_detail_page
-from openscientist.webapp_components.pages.job_detail.prompt import _PROMPT_CSS
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
 
@@ -60,7 +59,6 @@ _TAILWIND_SHIM = """
 .self-start { align-self: flex-start; }
 .border-l-4 { border-left: 4px solid #10b981; }
 .rounded { border-radius: 4px; }
-.os-prompt-collapsed { max-height: 12rem; overflow: hidden; }
 </style>
 """
 
@@ -144,7 +142,7 @@ def _title_row(card: ui.card) -> ui.row:
 
 def _prompt_body(client: Client) -> ui.element:
     with client:
-        return next(e for e in client.elements.values() if "os-prompt-body" in e.classes)
+        return next(e for e in client.elements.values() if "prompt-body" in e._markers)
 
 
 def _label_of(row: ui.row) -> ui.label:
@@ -217,7 +215,7 @@ async def test_the_prompt_body_spans_the_card_at_every_width(
         + _prompt_block(client, prompt_label)
         + "</div>"
     )
-    boxes = layout(fragment, _PROMPT_CSS, _TAILWIND_SHIM, quasar=True, page_width=page_width)
+    boxes = layout(fragment, _TAILWIND_SHIM, quasar=True, page_width=page_width)
     title_box = box_by_id(boxes, "title")
     buttons_box = box_by_id(boxes, "buttons")
     body_box = box_by_id(boxes, "body")
@@ -239,7 +237,7 @@ def _prompt_label(client: Client) -> ui.label:
     return next(
         e
         for e in client.elements.values()
-        if isinstance(e, ui.label) and "os-prompt-question" in e.classes
+        if isinstance(e, ui.label) and "prompt-question" in e._markers
     )
 
 
@@ -247,7 +245,7 @@ def _prompt_block(client: Client, question: ui.label) -> str:
     """The question body as the browser lays it out, so the layout engine sees
     the card's real classes and content."""
     with client:
-        body = next(e for e in client.elements.values() if "os-prompt-body" in e.classes)
+        body = next(e for e in client.elements.values() if "prompt-body" in e._markers)
         column = _parent(client, body)
         parts = [
             f'<div id="body" class="{" ".join(body.classes)}">'

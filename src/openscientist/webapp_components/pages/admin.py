@@ -1140,7 +1140,7 @@ _CONTAINER_LINES_SLOT = r"""
     <div class="row items-center q-gutter-x-sm">
       <q-badge :color="c.status_color" :label="c.status" class="px-2 py-1" />
       <span v-if="c.uptime" class="text-xs text-grey-7">{{ c.uptime }}</span>
-      <div v-if="c.memory" style="width: 100px">
+      <div v-if="c.memory" class="w-25">
         <q-linear-progress :value="c.memory.fill" size="8px" :color="c.memory.colour" />
         <div class="text-xs text-grey-6">{{ c.memory.label }}</div>
       </div>

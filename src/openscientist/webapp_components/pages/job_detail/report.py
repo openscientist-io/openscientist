@@ -150,7 +150,7 @@ def _report_frame() -> ui.element:
     return (
         ui.element("iframe")
         .props('frameborder="0"')
-        .style("width: 100%; height: 80vh; border: 1px solid #ddd; border-radius: 8px;")
+        .classes("w-full h-[80vh] border border-[#ddd] rounded-lg")
     )
 
 

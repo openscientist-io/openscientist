@@ -178,8 +178,7 @@ async def render_usage_panel(page_user_id: str) -> None:
                 with grid:
                     charts[histogram.key] = (
                         ui.echart(options)
-                        .classes("w-full")
-                        .style("height: 22rem")
+                        .classes("w-full h-88")
                         .props(f'data-histogram="{histogram.key}"')
                     )
             else:

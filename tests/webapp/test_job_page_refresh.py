@@ -284,7 +284,7 @@ def _shown_actions(card: ui.expansion) -> list[str]:
     return [
         child.text
         for child in actions.descendants()
-        if isinstance(child, ui.label) and "os-action-title" in child.classes
+        if isinstance(child, ui.label) and "action-title" in child._markers
     ]
 
 
@@ -392,7 +392,7 @@ async def test_an_idle_tick_reads_snapshot_and_visibility_without_updates(
     wire_recorder: list[WireMessage],
 ) -> None:
     """An unchanged job reads its snapshot and cost policy without sending updates."""
-    from openscientist.admin_settings import costs_visible
+    from openscientist.admin_settings import cost_view
 
     job = running_job
     client = await _build(served_page, job)
@@ -404,7 +404,7 @@ async def test_an_idle_tick_reads_snapshot_and_visibility_without_updates(
     assert job_manager is not None
     with _Statements() as baseline:
         await _page_snapshot(job["job_id"], job["owner_id"], job_manager.jobs_dir / job["job_id"])
-        await costs_visible(False)
+        await cost_view(False)
     with _Statements() as tick:
         sent = await _tick(client, timer, wire_recorder)
     assert not sent, f"an idle tick put {len(sent)} updates on the wire"

@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openscientist.admin_settings import CostView
 from openscientist.agent.base import AgentConfig
 from openscientist.database.models import User
 from openscientist.database.models.job import Job as JobModel
@@ -513,7 +514,7 @@ class TestStatsBadgesHypotheses:
             llm_model="m",
             stop_note="Job cost limit of $5.00 reached: the job has spent $5.00.",
         )
-        badges = _stats_badges(job, lit_count=0)
+        badges = _stats_badges(job, lit_count=0, costs=CostView(job=True))
         badge = next((b for b in badges if b[0] == "Stopped early"), None)
         assert badge is not None
         assert badge[1] == "Job cost limit of $5.00 reached: the job has spent $5.00."
@@ -642,10 +643,10 @@ class TestAnalysisLogMetadata:
 
     def test_search_pubmed_metadata_includes_query_and_result_count(self) -> None:
         from openscientist.webapp_components.pages.job_detail.analysis_log import (
-            _analysis_log_meta_lines,
+            _action_fields,
         )
 
-        lines = _analysis_log_meta_lines(
+        fields = _action_fields(
             {
                 "action": "search_pubmed",
                 "query": "hypothermia metabolomics",
@@ -653,18 +654,14 @@ class TestAnalysisLogMetadata:
             }
         )
 
-        assert [line.text for line in lines] == [
-            'Query: "hypothermia metabolomics"',
-            "Papers found: 7",
-        ]
-        assert all(line.italic is False for line in lines)
+        assert fields == [("Query", "hypothermia metabolomics"), ("Papers found", "7")]
 
-    def test_hypothesis_metadata_marks_statement_as_italic(self) -> None:
+    def test_hypothesis_metadata_names_each_field(self) -> None:
         from openscientist.webapp_components.pages.job_detail.analysis_log import (
-            _analysis_log_meta_lines,
+            _action_fields,
         )
 
-        lines = _analysis_log_meta_lines(
+        fields = _action_fields(
             {
                 "action": "update_hypothesis",
                 "statement": "Cold exposure shifts the metabolome.",
@@ -673,23 +670,22 @@ class TestAnalysisLogMetadata:
             }
         )
 
-        assert [line.text for line in lines] == [
-            "Cold exposure shifts the metabolome.",
-            "Status: supported",
-            "Observed in the treated cohort.",
+        assert fields == [
+            ("Statement", "Cold exposure shifts the metabolome."),
+            ("Status", "supported"),
+            ("Result", "Observed in the treated cohort."),
         ]
-        assert [line.italic for line in lines] == [True, False, False]
 
     def test_execute_code_duration_shows_once_in_the_row(self) -> None:
         from openscientist.webapp_components.pages.job_detail.analysis_log import (
-            _action_facts,
-            _analysis_log_meta_lines,
+            _action_fields,
+            _action_times,
         )
 
         entry = {"action": "execute_code", "execution_time": 3.5}
 
-        assert _action_facts(entry) == "3.5s"
-        assert _analysis_log_meta_lines(entry) == []
+        assert _action_times(entry) == (None, "3.5s")
+        assert _action_fields(entry) == []
 
 
 # ---------------------------------------------------------------------------

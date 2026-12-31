@@ -5,7 +5,7 @@ from uuid import UUID
 
 from nicegui import ui
 
-from openscientist.admin_settings import costs_visible, hide_cost_amounts
+from openscientist.admin_settings import cost_view
 from openscientist.auth import is_current_user_admin
 from openscientist.database.models import JobChatMessage
 from openscientist.database.rls import set_current_user
@@ -35,26 +35,6 @@ _PAGE_SIZE = 50
 
 _CHAT_STYLES = """
 <style>
-    .chat-bubble-user {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        border-radius: 18px 18px 4px 18px;
-        padding: 12px 16px;
-        color: white;
-        max-width: 85%;
-        margin-left: auto;
-        word-wrap: break-word;
-        box-shadow: 0 2px 8px rgba(102, 126, 234, 0.3);
-    }
-    .chat-bubble-assistant {
-        background: linear-gradient(135deg, #e0f2fe 0%, #cffafe 100%);
-        border-radius: 18px 18px 18px 4px;
-        padding: 12px 16px;
-        color: #0c4a6e;
-        max-width: 85%;
-        word-wrap: break-word;
-        box-shadow: 0 2px 8px rgba(14, 116, 144, 0.15);
-        border: 1px solid #a5f3fc;
-    }
     .chat-bubble-assistant .markdown-body {
         background: transparent !important;
     }
@@ -75,31 +55,6 @@ _CHAT_STYLES = """
     .chat-bubble-assistant .nicegui-markdown :is(h5, h6) { font-size: 0.875rem; }
     .chat-bubble-assistant .nicegui-markdown ul { padding-inline-start: 1.25rem; }
     .chat-bubble-assistant .nicegui-markdown ol { padding-inline-start: 1.5rem; }
-    .chat-container {
-        background: linear-gradient(180deg, #fafbfc 0%, #f0f2f5 100%);
-        border-radius: 12px;
-        border: 1px solid #e1e4e8;
-    }
-    .chat-input-container {
-        background: white;
-        border-radius: 24px;
-        border: 2px solid #e1e4e8;
-        transition: border-color 0.2s, box-shadow 0.2s;
-        min-height: 48px;
-    }
-    .chat-input-container:focus-within {
-        border-color: #667eea;
-        box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
-    }
-    .chat-input-row {
-        align-items: center !important;
-    }
-    .chat-send-btn {
-        width: 48px !important;
-        height: 48px !important;
-        min-width: 48px !important;
-        min-height: 48px !important;
-    }
 </style>
 """
 
@@ -137,7 +92,7 @@ _CHAT_HEADER_SVG = """
 
 
 _CHAT_AVATAR_HTML = """
-<div style="width: 32px; height: 32px; background: #e0f2fe; border-radius: 50%; padding: 4px; flex-shrink: 0;">
+<div class="size-8 shrink-0 rounded-full bg-[#e0f2fe] p-1">
     <svg viewBox="0 0 100 100" width="24" height="24" xmlns="http://www.w3.org/2000/svg">
         <path d="M22 18 Q50 18 50 40 Q50 60 78 60 Q78 82 50 82 Q22 82 22 60"
               fill="none" stroke="#0891b2" stroke-width="12" stroke-linecap="round"/>
@@ -248,10 +203,10 @@ class _ChatTabController:
         )
 
     def _render_shell(self) -> None:
-        with (
-            ui.column()
-            .classes("w-full max-w-4xl mx-auto chat-container p-4 flex flex-col flex-nowrap")
-            .style("height: calc(100vh - 280px); min-height: 500px;")
+        with ui.column().classes(
+            "w-full max-w-4xl mx-auto p-4 flex flex-col flex-nowrap "
+            "h-[calc(100vh-280px)] min-h-[500px] rounded-xl border border-[#e1e4e8] "
+            "bg-[linear-gradient(#fafbfc,#f0f2f5)]"
         ):
             with ui.row().classes("w-full items-center gap-3 mb-4 pb-2 border-b"):
                 ui.html(_CHAT_HEADER_SVG)
@@ -263,10 +218,8 @@ class _ChatTabController:
                 .props("flat dense")
                 .classes("text-indigo-600 normal-case self-center hidden")
             )
-            self.chat_scroll = (
-                ui.scroll_area()
-                .classes("w-full flex-grow px-2 chat-messages-scroll")
-                .style("min-height: 400px; max-height: calc(100vh - 350px);")
+            self.chat_scroll = ui.scroll_area().classes(
+                "w-full flex-grow px-2 min-h-[400px] max-h-[calc(100vh-350px)] chat-messages-scroll"
             )
             ui.run_javascript(_CHAT_SCROLL_OBSERVER_SCRIPT)
 
@@ -291,14 +244,23 @@ class _ChatTabController:
         if role == "user":
             with (
                 ui.row().classes("w-full justify-end mb-3") as bubble,
-                ui.element("div").classes("chat-bubble-user"),
+                ui.element("div").classes(
+                    "chat-bubble-user ml-auto max-w-[85%] px-4 py-3 break-words text-white "
+                    "rounded-[18px] rounded-br-sm bg-[linear-gradient(135deg,#667eea,#764ba2)] "
+                    "shadow-[0_2px_8px_rgba(102,126,234,0.3)]"
+                ),
             ):
                 ui.label(content).classes("text-sm")
             return bubble
 
         with ui.row().classes("items-start gap-2 mb-3") as bubble:
             ui.html(_CHAT_AVATAR_HTML)
-            with ui.element("div").classes("chat-bubble-assistant"):
+            with ui.element("div").classes(
+                "chat-bubble-assistant max-w-[85%] px-4 py-3 break-words text-[#0c4a6e] "
+                "rounded-[18px] rounded-bl-sm border border-[#a5f3fc] "
+                "bg-[linear-gradient(135deg,#e0f2fe,#cffafe)] "
+                "shadow-[0_2px_8px_rgba(14,116,144,0.15)]"
+            ):
                 render_agent_markdown(content).classes("text-sm")
         return bubble
 
@@ -606,10 +568,9 @@ class _ChatTabController:
                 self._return_unsent_message(message, bubble, self.chat_input, self.chat_scroll)
                 self._play_sound("sound-error")
                 refusal_message = str(exc)
-                if isinstance(exc, BudgetExceededError) and not await costs_visible(
-                    is_current_user_admin()
-                ):
-                    refusal_message = hide_cost_amounts(refusal_message) or "Budget limit reached."
+                if isinstance(exc, BudgetExceededError):
+                    costs = await cost_view(is_current_user_admin())
+                    refusal_message = costs.redact(refusal_message)
                 ui.notify(refusal_message, type="negative")
         except Exception as exc:
             logger.error("Chat error: %s", exc, exc_info=True)
@@ -634,8 +595,13 @@ class _ChatTabController:
         await self._send_message()
 
     def _render_input_area(self) -> None:
-        with ui.row().classes("w-full max-w-3xl mx-auto gap-3 mt-4 chat-input-row"):
-            with ui.element("div").classes("flex-grow chat-input-container flex items-center px-4"):
+        with ui.row().classes("w-full max-w-3xl mx-auto gap-3 mt-4 items-center"):
+            with ui.element("div").classes(
+                "flex-grow flex items-center px-4 min-h-12 rounded-3xl border-2 border-[#e1e4e8] "
+                "bg-white transition-[border-color,box-shadow] duration-200 ease-[ease] "
+                "focus-within:border-[#667eea] "
+                "focus-within:shadow-[0_0_0_3px_rgba(102,126,234,0.1)]"
+            ):
                 self.chat_input = (
                     ui.textarea(placeholder="Ask about your research...")
                     .classes("flex-grow")
@@ -645,7 +611,7 @@ class _ChatTabController:
             self.send_btn = (
                 ui.button(icon="send")
                 .props('round color=indigo size=md aria-label="Send message"')
-                .classes("shadow-lg chat-send-btn")
+                .classes("shadow-lg size-12 min-w-12 min-h-12")
             )
 
         self.send_btn.on_click(self._send_message)

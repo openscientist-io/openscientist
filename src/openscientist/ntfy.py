@@ -13,7 +13,7 @@ from uuid import UUID
 import httpx
 from sqlalchemy import select
 
-from openscientist.admin_settings import costs_visible, hide_cost_amounts
+from openscientist.admin_settings import cost_view
 from openscientist.database.models import Administrator, User
 from openscientist.database.session import thread_safe_admin_session
 from openscientist.settings import get_settings
@@ -158,7 +158,10 @@ async def notify_job_started(topic: str, job_id: str, title: str, base_url: str)
 
 
 async def _notification_message(topic: str, message: str | None) -> str | None:
-    if message is None or await costs_visible(False):
+    if message is None:
+        return None
+    redacted = (await cost_view(is_admin=False)).redact(message)
+    if redacted == message:
         return message
     async with thread_safe_admin_session() as session:
         administrator = await session.scalar(
@@ -166,7 +169,7 @@ async def _notification_message(topic: str, message: str | None) -> str | None:
             .join(User, User.id == Administrator.user_id)
             .where(User.ntfy_topic == topic)
         )
-    return message if administrator is not None else hide_cost_amounts(message)
+    return message if administrator is not None else redacted
 
 
 async def notify_job_completed(

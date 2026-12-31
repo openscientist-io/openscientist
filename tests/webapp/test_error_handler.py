@@ -46,6 +46,29 @@ class TestExtractErrorMessage:
         """Test that a cut or unusual API error body still gives a short message."""
         assert extract_error_message(f"API Error: 400 {body}").startswith("API Error: 400 {")
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "{} The report phase then failed with ValueError: no report",
+            'Report generation failed: API Error: 400 {{"error": {{"message": "{}"}}}}',
+        ],
+    )
+    def test_project_limit_is_shown_with_its_amounts(self, error: str) -> None:
+        """Test that a reached project limit is shown whole and alone."""
+        limit = (
+            "Project monthly spend limit of $50.00 reached: the project has spent $51.20, "
+            "with $0.30 more in model calls still running this calendar month (UTC)."
+        )
+        assert extract_error_message(error.format(limit)) == limit
+
+    def test_job_limit_before_a_later_failure(self) -> None:
+        """Test that a job's own limit, which spares the report, does not hide the failure."""
+        error = (
+            "Job cost limit of $5.00 reached: the job has spent $5.10. "
+            "The report phase then failed with ValueError: no report"
+        )
+        assert extract_error_message(error) == "Error: no report"
+
     def test_nested_json_text_field(self):
         """Test extraction from nested JSON text field."""
         error = '{"content": [{"text": "Error: File not found"}]}'

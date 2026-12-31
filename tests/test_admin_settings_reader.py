@@ -185,17 +185,17 @@ async def test_the_sync_form_runs_from_a_worker_thread(
 async def test_cost_visibility_follows_live_policy(
     web_login: None, no_floor: None, test_engine: AsyncEngine
 ) -> None:
-    from openscientist.admin_settings import costs_visible
+    from openscientist.admin_settings import CostView, cost_view
     from tests.admin_row import set_admin_settings_row
 
     try:
         await reset_admin_settings_row(test_engine)
-        assert await costs_visible(False)
+        assert await cost_view(False) == CostView(job=True)
         await set_admin_settings_row(test_engine, show_job_costs=False)
-        assert not await costs_visible(False)
-        assert await costs_visible(True)
+        assert await cost_view(False) == CostView()
+        assert await cost_view(True) == CostView(job=True, project=True)
         await set_admin_settings_row(test_engine, show_job_costs=True)
-        assert await costs_visible(False)
+        assert await cost_view(False) == CostView(job=True)
     finally:
         await reset_admin_settings_row(test_engine)
 
@@ -216,6 +216,22 @@ async def test_cost_visibility_follows_live_policy(
             "Project 24-hour spend limit of $10.00 reached: the project has spent $11.00.",
             "The project reached its 24-hour cost limit.",
         ),
+        (
+            "Project monthly spend limit of $5.00 reached: the project has spent $5.10, "
+            "with $0.30 more in model calls still running this calendar month (UTC). "
+            "The report phase then failed with ValueError: no report",
+            "The project reached its monthly cost limit. "
+            "The report phase then failed with ValueError: no report",
+        ),
+        (
+            'API Error: 400 {"message": "Project 24-hour spend limit of $5.00 reached: '
+            'the project has spent $5.10 in the last 24 hours."}',
+            'API Error: 400 {"message": "The project reached its 24-hour cost limit."}',
+        ),
+        (
+            "Project monthly spend limit of $5.00 reached: the project has sp\nTraceback",
+            "The project reached its monthly cost limit.\nTraceback",
+        ),
         ("The budget could not be checked.", "The budget could not be checked."),
         ("Samples cost $12.00.", "Samples cost $12.00."),
     ],
@@ -223,6 +239,17 @@ async def test_cost_visibility_follows_live_policy(
 def test_only_generated_budget_messages_hide_amounts(
     message: str | None, expected: str | None
 ) -> None:
-    from openscientist.admin_settings import hide_cost_amounts
+    from openscientist.admin_settings import CostView
 
-    assert hide_cost_amounts(message) == expected
+    assert CostView().redact(message) == expected
+
+
+def test_project_amounts_stay_hidden_where_job_amounts_show() -> None:
+    from openscientist.admin_settings import CostView
+
+    job = "Job cost limit of $12.00 reached: the job has spent $12.50."
+    project = "Project monthly spend limit of $100.00 reached: the project has spent $101.00."
+    assert CostView(job=True).redact(f"{job} {project}") == (
+        f"{job} The project reached its monthly cost limit."
+    )
+    assert CostView(job=True, project=True).redact(project) == project

@@ -277,7 +277,7 @@ _SENDER_SLOT = r"""
 
 _MESSAGE_SLOT = r"""
 <q-td :props="props" class="align-top" :class="{ 'opacity-70': !props.row.unread }">
-  <div style="white-space: pre-wrap; overflow-wrap: anywhere; min-width: 16rem">{{ props.value }}</div>
+  <div class="whitespace-pre-wrap wrap-anywhere min-w-64">{{ props.value }}</div>
 </q-td>
 """
 

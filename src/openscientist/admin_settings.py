@@ -1,8 +1,10 @@
 """The admin settings row, read at each use and seeded from the environment once."""
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime
+from typing import overload
 from uuid import UUID
 
 from sqlalchemy import text
@@ -156,20 +158,55 @@ def current_admin_settings_sync() -> AdminSettingsValues:
     return run_sync(current_admin_settings())
 
 
-async def costs_visible(is_admin: bool) -> bool:
-    """Whether this viewer may see monetary amounts."""
-    return is_admin or (await current_admin_settings()).show_job_costs
+def _limit_sentence(start: str) -> str:
+    """Matches a budget refusal from its start to its full stop, past the ones in amounts."""
+    return rf"{start} of \$.*?(?:\.(?!\d)|$)"
 
 
-def hide_cost_amounts(message: str | None) -> str | None:
-    """Render generated budget refusals without monetary amounts."""
-    if message is None:
-        return None
-    for prefix, public_message in (
-        ("Job cost limit of $", "The job reached its cost limit."),
-        ("Project monthly spend limit of $", "The project reached its monthly cost limit."),
-        ("Project 24-hour spend limit of $", "The project reached its 24-hour cost limit."),
-    ):
-        if message.startswith(prefix):
-            return public_message
-    return message
+_JOB_LIMIT = (_limit_sentence("Job cost limit"), "The job reached its cost limit.")
+_PROJECT_LIMITS = (
+    (
+        _limit_sentence("Project monthly spend limit"),
+        "The project reached its monthly cost limit.",
+    ),
+    (
+        _limit_sentence("Project 24-hour spend limit"),
+        "The project reached its 24-hour cost limit.",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class CostView:
+    """The monetary amounts one reader may see, none unless granted."""
+
+    job: bool = False
+    project: bool = False
+
+    @overload
+    def redact(self, message: str) -> str: ...
+
+    @overload
+    def redact(self, message: None) -> None: ...
+
+    @overload
+    def redact(self, message: str | None) -> str | None: ...
+
+    def redact(self, message: str | None) -> str | None:
+        """Reword the budget refusals in ``message`` whose amounts the reader may not see."""
+        if message is None:
+            return None
+        hidden = (() if self.job else (_JOB_LIMIT,)) + (() if self.project else _PROJECT_LIMITS)
+        for sentence, public_sentence in hidden:
+            message = re.sub(sentence, public_sentence, message, flags=re.MULTILINE)
+        return message
+
+
+NO_COSTS = CostView()
+
+
+async def cost_view(is_admin: bool) -> CostView:
+    """What this reader may see. Only administrators see what the project spent."""
+    if is_admin:
+        return CostView(job=True, project=True)
+    return CostView(job=(await current_admin_settings()).show_job_costs)

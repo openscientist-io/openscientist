@@ -4,6 +4,7 @@ row carries the full question so the cell's tooltip can show it."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TypedDict
@@ -19,11 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from openscientist import web_app
 from openscientist.database.models import Job, Session, User
 from openscientist.settings import clear_settings_cache
-from openscientist.webapp_components.pages.jobs_list import (
-    _JOBS_TABLE_STYLES,
-    _OWNED_COLUMNS,
-    jobs_page,
-)
+from openscientist.webapp_components.components.job_table import render_question_slot
+from openscientist.webapp_components.pages.jobs_list import _OWNED_COLUMNS, jobs_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage, tick_timers
 
@@ -41,6 +39,9 @@ _CONTENT_PAD = 32
 #: The engine lacks Tailwind and only matches the print medium, so what the
 #: columns' Tailwind classes do on a phone is stated outright.
 _PHONE_HIDING = r".max-md\:hidden, .max-lg\:hidden, .max-xl\:hidden { display: none; }"
+_WRAPPING = (
+    ".whitespace-normal { white-space: normal; } .wrap-anywhere { overflow-wrap: anywhere; }"
+)
 
 
 class _OwnerRow(TypedDict):
@@ -141,7 +142,7 @@ def test_the_table_fits_the_viewport_and_the_question_wraps(page_width: int) -> 
         + (_PHONE_HIDING if page_width == 390 else "")
         + "</style>"
     )
-    boxes = layout(fragment, _JOBS_TABLE_STYLES, shim, quasar=True, page_width=page_width)
+    boxes = layout(fragment, _WRAPPING, shim, quasar=True, page_width=page_width)
     table_box = box_by_id(boxes, "table")
     question_cell = box_by_id(boxes, "question-cell")
     container = box_by_id(boxes, "content")
@@ -187,7 +188,7 @@ def test_the_question_cell_aligns_left_and_breaks_a_long_word() -> None:
         f"{_PHONE_HIDING}"
         "</style>"
     )
-    boxes = layout(fragment, _JOBS_TABLE_STYLES, shim, quasar=True, page_width=390)
+    boxes = layout(fragment, _WRAPPING, shim, quasar=True, page_width=390)
     link = box_by_id(boxes, "question-link")
     assert link.style["text_align_all"] in ("start", "left")
     assert box_by_id(boxes, "table").width <= 390 - 2 * _CONTENT_PAD
@@ -235,7 +236,9 @@ def _cell(column: dict[str, str], row: dict[str, str]) -> str:
     if name == "job_id":
         content = '<span style="white-space:nowrap;display:inline-block;width:90px">abcd1234</span>'
     elif name == "question":
-        content = f'<a id="question-link" class="os-jobs-question">{row["question"]}</a>'
+        link = re.search(r'<a\s+class="([^"]+)"', render_question_slot())
+        assert link is not None
+        content = f'<a id="question-link" class="{link[1]}">{row["question"]}</a>'
     elif name == "status":
         content = f'<span style="white-space:nowrap">✓ {row["status"]}</span>'
     else:

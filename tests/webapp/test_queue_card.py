@@ -32,6 +32,7 @@ from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage, tick_timers
 
 _REASON = "Project monthly spend limit of $100.00 reached: the project has spent $120.00."
+_SHOWN_REASON = "The project reached its monthly cost limit."
 
 
 @dataclass(frozen=True)
@@ -170,9 +171,9 @@ async def test_a_budget_held_job_page_keeps_its_reason_badge_and_explains_the_ho
     client, _ = await served_page(
         line.owner_token, lambda: job_detail_page(line.owned), lambda c: None
     )
-    assert f"Waiting on: {_REASON}" in _labels(client)
+    assert f"Waiting on: {_SHOWN_REASON}" in _labels(client)
     lines = _card_lines(client)
-    assert lines[1] == f"The queue waits on a budget limit. {_REASON}"
+    assert lines[1] == f"The queue waits on a budget limit. {_SHOWN_REASON}"
 
 
 @pytest.mark.asyncio
@@ -311,7 +312,7 @@ async def test_the_card_follows_the_queue_and_leaves_once_the_job_starts(
     await _set_reason(test_engine, line.ahead)
     with client:
         await tick()
-    assert _card_lines(client)[1] == f"The queue waits on a budget limit. {_REASON}"
+    assert _card_lines(client)[1] == f"The queue waits on a budget limit. {_SHOWN_REASON}"
 
     await _set_status(test_engine, line.owned, "running")
     with client:

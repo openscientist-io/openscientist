@@ -216,3 +216,39 @@ async def test_an_api_error_shows_the_message_of_its_body(
     )
     assert f"API Error: {status} {shown}" in labels
     assert title in labels
+
+
+_DAILY_LIMIT = (
+    "Project 24-hour spend limit of $5.00 reached: "
+    "the project has spent $5.10 in the last 24 hours."
+)
+_HIDDEN_DAILY_LIMIT = "The project reached its 24-hour cost limit."
+_HIDDEN_LIMIT = "The project reached its monthly cost limit."
+_REFUSED_CALL = (
+    'API Error: 400 {{"type": "error", "error": {{"type": "invalid_request_error", '
+    '"code": "budget_exceeded", "message": "{}"}}}}'
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "limit"),
+    [
+        (f"Report generation failed: {_REFUSED_CALL.format(_HIDDEN_LIMIT)}", _HIDDEN_LIMIT),
+        (f"Report generation failed: {_REFUSED_CALL.format(_DAILY_LIMIT)}", _HIDDEN_DAILY_LIMIT),
+        (
+            f"{_DAILY_LIMIT} The report phase then failed with ValueError: no report",
+            _HIDDEN_DAILY_LIMIT,
+        ),
+        (f"{_HIDDEN_LIMIT} The report phase then failed with ValueError: no report", _HIDDEN_LIMIT),
+    ],
+)
+async def test_a_reached_project_limit_asks_to_raise_it(
+    labels_of: LabelsOf, error: str, limit: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    assert limit in labels
+    assert "Contact your administrator to increase the budget limits" in labels
+    assert "Start a new job with fewer iterations once there is budget" in labels
+    assert _NEW_JOB not in labels
+    assert _NEEDS_ADMIN in labels

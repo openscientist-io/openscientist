@@ -349,24 +349,21 @@ class TestInlineBadgeMarkup:
     def test_pubmed_badge_html_keeps_inline_layout(self):
         badge_html = _get_pubmed_badge_html("12345678")
 
-        assert 'class="pubmed-badge"' in badge_html
-        assert "display:inline-flex" in badge_html
-        assert "white-space:nowrap" in badge_html
-        assert "display:inline !important" in badge_html
+        assert 'class="pubmed-badge ' in badge_html
+        assert "inline-flex" in badge_html
+        assert "whitespace-nowrap" in badge_html
 
     def test_job_id_badge_html_keeps_inline_layout(self):
         badge_html = _get_job_id_badge_html("12345678-1234-1234-1234-1234567890ab")
 
-        assert 'class="job-id-badge"' in badge_html
-        assert "display:inline-flex" in badge_html
-        assert "white-space:nowrap" in badge_html
-        assert "display:inline !important" in badge_html
+        assert "inline-flex" in badge_html
+        assert "whitespace-nowrap" in badge_html
 
     def test_job_id_slot_keeps_icon_inline(self):
         template = render_job_id_slot()
 
-        assert "display:inline-flex" in template
-        assert "display:inline !important" in template
+        assert "inline-flex" in template
+        assert "whitespace-nowrap" in template
 
 
 class TestBadgeStylesRegisteredOnceAtBootstrap:
@@ -375,21 +372,20 @@ class TestBadgeStylesRegisteredOnceAtBootstrap:
     (register_badge_head_html, called from web_app._configure_host_app) --
     never from per-render code, no matter how many badges get rendered."""
 
-    def test_register_badge_head_html_registers_both_style_blocks(self):
-        """Both badge style blocks land in the shared head HTML every page receives."""
+    def test_register_badge_head_html_registers_handlers_and_link_styles(self):
+        """The click handlers and table link CSS land in the shared head HTML every page receives."""
         from nicegui.client import Client
 
         before = Client.shared_head_html
         register_badge_head_html()
         added = Client.shared_head_html[len(before) :]
 
-        # The PubMed badge CSS and its click handler script
         assert ".pubmed-badge" in added
         assert "window._pubmedClickHandlerAdded" in added
-        # The job ID badge CSS and its click handler script
-        assert ".job-id-badge" in added
+        assert "[data-job-id]" in added
         assert "window._jobIdClickHandlerAdded" in added
-        assert added.count("<style>") == 2
+        assert ".os-table-link:focus-visible" in added
+        assert added.count("<style>") == 1
 
     def test_rendering_many_badges_never_touches_add_head_html(self):
         from nicegui.client import Client

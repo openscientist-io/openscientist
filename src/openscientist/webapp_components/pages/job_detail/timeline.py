@@ -7,7 +7,7 @@ from typing import Any
 from nicegui import ui
 from nicegui.functions.refreshable import refreshable
 
-from openscientist.admin_settings import costs_visible, hide_cost_amounts
+from openscientist.admin_settings import NO_COSTS, CostView, cost_view
 from openscientist.agent.factory import agent_class_for_provider_id
 from openscientist.auth import is_current_user_admin
 from openscientist.budget import format_spend
@@ -19,7 +19,6 @@ from openscientist.webapp_components.components.common import (
     render_thinking_status,
 )
 from openscientist.webapp_components.components.job_table import render_job_action_buttons
-from openscientist.webapp_components.pages.job_detail.analysis_log import ACTION_STYLES
 from openscientist.webapp_components.pages.job_detail.common import (
     _derive_progress_from_ks,
     _JobDetailContext,
@@ -86,20 +85,16 @@ def _stats_badges(
     lit_count: int,
     hyp_count: int = 0,
     spend: float | None = None,
-    show_costs: bool = True,
+    costs: CostView = NO_COSTS,
 ) -> list[tuple[str, str | int, str]]:
     status_color = STATUS_COLORS.get(latest_job.status, "grey-8")
     badges: list[tuple[str, str | int, str]] = [
         ("Status", latest_job.status.value.replace("_", " "), status_color)
     ]
-    queue_reason = getattr(latest_job, "queue_reason", None)
-    if not show_costs:
-        queue_reason = hide_cost_amounts(queue_reason)
+    queue_reason = costs.redact(getattr(latest_job, "queue_reason", None))
     if latest_job.status == JobStatus.QUEUED and queue_reason:
         badges.append(("Waiting on", queue_reason, "orange"))
-    stop_note = getattr(latest_job, "stop_note", None)
-    if not show_costs:
-        stop_note = hide_cost_amounts(stop_note)
+    stop_note = costs.redact(getattr(latest_job, "stop_note", None))
     if latest_job.status == JobStatus.COMPLETED and stop_note:
         badges.append(("Stopped early", stop_note, "orange"))
     if latest_job.status in FINISH_EARLY_STATUSES and latest_job.stop_request:
@@ -131,7 +126,7 @@ def _stats_badges(
     model_name = _format_model_name(getattr(latest_job, "llm_model", None))
     if model_name:
         badges.append(("Model", model_name, "cyan"))
-    if show_costs and spend is not None:
+    if costs.job and spend is not None:
         badges.append(("Spend", format_spend(spend), "green"))
     return badges
 
@@ -163,7 +158,7 @@ def _render_job_stats_content(context: _JobDetailContext) -> None:
             lit_count,
             hyp_count,
             context.spend if context.direct_access else None,
-            context.show_costs,
+            context.costs,
         )
     )
     run_environment = run_environment_text(latest_job.version_info)
@@ -231,15 +226,15 @@ def _stats_model(
     latest_job: JobInfo,
     latest_ks: dict[str, Any] | None,
     spend: float | None,
-    show_costs: bool = True,
+    costs: CostView = NO_COSTS,
 ) -> _StatsModel:
     """The stats card's rendered values, compared across ticks so the card
     refreshes when a badge or the status line would actually change."""
     lit_count = len(latest_ks.get("literature", [])) if latest_ks else 0
     hyp_count = len(latest_ks.get("hypotheses", [])) if latest_ks else 0
-    return tuple(
-        _stats_badges(latest_job, lit_count, hyp_count, spend, show_costs)
-    ), _status_line_for(latest_job, latest_ks)
+    return tuple(_stats_badges(latest_job, lit_count, hyp_count, spend, costs)), _status_line_for(
+        latest_job, latest_ks
+    )
 
 
 def _reload_required_statuses() -> list[JobStatus]:
@@ -282,14 +277,14 @@ def _handle_access_lost_during_poll(
 async def _refresh_cost_visibility(
     context: _JobDetailContext, render_job_stats: refreshable[[], None]
 ) -> None:
-    show_costs = await costs_visible(is_current_user_admin())
-    if show_costs != context.show_costs:
-        context.show_costs = show_costs
+    costs = await cost_view(is_current_user_admin())
+    if costs != context.costs:
+        context.costs = costs
         context.state["stats_model"] = _stats_model(
             context.job_info,
             context.ks_data,
             context.spend if context.direct_access else None,
-            show_costs,
+            costs,
         )
         render_job_stats.refresh()
         if refresh_notices := context.state.get("refresh_notices"):
@@ -341,7 +336,7 @@ async def _check_and_refresh(
         latest_job,
         latest_ks,
         context.spend if context.direct_access else None,
-        context.show_costs,
+        context.costs,
     )
     if stats_model != context.state["stats_model"]:
         context.state["stats_model"] = stats_model
@@ -353,7 +348,6 @@ async def _check_and_refresh(
 
 async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]:
     ui.add_head_html(ITERATION_STYLES)
-    ui.add_head_html(ACTION_STYLES)
 
     @ui.refreshable
     def render_job_stats() -> None:

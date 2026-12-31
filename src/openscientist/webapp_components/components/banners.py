@@ -70,8 +70,9 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
                 ui.label("Error Message:").classes("text-sm font-bold mt-3 text-gray-800")
                 with ui.element("div").classes("w-full overflow-hidden"):
                     ui.label(error_info["extracted_error"]).classes(
-                        "text-sm bg-white p-3 rounded border border-red-200 text-gray-700"
-                    ).style("word-break: break-word; overflow-wrap: break-word;")
+                        "text-sm bg-white p-3 rounded border border-red-200 text-gray-700 "
+                        "wrap-anywhere"
+                    )
 
         with (
             ui.expansion("Technical Details", icon="code").classes(
@@ -99,8 +100,9 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
 
             with ui.element("div").classes("w-full overflow-x-auto"):
                 render_code(error_info["raw"], language="text").classes(
-                    "text-xs max-h-[300px] overflow-y-auto p-2 bg-gray-50 rounded"
-                ).style("word-break: break-word; white-space: pre-wrap; max-width: 100%;")
+                    "text-xs max-h-[300px] overflow-y-auto p-2 bg-gray-50 rounded "
+                    "whitespace-pre-wrap"
+                )
 
             # The job directory is agent-writable, so the hint only shows when
             # a real (not a linked) log file is there.
