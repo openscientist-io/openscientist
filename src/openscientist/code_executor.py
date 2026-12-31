@@ -362,7 +362,8 @@ def _pymol_hook(
     pymol.invocation.options.no_quit = 1
     # With PyMOL already running, pymol.finish_launching() does nothing instead of
     # waiting forever for a window.
-    importlib.import_module("pymol2").SingletonPyMOL().start()
+    session = importlib.import_module("pymol2").SingletonPyMOL()
+    session.start()
 
     # cmd.png, cmd.save and the png command all end in this function.
     native = pymol._cmd
@@ -388,6 +389,7 @@ def _pymol_hook(
         yield
     finally:
         native.png = original_png
+        session.stop()
 
 
 def execute_code(
