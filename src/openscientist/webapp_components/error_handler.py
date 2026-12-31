@@ -22,6 +22,8 @@ _API_ERROR_BODY_PATTERN = r"(API Error: \d{3}) (?={)"
 _RESULT_PATTERN = r'"result"\s*:\s*"([^"]+)"'
 _CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
 _RATE_LIMIT_PATTERN = r"rate[ _-]limit"
+# As budget.py words it, or hide_cost_amounts for a reader who may not see costs
+_PROJECT_LIMIT_PATTERN = r"project (?:monthly|24-hour) spend limit|the project reached its (?:monthly|24-hour) cost limit"
 _REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
 _COMMON_ERROR_INDICATORS = [
     "does not exist",
@@ -49,6 +51,12 @@ def _extract_text_field_error(raw_error: str) -> str | None:
             return str(match)
 
     return None
+
+
+def _extract_project_limit(raw_error: str) -> str | None:
+    """Extract the sentence naming the project spend limit that was reached."""
+    limit = re.search(rf"(?:{_PROJECT_LIMIT_PATTERN}).*?\.(?!\d)", raw_error, re.IGNORECASE)
+    return limit.group(0) if limit else None
 
 
 def _extract_api_error_body(raw_error: str) -> str | None:
@@ -123,7 +131,8 @@ def extract_error_message(raw_error: str) -> str:
         return "Unknown error"
 
     return (
-        _extract_text_field_error(raw_error)
+        _extract_project_limit(raw_error)
+        or _extract_text_field_error(raw_error)
         or _extract_api_error_body(raw_error)
         or _extract_direct_error(raw_error)
         or _extract_result_field_error(raw_error)
@@ -164,7 +173,7 @@ def categorize_error(error_msg: str) -> str:
             return CATEGORY_CONFIGURATION
 
     # Provider errors: API keys, quotas, billing
-    if re.search(_REFUSED_CALL_PATTERN, error_lower):
+    if re.search(f"{_REFUSED_CALL_PATTERN}|{_PROJECT_LIMIT_PATTERN}", error_lower):
         return CATEGORY_PROVIDER
     provider_patterns = [
         "quota",
@@ -261,7 +270,7 @@ def _configuration_steps(error_lower: str) -> list[str]:
 
 def _provider_steps(error_lower: str) -> list[str]:
     """Get actionable steps for cloud provider errors."""
-    if "budget" in error_lower or "quota" in error_lower:
+    if re.search(f"budget|quota|{_PROJECT_LIMIT_PATTERN}", error_lower):
         return [
             "Contact your administrator to increase the budget limits",
             "Start a new job with fewer iterations once there is budget",
