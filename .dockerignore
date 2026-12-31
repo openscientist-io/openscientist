@@ -44,6 +44,9 @@ notes/
 .DS_Store
 Thumbs.db
 
+# Built in the image
+src/openscientist/drawings/drawings.zip
+
 # Testing
 .pytest_cache/
 .coverage

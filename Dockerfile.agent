@@ -12,6 +12,12 @@
 #   openscientist.type=agent
 
 ARG BASE_IMAGE=openscientist-base:latest
+# The drawings of report diagrams, fetched at pinned commits. The agent and the
+# web image each carry them, since both render reports.
+FROM ${BASE_IMAGE} AS drawings
+COPY src/openscientist/drawings/ src/openscientist/drawings/
+RUN python -m openscientist.drawings.build
+
 FROM ${BASE_IMAGE}
 
 # The firewall entrypoint sets nftables rules, then drops privileges
@@ -34,6 +40,7 @@ WORKDIR /app
 # Copy project files (README.md required by pyproject.toml readme field)
 COPY pyproject.toml README.md uv.lock ./
 COPY src/ ./src/
+COPY --from=drawings /app/src/openscientist/drawings/drawings.zip src/openscientist/drawings/
 
 # Install dependencies including claude-agent-sdk and openai-codex (both listed
 # in pyproject.toml). openai-codex brings the codex binary it is pinned to.
