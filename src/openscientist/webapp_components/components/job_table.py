@@ -168,7 +168,7 @@ def render_question_slot() -> str:
     return r"""
         <q-td :props="props">
             <a
-                class="os-jobs-question os-table-link"
+                class="os-table-link line-clamp-3 whitespace-normal wrap-anywhere text-inherit no-underline"
                 :href="'/job/' + props.row.job_id"
             >
                 {{ props.row.question }}

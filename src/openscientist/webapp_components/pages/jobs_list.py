@@ -67,21 +67,6 @@ logger = logging.getLogger(__name__)
 
 _QUESTION_CHARS = 500
 
-_JOBS_TABLE_STYLES = """
-<style>
-.os-jobs-question {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  color: inherit;
-  text-decoration: none;
-}
-</style>
-"""
-
 _JOB_ID_COLUMN = {
     "name": "job_id",
     "label": "Job ID",
@@ -532,7 +517,6 @@ async def jobs_page() -> None:
 
     render_navigator(active_page="jobs", show_new_job=is_configured)
     render_page_title("Jobs")
-    ui.add_head_html(_JOBS_TABLE_STYLES)
     if not is_configured:
         render_config_error_banner(provider_name, config_errors)
     if not can_start_jobs:
