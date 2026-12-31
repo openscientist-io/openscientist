@@ -702,7 +702,7 @@ class TestJobEndpoints:
         assert data["status"] == "pending"
         assert data["current_iteration"] == 0
         assert data["max_iterations"] == 5
-        assert data["stop_note"] == "Project monthly spend limit of $100.00 reached."
+        assert data["stop_note"] == "The project reached its monthly cost limit."
 
     @pytest.mark.asyncio
     async def test_get_nonexistent_job_returns_404(

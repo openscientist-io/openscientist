@@ -177,7 +177,7 @@ class _RefusingJobManager:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("visible", [False, True])
-async def test_a_refused_job_names_its_limit_amount_only_where_costs_are_shown(
+async def test_a_refused_job_names_its_project_limit_without_the_amount(
     database: Forwarder,
     test_engine: AsyncEngine,
     signed_in_job_user: tuple[User, str],
@@ -209,7 +209,7 @@ async def test_a_refused_job_names_its_limit_amount_only_where_costs_are_shown(
         await reset_admin_settings_row(test_engine)
     notices = [str(data) for _target, kind, data in client.outbox.messages if kind == "notify"]
     assert any("monthly" in notice for notice in notices)
-    assert any("$50.00" in notice for notice in notices) is visible
+    assert not any("$" in notice for notice in notices)
 
 
 @pytest.mark.asyncio

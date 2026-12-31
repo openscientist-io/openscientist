@@ -222,6 +222,7 @@ _DAILY_LIMIT = (
     "Project 24-hour spend limit of $5.00 reached: "
     "the project has spent $5.10 in the last 24 hours."
 )
+_HIDDEN_DAILY_LIMIT = "The project reached its 24-hour cost limit."
 _HIDDEN_LIMIT = "The project reached its monthly cost limit."
 _REFUSED_CALL = (
     'API Error: 400 {{"type": "error", "error": {{"type": "invalid_request_error", '
@@ -234,8 +235,11 @@ _REFUSED_CALL = (
     ("error", "limit"),
     [
         (f"Report generation failed: {_REFUSED_CALL.format(_HIDDEN_LIMIT)}", _HIDDEN_LIMIT),
-        (f"Report generation failed: {_REFUSED_CALL.format(_DAILY_LIMIT)}", _DAILY_LIMIT),
-        (f"{_DAILY_LIMIT} The report phase then failed with ValueError: no report", _DAILY_LIMIT),
+        (f"Report generation failed: {_REFUSED_CALL.format(_DAILY_LIMIT)}", _HIDDEN_DAILY_LIMIT),
+        (
+            f"{_DAILY_LIMIT} The report phase then failed with ValueError: no report",
+            _HIDDEN_DAILY_LIMIT,
+        ),
         (f"{_HIDDEN_LIMIT} The report phase then failed with ValueError: no report", _HIDDEN_LIMIT),
     ],
 )

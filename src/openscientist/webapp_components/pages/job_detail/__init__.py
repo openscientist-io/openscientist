@@ -8,7 +8,7 @@ from uuid import UUID
 from nicegui import ui
 from sqlalchemy import select
 
-from openscientist.admin_settings import costs_visible, hide_cost_amounts
+from openscientist.admin_settings import cost_view
 from openscientist.auth import get_current_user_id, is_current_user_admin, require_auth
 from openscientist.database.models.job import Job as JobModel
 from openscientist.job.repository import get_job, get_share_permission
@@ -190,7 +190,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
     probe = await _page_snapshot(job_id, user_id, job_dir)
     snapshot = probe[1] if probe is not None else None
     spend = snapshot.job.spend if snapshot is not None else 0.0
-    show_costs = await costs_visible(is_current_user_admin())
+    costs = await cost_view(is_current_user_admin())
     dialogs = _create_page_dialogs(job_id, job_manager, user_id, is_owner)
 
     return _JobDetailContext(
@@ -207,10 +207,10 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
         ks_load_error=ks_load_error,
         spend=spend,
         direct_access=direct_access,
-        show_costs=show_costs,
+        costs=costs,
         state=_initial_job_state(
             job_info,
-            _stats_model(job_info, ks_data, spend if direct_access else None, show_costs),
+            _stats_model(job_info, ks_data, spend if direct_access else None, costs),
             snapshot,
         ),
         share_dialog=dialogs.share,
@@ -234,10 +234,9 @@ def _render_ks_loading_notice(ks_load_error: str) -> None:
 def _render_job_status_notices(context: _JobDetailContext) -> None:
     job_info = context.job_info
     if job_info.status == JobStatus.FAILED and job_info.error:
-        error = job_info.error if context.show_costs else hide_cost_amounts(job_info.error)
-        if error:
-            error_info = get_user_friendly_error(error)
-            render_error_card(error_info, replace(job_info, error=error), context.job_dir)
+        error = context.costs.redact(job_info.error)
+        error_info = get_user_friendly_error(error)
+        render_error_card(error_info, replace(job_info, error=error), context.job_dir)
     _render_report_regeneration_notices(context)
     if context.job_info.status == JobStatus.CANCELLED:
         _render_cancelled_notice(context.job_info)

@@ -74,7 +74,7 @@ async def test_http_budget_gate(limit, spent, test_engine, placeholder_for, visi
             assert body["error"]["type"] == "invalid_request_error"
             assert body["error"]["code"] == "budget_exceeded"
             assert "limit" in body["error"]["message"]
-            assert ("$" in body["error"]["message"]) is visible
+            assert ("$" in body["error"]["message"]) is (visible and limit == "max_job_cost_usd")
 
 
 class TestWebsocketBudget:

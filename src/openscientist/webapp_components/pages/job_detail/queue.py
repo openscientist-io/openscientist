@@ -83,7 +83,7 @@ async def queue_card(context: _JobDetailContext) -> QueueCard | None:
         settings = await fetch_notification_settings(context.user_id)
         notifications_on = settings is not None and settings[0]
     return QueueCard(
-        hold=queue_hold(standing, context.show_costs),
+        hold=queue_hold(standing, context.costs),
         busy=standing.busy,
         slots=standing.slots,
         wait=None if standing.wait is None else standing.wait.figure,

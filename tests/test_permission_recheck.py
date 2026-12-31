@@ -21,7 +21,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.admin.approvals import approve_users
-from openscientist.admin_settings import current_admin_settings
+from openscientist.admin_settings import CostView, current_admin_settings
 from openscientist.auth import middleware
 from openscientist.database.models import (
     Administrator,
@@ -610,7 +610,7 @@ def _poll_context(
         job_manager=None,
         ks_data=None,
         action_counts={},
-        show_costs=True,
+        costs=CostView(job=True),
         state={
             "status": JobStatus.AWAITING_FEEDBACK,
             "stats_model": None,

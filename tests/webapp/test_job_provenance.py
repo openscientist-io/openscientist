@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from openscientist.admin_settings import CostView
 from openscientist.database.models import Job
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.run_environment import run_environment_text
@@ -88,7 +89,7 @@ def test_the_job_page_shows_the_run_environment() -> None:
         owner_name=None,
         spend=0.0,
         direct_access=False,
-        show_costs=True,
+        costs=CostView(job=True),
         action_counts={},
     )
     with (

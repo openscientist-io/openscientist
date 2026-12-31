@@ -239,7 +239,7 @@ class TestDiscoveryBudgetGate:
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] is not None
-        assert "Project monthly spend limit" in row["stop_note"]
+        assert row["stop_note"] == "The project reached its monthly cost limit."
 
     async def test_a_project_24h_stops_a_later_iteration(
         self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
@@ -252,7 +252,7 @@ class TestDiscoveryBudgetGate:
         assert executor.run_iteration.await_count == 1
         row = await _row(run)
         assert row["stop_note"] is not None
-        assert "Project 24-hour spend limit" in row["stop_note"]
+        assert row["stop_note"] == "The project reached its 24-hour cost limit."
 
     async def test_a_coinvestigate_resume_flows_into_the_next_iteration_check(
         self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
@@ -273,7 +273,7 @@ class TestDiscoveryBudgetGate:
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] is not None
-        assert "Project monthly spend limit" in row["stop_note"]
+        assert row["stop_note"] == "The project reached its monthly cost limit."
 
     async def test_the_check_window_exhausts_and_the_job_stops_with_the_note(
         self,
@@ -474,7 +474,9 @@ class TestDiscoveryBudgetGate:
         row = await _row(run)
         assert row["status"] == "failed"
         assert row["error"] is not None
-        assert row["error"].startswith("Report generation failed: Project monthly spend limit")
+        assert row["error"] == (
+            "Report generation failed: The project reached its monthly cost limit."
+        )
 
     async def test_a_report_missing_without_an_agent_error_says_so(
         self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
