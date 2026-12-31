@@ -15,6 +15,7 @@ OMP_FRAGMENTS = BackendFragments(
     ),
     builtin_read_tool="the built-in `read` tool",
     builtin_read_tool_short="the built-in `read` tool",
+    image_tool="`read`",
     # omp exposes MCP tools top-level (OmpAgent disables tools.xdev) but keeps
     # them namespaced by server, so the prompts must name them that way.
     mcp_tool_prefix="mcp__openscientist_tools_",

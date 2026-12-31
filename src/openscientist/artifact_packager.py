@@ -12,6 +12,7 @@ import zipfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
+from openscientist.image_previews import FIGURE_VIEW_DIR
 from openscientist.job_files import JobFile, JobFileError, open_job_file, try_open_job_file
 
 logger = logging.getLogger(__name__)
@@ -37,9 +38,10 @@ AGENT_CONTAINER_LOG_FILE = "agent-container.log"
 AGENT_ERROR_FILE = "agent-error.txt"
 TRANSCRIPT_SUFFIX = "_transcript.json"
 
-# Agent working directories are never artifacts, and they hold credentials: the
+# Agent working directories are never artifacts, and most hold credentials: the
 # per-job MCP config, session transcripts, and the copied omp credential vault.
 _EXCLUDE_DIRS = {
+    FIGURE_VIEW_DIR,
     ".codex",
     ".omp",
     ".omp-home",

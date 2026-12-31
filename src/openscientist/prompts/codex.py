@@ -14,6 +14,7 @@ CODEX_FRAGMENTS = BackendFragments(
     ),
     builtin_read_tool="the built-in file-reading tool",
     builtin_read_tool_short="the built-in file-reading tool",
+    image_tool="`view_image`",
     # Codex exposes the MCP tools under their bare names.
     mcp_tool_prefix="",
 )
