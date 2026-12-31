@@ -18,10 +18,6 @@ class CodeExecutionTimeoutError(CodeExecutionError):
     """Raised when code execution exceeds its time limit."""
 
 
-class ForbiddenImportError(CodeExecutionError):
-    """Raised when code tries to import a disallowed module."""
-
-
 # ── File loading / upload ─────────────────────────────────────────────
 
 
