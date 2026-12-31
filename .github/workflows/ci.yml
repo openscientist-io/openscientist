@@ -110,12 +110,13 @@ jobs:
 
       # The system packages the images install, WeasyPrint's Pango stack, its
       # fonts and Graphviz, read from Dockerfile.base so the two lists match.
+      # PyMOL needs libgl1, which only the executor image installs.
       - name: System packages from Dockerfile.base
         run: |
           packages=$(sed -n '/apt-get install/,/rm -rf/s/^ *\([a-z0-9][a-z0-9.+-]*\) *\\$/\1/p' Dockerfile.base)
           test -n "$packages"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends $packages
+          sudo apt-get install -y --no-install-recommends $packages libgl1
 
       - name: Unit & Integration Tests
         # Live third-party APIs are deselected: NCBI rate limits by IP and the

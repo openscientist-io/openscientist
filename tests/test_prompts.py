@@ -116,6 +116,15 @@ class TestBackendJobDocs:
         assert "add_hypothesis" not in without_h
 
 
+class TestStructurePictures:
+    @pytest.mark.parametrize("agent", (ClaudeCodeAgent, CodexAgent, OmpAgent))
+    def test_pymol_is_offered_with_and_without_phenix(self, agent) -> None:
+        for phenix_available in (True, False):
+            doc = agent.job_doc(phenix_available=phenix_available)
+            assert "from pymol import cmd" in doc
+        assert "run_phenix_tool" not in agent.job_doc(phenix_available=False)
+
+
 class TestAirgapSearchNote:
     """The search_pubmed doc gains AND-semantics guidance only when air-gapped,
     and never leaks the raw placeholder."""

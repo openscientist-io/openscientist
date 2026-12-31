@@ -25,3 +25,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 ## License
 
 See [LICENSE](LICENSE).
+
+The executor image includes [open-source PyMOL](https://github.com/schrodinger/pymol-open-source) under its own license. PyMOL is a trademark of Schrodinger, LLC.

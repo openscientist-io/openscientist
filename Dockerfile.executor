@@ -25,11 +25,12 @@ RUN chmod +x /agent-firewall-entrypoint.sh
 
 WORKDIR /app
 
-# Install system dependencies for scientific libraries and Rust
+# Install system dependencies for scientific libraries, PyMOL (libgl1) and Rust
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     g++ \
     libhdf5-dev \
+    libgl1 \
     pkg-config \
     rustc \
     cargo \

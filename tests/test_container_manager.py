@@ -14,8 +14,10 @@ from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import numpy as np
 import pytest
 import pytest_asyncio
+from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 import docker
@@ -26,6 +28,8 @@ from openscientist.job_container.launcher_client import (
     LauncherRuntimeError,
     LauncherUnavailableError,
 )
+from openscientist.prompts.common import PYMOL_RECIPE
+from openscientist.report.figures import build_figure_inventory
 from openscientist.settings import clear_settings_cache
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.helpers import assert_names_a_build_command
@@ -37,6 +41,41 @@ from tests.launcher import (
 )
 
 JOB_ID = "11111111-2222-3333-4444-555555555555"
+
+_PDB_STRUCTURE = """\
+ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 95.00           C
+ATOM      2  CA  GLY A   2       3.800   0.000   0.000  1.00 60.00           C
+END
+"""
+_CIF_STRUCTURE = """\
+data_model
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_seq_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+ATOM 1 C CA ALA B 1 0.0 4.0 0.0
+ATOM 2 C CA GLY B 2 3.8 4.0 0.0
+ATOM 3 C CA SER B 3 7.6 4.0 0.0
+"""
+
+
+_PDB_WITH_LIGAND = """\
+ATOM      1  N   TYR A 337      -0.500   1.400   0.000  1.00 95.00           N
+ATOM      2  CA  TYR A 337       0.000   0.000   0.000  1.00 95.00           C
+ATOM      3  C   TYR A 337       1.500   0.000   0.000  1.00 95.00           C
+ATOM      4  O   TYR A 337       2.100   1.100   0.000  1.00 95.00           O
+ATOM      5  CB  TYR A 337      -0.500  -0.800   1.200  1.00 95.00           C
+HETATM    6  C1  LIG A 601       1.000   3.000   2.500  1.00 40.00           C
+HETATM    7  O1  LIG A 601       1.000   2.000   3.300  1.00 40.00           O
+END
+"""
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -521,6 +560,12 @@ class TestContainerManagerLauncherIntegration:
             container_manager._container_manager = previous
             clear_settings_cache()
 
+    @pytest_asyncio.fixture
+    async def airgapped(self, test_engine: AsyncEngine) -> AsyncGenerator[None, None]:
+        await set_admin_settings_row(test_engine, airgapped=True)
+        yield
+        await reset_admin_settings_row(test_engine)
+
     def test_executor_run_end_to_end(self, manager: Any, jobs_root: Path) -> None:
         """One executor run through the real launcher, container removed after."""
         out_dir = jobs_root / JOB_ID / "out"
@@ -551,6 +596,113 @@ class TestContainerManagerLauncherIntegration:
 
         assert result["success"] is True
         assert "3" in result["output"]
+
+    @pytest.mark.usefixtures("airgapped")
+    def test_pymol_picture_of_uploaded_and_derived_structures_reaches_the_report(
+        self, manager: container_manager.ContainerManager, jobs_root: Path
+    ) -> None:
+        job_dir = jobs_root / JOB_ID
+        uploaded = job_dir / "data" / "uploaded.pdb"
+        derived = job_dir / "provenance" / "derived.cif"
+        for path, structure in ((uploaded, _PDB_STRUCTURE), (derived, _CIF_STRUCTURE)):
+            path.parent.mkdir()
+            path.write_text(structure, encoding="utf-8")
+        code = (
+            "from pymol import cmd\n"
+            "cmd.load(data_files[0]['path'], 'uploaded')\n"
+            "cmd.load('derived.cif', 'derived')\n"
+            "print(cmd.count_atoms('uploaded'), cmd.count_atoms('derived'))\n"
+            "cmd.show_as('spheres')\n"
+            "cmd.color('red')\n"
+            "cmd.bg_color('white')\n"
+            "cmd.png('models.png', width=200, height=150, ray=1)\n"
+        )
+
+        result = manager.execute_code(
+            code=code,
+            job_id=JOB_ID,
+            output_dir=derived.parent,
+            data_path=str(uploaded),
+            data_files=[{"path": str(uploaded), "name": uploaded.name}],
+            description="Both models",
+            iteration=3,
+        )
+
+        assert result["success"] is True, result
+        assert "2 3" in result["output"]
+        (card,) = build_figure_inventory(job_dir)
+        assert (card.filename, card.iteration, card.description) == ("models.png", 3, "Both models")
+        metadata = json.loads((derived.parent / "models.json").read_text(encoding="utf-8"))
+        assert metadata["code"] == code
+        with Image.open(card.path) as picture:
+            assert (picture.format, picture.size) == ("PNG", (200, 150))
+            pixels = np.asarray(picture.convert("RGB"))
+        assert pixels[0, 0].tolist() == [255, 255, 255]
+        assert ((pixels[..., 0] > 150) & (pixels[..., 1] < 50)).any()
+
+    @pytest.mark.usefixtures("airgapped")
+    @pytest.mark.parametrize(
+        ("setup", "save"),
+        [
+            ("pymol.finish_launching()", "cmd.png('picture', ray=1)"),
+            ("pymol.finish_launching(['pymol', '-cq'])", "cmd.save('picture.png')"),
+            ("", "cmd.do('png picture.png, ray=1')"),
+            ("", "cmd.png('picture.png')\ncmd.quit()"),
+        ],
+        ids=["bare_launch", "quiet_launch", "command_language", "quit"],
+    )
+    def test_pymol_script_habits_keep_the_result_and_the_picture(
+        self, manager: container_manager.ContainerManager, jobs_root: Path, setup: str, save: str
+    ) -> None:
+        out_dir = jobs_root / JOB_ID / "provenance"
+        result = manager.execute_code(
+            code=f"import pymol\nfrom pymol import cmd\n{setup}\ncmd.fragment('ala')\n{save}\n",
+            job_id=JOB_ID,
+            output_dir=out_dir,
+            iteration=2,
+        )
+
+        assert result["success"] is True, result
+        (card,) = build_figure_inventory(jobs_root / JOB_ID)
+        assert (card.filename, card.iteration) == ("picture.png", 2)
+
+    @pytest.mark.usefixtures("airgapped")
+    def test_the_pymol_recipe_of_the_prompt_runs(
+        self, manager: container_manager.ContainerManager, jobs_root: Path
+    ) -> None:
+        job_dir = jobs_root / JOB_ID
+        structure = job_dir / "data" / "complex.pdb"
+        structure.parent.mkdir()
+        structure.write_text(_PDB_WITH_LIGAND, encoding="utf-8")
+
+        result = manager.execute_code(
+            code=PYMOL_RECIPE + "print(cmd.count_atoms('site'), cmd.count_atoms('ligand'))\n",
+            job_id=JOB_ID,
+            output_dir=job_dir / "provenance",
+            data_path=str(structure),
+            data_files=[{"path": str(structure), "name": structure.name}],
+        )
+
+        assert result["success"] is True, result
+        assert "5 2" in result["output"]
+        assert {card.filename for card in build_figure_inventory(job_dir)} == {
+            "overview.png",
+            "confidence.png",
+            "ligand_site.png",
+        }
+
+    def test_the_reason_pymol_prints_for_an_error_reaches_the_agent(
+        self, manager: container_manager.ContainerManager, jobs_root: Path
+    ) -> None:
+        result = manager.execute_code(
+            code="from pymol import cmd\ncmd.fragment('ala')\ncmd.align('chain X', 'chain Y')\n",
+            job_id=JOB_ID,
+            output_dir=jobs_root / JOB_ID / "provenance",
+        )
+
+        assert result["success"] is False
+        assert "CmdException" in result["error"]
+        assert "ExecutiveAlign: mobile selection must derive from one object" in result["output"]
 
     def test_missing_executor_image_surfaces_the_build_command(
         self, tmp_path: Path, jobs_root: Path, monkeypatch: pytest.MonkeyPatch
