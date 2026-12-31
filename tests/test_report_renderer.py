@@ -125,6 +125,12 @@ def test_missing_figure_falls_back_to_caption_text(tmp_path: Path) -> None:
     assert "{{figure" not in html
 
 
+def test_a_pmid_in_a_code_block_stays_as_written(tmp_path: Path) -> None:
+    page = _render(_job_dir(tmp_path, "fa.png"), '```python\nquery = "PMID: 12345678"\n```\n')
+    assert "PMID: 12345678&quot;" in page
+    assert "pubmed.ncbi.nlm.nih.gov" not in page
+
+
 # --- PMIDs in captions --------------------------------------------------------
 
 
