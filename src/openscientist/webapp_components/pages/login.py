@@ -66,6 +66,20 @@ def _sign_in_url(route: str, next_target: str | None) -> str:
     return f"{route}?next={quote(next_target)}"
 
 
+def _render_sign_in_button(text: str, icon: str, url: str, color: str = "primary") -> None:
+    """A button leading to ``url``, whose ``icon`` is SVG markup or a Material icon name."""
+    with (
+        ui.button(on_click=lambda: ui.navigate.to(url), color=color).classes("w-full pl-3"),
+        ui.row().classes("items-center w-full flex-nowrap"),
+    ):
+        if icon.startswith("<svg"):
+            ui.html(icon)
+        else:
+            ui.icon(icon, size="20px")
+        ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
+        ui.label(text)
+
+
 @ui.page("/login")
 async def login_page(error: str | None = None) -> RedirectResponse | None:
     """Login page with OAuth support.
@@ -107,9 +121,6 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
                 background: linear-gradient(135deg, #ecfeff 0%, #cffafe 50%, #a5f3fc 100%);
                 min-height: 100vh;
             }
-            .login-btn .nicegui-row {
-                flex-wrap: nowrap;
-            }
         </style>
     """
     )
@@ -128,8 +139,8 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
 
         with ui.card().classes("p-8 max-[385px]:px-4 items-center gap-6"):
             # Animated OpenScientist logo
-            ui.html(OPENSCIENTIST_THINKING_SVG, sanitize=False).classes("w-16 h-16").style(
-                "width:64px;height:64px;min-width:64px;min-height:64px;"
+            ui.html(OPENSCIENTIST_THINKING_SVG, sanitize=False).classes(
+                "w-16 h-16 min-w-16 min-h-16"
             )
 
             # Title and subtitle
@@ -142,117 +153,59 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
 
             # OAuth buttons container - only show configured providers
             with ui.column().classes("gap-3 w-72 max-w-full"):
-                # Google OAuth button
                 if google_enabled:
-                    with (
-                        ui.button(
-                            on_click=lambda: ui.navigate.to(
-                                _sign_in_url("/auth/google/login", next_target)
-                            )
-                        )
-                        .classes("w-full login-btn")
-                        .style("justify-content: flex-start; padding-left: 12px;"),
-                        ui.row().classes("items-center w-full"),
-                    ):
-                        ui.html(
-                            '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">'
-                            '<path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>'
-                            '<path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>'
-                            '<path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>'
-                            '<path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>'
-                            "</svg>"
-                        )
-                        ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
-                        ui.label("Continue with Google")
+                    _render_sign_in_button(
+                        "Continue with Google",
+                        '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">'
+                        '<path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>'
+                        '<path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>'
+                        '<path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>'
+                        '<path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>'
+                        "</svg>",
+                        _sign_in_url("/auth/google/login", next_target),
+                    )
 
-                # GitHub OAuth button
                 if github_enabled:
-                    with (
-                        ui.button(
-                            on_click=lambda: ui.navigate.to(
-                                _sign_in_url("/auth/github/login", next_target)
-                            )
-                        )
-                        .classes("w-full login-btn")
-                        .style("justify-content: flex-start; padding-left: 12px;"),
-                        ui.row().classes("items-center w-full"),
-                    ):
-                        ui.html(
-                            '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">'
-                            '<path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/>'
-                            "</svg>"
-                        )
-                        ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
-                        ui.label("Continue with GitHub")
+                    _render_sign_in_button(
+                        "Continue with GitHub",
+                        '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">'
+                        '<path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/>'
+                        "</svg>",
+                        _sign_in_url("/auth/github/login", next_target),
+                    )
 
-                # ORCID OAuth button
                 if orcid_enabled:
-                    with (
-                        ui.button(
-                            on_click=lambda: ui.navigate.to(
-                                _sign_in_url("/auth/orcid/login", next_target)
-                            )
-                        )
-                        .classes("w-full login-btn")
-                        .style("justify-content: flex-start; padding-left: 12px;"),
-                        ui.row().classes("items-center w-full"),
-                    ):
-                        ui.html(
-                            '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">'
-                            '<path d="M12 0C5.372 0 0 5.372 0 12s5.372 12 12 12 12-5.372 12-12S18.628 0 12 0zM7.369 4.378c.525 0 .947.431.947.947s-.422.947-.947.947a.95.95 0 0 1-.947-.947c0-.525.422-.947.947-.947zM6.531 7.853h1.678v10.122H6.531V7.853zm3.975 0h4.547c3.009 0 4.759 2.147 4.759 5.053 0 2.906-1.75 5.069-4.759 5.069h-4.547V7.853zm1.678 1.459v7.203h2.869c2.147 0 3.081-1.575 3.081-3.594 0-2.028-.934-3.609-3.081-3.609h-2.869z"/>'
-                            "</svg>"
-                        )
-                        ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
-                        ui.label("Continue with ORCID")
+                    _render_sign_in_button(
+                        "Continue with ORCID",
+                        '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">'
+                        '<path d="M12 0C5.372 0 0 5.372 0 12s5.372 12 12 12 12-5.372 12-12S18.628 0 12 0zM7.369 4.378c.525 0 .947.431.947.947s-.422.947-.947.947a.95.95 0 0 1-.947-.947c0-.525.422-.947.947-.947zM6.531 7.853h1.678v10.122H6.531V7.853zm3.975 0h4.547c3.009 0 4.759 2.147 4.759 5.053 0 2.906-1.75 5.069-4.759 5.069h-4.547V7.853zm1.678 1.459v7.203h2.869c2.147 0 3.081-1.575 3.081-3.594 0-2.028-.934-3.609-3.081-3.609h-2.869z"/>'
+                        "</svg>",
+                        _sign_in_url("/auth/orcid/login", next_target),
+                    )
 
                 if oidc_enabled:
-                    with (
-                        ui.button(
-                            on_click=lambda: ui.navigate.to(
-                                _sign_in_url("/auth/oidc/login", next_target)
-                            )
-                        )
-                        .classes("w-full login-btn")
-                        .style("justify-content: flex-start; padding-left: 12px;"),
-                        ui.row().classes("items-center w-full"),
-                    ):
-                        ui.icon("key", size="20px")
-                        ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
-                        ui.label(f"Continue with {settings.auth.oidc_display_name}")
+                    _render_sign_in_button(
+                        f"Continue with {settings.auth.oidc_display_name}",
+                        "key",
+                        _sign_in_url("/auth/oidc/login", next_target),
+                    )
 
                 # Mock OAuth buttons (dev mode only)
                 if mock_enabled:
                     ui.separator().classes("my-2")
                     ui.label("Development Mode").classes("text-xs text-gray-500 text-center w-full")
-                    with (
-                        ui.button(
-                            on_click=lambda: ui.navigate.to(
-                                _sign_in_url("/auth/mock/login", next_target)
-                            )
-                        )
-                        .classes("w-full login-btn")
-                        .style("justify-content: flex-start; padding-left: 12px;")
-                        .props("color=orange"),
-                        ui.row().classes("items-center w-full"),
-                    ):
-                        ui.icon("developer_mode", size="20px")
-                        ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
-                        ui.label("Mock Login (Dev Only)")
-
-                    with (
-                        ui.button(
-                            on_click=lambda: ui.navigate.to(
-                                _sign_in_url("/auth/mock/admin-login", next_target)
-                            )
-                        )
-                        .classes("w-full login-btn")
-                        .style("justify-content: flex-start; padding-left: 12px;")
-                        .props("color=red"),
-                        ui.row().classes("items-center w-full"),
-                    ):
-                        ui.icon("admin_panel_settings", size="20px")
-                        ui.element("div").classes("w-px h-5 bg-white/40 mx-3")
-                        ui.label("Mock Admin Login")
+                    _render_sign_in_button(
+                        "Mock Login (Dev Only)",
+                        "developer_mode",
+                        _sign_in_url("/auth/mock/login", next_target),
+                        color="orange",
+                    )
+                    _render_sign_in_button(
+                        "Mock Admin Login",
+                        "admin_panel_settings",
+                        _sign_in_url("/auth/mock/admin-login", next_target),
+                        color="red",
+                    )
 
                 # Warning if no auth is configured
                 if not oauth_enabled and not mock_enabled:
