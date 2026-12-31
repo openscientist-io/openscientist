@@ -393,6 +393,15 @@ def test_an_unknown_drawing_leaves_a_plain_node_and_a_log_line(
 
 @pytest.mark.requires_graphviz
 @pytest.mark.usefixtures("drawings")
+def test_a_refused_diagram_with_a_drawing_shows_its_source_and_no_credit(tmp_path: Path) -> None:
+    page = _render(tmp_path, '```dot\ndigraph { a [icon="reactome:Neuron"]; a -> }\n```')
+    assert "The diagram could not be drawn." in page
+    assert "reactome:Neuron" in page
+    assert "Drawing credits" not in page
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.usefixtures("drawings")
 @pytest.mark.parametrize(
     "attributes",
     ['shape=record, label="{one|two}"', "label=<<table><tr><td>two</td></tr></table>>"],

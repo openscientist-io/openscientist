@@ -6,6 +6,7 @@ from __future__ import annotations
 import subprocess
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from dataclasses import replace
 from math import hypot, sqrt
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from openscientist.drawings.svg import (
     flatten_rotated_gradients,
     fold_gradient_transforms,
     inline_shapes,
+    prefix_ids,
     state_mask_regions,
 )
 from openscientist_tools.drawings import find_drawings
@@ -149,6 +151,45 @@ def test_a_skewed_linear_gradient_keeps_its_colour_at_every_point() -> None:
         assert offset(4 * u + 3 * v + 7, 5 * v + 9) == pytest.approx(u, abs=1e-3)
 
 
+def test_a_stretched_radial_gradient_keeps_its_colour_at_every_point() -> None:
+    root = ET.fromstring(
+        f'<svg {_SVG}><radialGradient id="g" cx="1" cy="2" r="1" fx="1.5" fy="2" '
+        f'gradientUnits="userSpaceOnUse" gradientTransform="matrix(8 0 0 2 7 9)"/></svg>'
+    )
+    fold_gradient_transforms(root)
+    gradient = root[0].attrib
+    transform = gradient["gradientTransform"].removeprefix("matrix(").removesuffix(")")
+    a, b, c, d, e, f = map(float, transform.split())
+    cx, cy, r, fx, fy = (float(gradient[name]) for name in ("cx", "cy", "r", "fx", "fy"))
+    assert r == pytest.approx(4)
+    for x, y, expected in (
+        (cx, cy, (15, 13)),
+        (cx + r, cy, (23, 13)),
+        (cx, cy + r, (15, 15)),
+        (fx, fy, (19, 13)),
+    ):
+        assert (a * x + c * y + e, b * x + d * y + f) == pytest.approx(expected, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "gradient",
+    [
+        '<linearGradient x1="0%" y1="0" x2="1" y2="0" gradientTransform="scale(4)"/>',
+        '<linearGradient x1="0" y1="0" x2="1" y2="0" gradientTransform="scale(0)"/>',
+        '<linearGradient x1="0" y1="0" x2="1" y2="0" gradientTransform="skewX(9)"/>',
+        '<radialGradient cx="0" cy="0" gradientTransform="scale(4)"/>',
+        '<radialGradient cx="0" cy="0" r="1" gradientTransform="scale(0)"/>',
+        '<radialGradient cx="0" cy="0" r="1" fx="9%" fy="0" gradientTransform="scale(4)"/>',
+    ],
+)
+def test_a_gradient_that_cannot_be_folded_stays_as_it_was(gradient: str) -> None:
+    root = ET.fromstring(f"<svg {_SVG}>{gradient}</svg>")
+    root[0].set("gradientUnits", "userSpaceOnUse")
+    before = dict(root[0].attrib)
+    fold_gradient_transforms(root)
+    assert root[0].attrib == before
+
+
 _ROTATED = """<defs><radialGradient id="g" cx="0" cy="0" r="50" gradientUnits="userSpaceOnUse"
  gradientTransform="translate(55 55) rotate(45) scale(1 .5)"><stop offset="0" stop-color="#f00"/>
 <stop offset="1" stop-color="#00f"/></radialGradient></defs>"""
@@ -224,6 +265,50 @@ def test_an_outline_with_a_rotated_gradient_gets_one_of_its_colours() -> None:
     assert root[1].attrib["stroke"] in ("#f00", "#00f")
 
 
+def test_a_rotated_gradient_keeps_the_opacity_of_its_shape() -> None:
+    root = ET.fromstring(
+        f'<svg {_SVG} viewBox="0 0 110 110">{_ROTATED}'
+        '<path d="M0 0h9v9" fill="url(#g)" fill-opacity=".3"/></svg>'
+    )
+    flatten_rotated_gradients(root)
+    rectangle = next(e for e in root.iter() if e.tag.endswith("rect"))
+    assert rectangle.attrib["fill-opacity"] == ".3"
+
+
+def test_a_group_with_a_rotated_gradient_gets_one_of_its_colours() -> None:
+    clip = '<clipPath id="c"><path d="M0 0h9v9" fill="url(#g)"/></clipPath>'
+    root = ET.fromstring(
+        f'<svg {_SVG} viewBox="0 0 110 110">{_ROTATED}{clip}'
+        '<g fill="url(#g)"><path d="M0 0h9v9"/></g></svg>'
+    )
+    before = ET.tostring(root[1])
+    flatten_rotated_gradients(root)
+    assert root[2].attrib["fill"] in ("#f00", "#00f")
+    assert ET.tostring(root[1]) == before
+
+
+def test_a_reused_group_is_still_found_under_its_new_id() -> None:
+    root = ET.fromstring(
+        f'<svg {_SVG}><g id="many"/><g id="unused"/><use xlink:href="#many"/></svg>'
+    )
+    prefix_ids(root, "d1-")
+    assert root[0].attrib["id"] == "d1-many"
+    assert "id" not in root[1].attrib
+    assert list(root[2].attrib.values()) == ["#d1-many"]
+
+
+def test_a_drawing_styled_by_classes_keeps_its_colours(tmp_path: Path) -> None:
+    svg = (
+        f'<svg {_SVG} xmlns:edit="https://example.org/editor" width="9px" height="8">'
+        "<style>.a, .b {fill:#f00;stroke:#00f}</style>"
+        '<path class="a" edit:label="x" d="M0 0h1" style="stroke:#0f0"/></svg>'
+    )
+    _reactome(tmp_path, 1, "Neuron", "cell_type", svg)
+    [(_, drawn)] = build.reactome(tmp_path)
+    assert drawn.attrib == {"viewBox": "0 0 9 8"}
+    assert [e.attrib for e in drawn] == [{"d": "M0 0h1", "fill": "#f00", "stroke": "#0f0"}]
+
+
 def test_the_archive_leaves_out_share_alike_arrows_and_symbols(archive: Path) -> None:
     assert set(catalogue.load_catalogue()) == {
         "reactome:Amyloid Beta Plaque",
@@ -240,6 +325,7 @@ def test_the_archive_leaves_out_share_alike_arrows_and_symbols(archive: Path) ->
         '<image href="data:image/png;base64,AAAA"/>',
         '<g filter="url(#blur)"/>',
         '<path d="M0 0h1" style="mix-blend-mode:multiply"/>',
+        "<path",
     ],
 )
 def test_a_drawing_the_report_cannot_show_faithfully_is_left_out(
@@ -247,6 +333,23 @@ def test_a_drawing_the_report_cannot_show_faithfully_is_left_out(
 ) -> None:
     _reactome(tmp_path, 1, "Neuron", "cell_type", f'<svg {_SVG} viewBox="0 0 9 9">{content}</svg>')
     assert list(build.reactome(tmp_path)) == []
+
+
+def test_bioicons_that_are_misplaced_or_carry_text_are_left_out(tmp_path: Path) -> None:
+    _bioicons(tmp_path, "cc-0/Cell_types/stray.svg")
+    _bioicons(
+        tmp_path,
+        "cc-0/Cell_types/Someone/labelled.svg",
+        f'<svg {_SVG} viewBox="0 0 9 9"><text>AKT1</text></svg>',
+    )
+    assert list(build.bioicons(tmp_path)) == []
+
+
+def test_two_drawings_with_one_name_stop_the_build(tmp_path: Path) -> None:
+    _reactome(tmp_path, 1, "Neuron", "cell_type")
+    _reactome(tmp_path, 2, "Neuron", "cell_type")
+    with pytest.raises(ValueError, match="reactome:Neuron"):
+        build.write_archive(build.reactome(tmp_path), tmp_path / "drawings.zip")
 
 
 def test_two_drawings_never_share_an_id(archive: Path) -> None:
@@ -290,6 +393,12 @@ def test_search_offers_nothing_when_nothing_fits(archive: Path, words: str) -> N
     assert catalogue.search(words) == []
 
 
+def test_a_drawing_is_named_by_its_name_and_not_by_a_state(archive: Path) -> None:
+    astrocyte = catalogue.load_catalogue()["reactome:Astrocyte"]
+    assert catalogue.is_named(astrocyte, "reactive astrocytes")
+    assert not catalogue.is_named(astrocyte, "drawing of astrocyte")
+
+
 def test_without_an_archive_there_are_no_drawings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -313,6 +422,26 @@ def _repository(path: Path) -> str:
     git("add", ".")
     git("commit", "-qm", "icons")
     return git("rev-parse", "HEAD")
+
+
+def test_the_image_build_writes_both_collections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _bioicons(upstream, "cc-0/Cell_types/Servier/neuron.svg")
+    commit = _repository(upstream)
+    for name, source in (("REACTOME", build.REACTOME), ("BIOICONS", build.BIOICONS)):
+        checksum = build.checksum(upstream, source.directories)
+        local = replace(source, repository=upstream.as_uri(), commit=commit, sha256=checksum)
+        monkeypatch.setattr(build, name, local)
+    path = tmp_path / "drawings.zip"
+    monkeypatch.setattr(build, "ARCHIVE", path)
+    monkeypatch.setattr(catalogue, "ARCHIVE", path)
+    build.main()
+    catalogue.load_catalogue.cache_clear()
+    assert set(catalogue.load_catalogue()) == {"reactome:Astrocyte", "bioicons:neuron"}
+    catalogue.load_catalogue.cache_clear()
 
 
 def test_the_build_fetches_the_pinned_commit_and_checks_its_files(tmp_path: Path) -> None:
