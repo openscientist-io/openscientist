@@ -37,6 +37,7 @@ from openscientist.webapp_components.components.banners import (
     render_config_error_banner,
     render_pending_approval_notice,
 )
+from openscientist.webapp_components.components.common import render_page_title
 from openscientist.webapp_components.components.dialogs import render_dialog_title
 from openscientist.webapp_components.components.navigation import render_navigator
 from openscientist.webapp_components.components.paged_table import (
@@ -626,6 +627,7 @@ async def new_job_page() -> None:
     max_file_size_mb = admin.max_file_size_mb
     iteration_cap = admin.max_iterations
     render_navigator(active_page="new", show_new_job=is_configured)
+    render_page_title("New job")
 
     if not user_can_start_jobs:
         await render_pending_approval_notice(user_id)
@@ -638,15 +640,10 @@ async def new_job_page() -> None:
         render_config_error_banner(provider_name, config_errors, show_back_button=True)
         return
 
-    # The page height minus the header (4.5rem) and the page padding, so the card centres.
     with (
-        ui.column()
-        .classes("w-full items-center justify-center")
-        .style("min-height: calc(100vh - 6.5rem)"),
+        ui.column().classes("w-full items-center"),
         ui.card().classes("w-full max-w-2xl p-6 gap-4"),
     ):
-        ui.label("Submit Discovery Job").classes("text-h6")
-
         research_question = (
             ui.textarea(
                 label="Research Question",

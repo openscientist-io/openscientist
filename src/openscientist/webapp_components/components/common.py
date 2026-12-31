@@ -31,6 +31,13 @@ def get_project_resource_links() -> list[tuple[str, str]]:
     return links
 
 
+def render_page_title(title: str, *, visible: bool = False) -> ui.label:
+    """The page's one main heading, which only screen readers get unless ``visible``."""
+    label = ui.label(title).classes("text-2xl font-bold tracking-normal" if visible else "sr-only")
+    label.tag = "h1"
+    return label
+
+
 def render_project_resource_links() -> None:
     """Render a compact row of project resource links."""
     with ui.column().classes("w-full items-center gap-2"):
@@ -270,7 +277,7 @@ def render_not_found_state(
     """Render a styled 404/not found state with an optional back button."""
     with ui.column().classes("w-full items-center py-16"):
         ui.icon(icon, size="xl").classes("text-gray-300 mb-4")
-        ui.label(title).classes("text-h5 font-bold text-gray-600 mb-2")
+        render_page_title(title, visible=True).classes("text-gray-600 mb-2")
         ui.label(message).classes("text-gray-500 mb-4")
         if back_url:
             ui.button(
@@ -290,7 +297,7 @@ def render_error_state(
     """Render a styled error state with an optional back button."""
     with ui.column().classes("w-full items-center py-16"):
         ui.icon(icon, size="xl").classes("text-red-300 mb-4")
-        ui.label(title).classes("text-h5 font-bold text-red-600 mb-2")
+        render_page_title(title, visible=True).classes("text-red-600 mb-2")
         ui.label(message).classes("text-gray-500 mb-4")
         if back_url:
             ui.button(

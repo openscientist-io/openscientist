@@ -68,6 +68,18 @@ async def test_the_first_html_already_holds_the_skill(
 
 
 @pytest.mark.asyncio
+async def test_the_browser_sanitizes_the_text_of_a_skill(
+    database: Forwarder, skill_reader: dict[str, str], served_page: ServedPage
+) -> None:
+    async def build() -> None:
+        await skill_detail_page(skill_reader["category"], skill_reader["slug"])
+
+    client, _ = await served_page(skill_reader["token"], build, _labels)
+    [content] = [e for e in client.elements.values() if isinstance(e, ui.markdown)]
+    assert content.props["sanitize"] is True
+
+
+@pytest.mark.asyncio
 async def test_the_first_html_already_says_an_unknown_skill_is_not_found(
     database: Forwarder, skill_reader: dict[str, str], served_page: ServedPage
 ) -> None:

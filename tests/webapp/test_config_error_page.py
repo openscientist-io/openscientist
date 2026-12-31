@@ -20,3 +20,6 @@ async def test_the_config_error_page_answers_500(browser_client: OpenBrowser) ->
     assert client.status_code == 500
     labels = [e.text for e in client.elements.values() if isinstance(e, ui.label)]
     assert "HTTP 500 - Internal Server Error" in labels
+    assert [
+        e.text for e in client.elements.values() if e.tag == "h1" and isinstance(e, ui.label)
+    ] == ["Server Error"]

@@ -1,5 +1,6 @@
 """Markdown for agent-authored content embedded in application pages."""
 
+import re
 from urllib.parse import urlsplit
 
 import nh3
@@ -104,6 +105,14 @@ _CLEANER = nh3.Cleaner(
 )
 
 
+_HEADING_TAG = re.compile(r"(</?h)([1-5])(?=[\s>])", re.IGNORECASE)
+
+
+def demote_headings(html: str) -> str:
+    """``html`` with each heading one level lower, since the page holds its only ``h1``."""
+    return _HEADING_TAG.sub(lambda tag: f"{tag[1]}{int(tag[2]) + 1}", html)
+
+
 def render_agent_markdown(content: str) -> ui.markdown:
     """Render agent text with formatting and without active HTML or remote images."""
-    return ui.markdown(content, sanitize=_CLEANER.clean)
+    return ui.markdown(content, sanitize=lambda html: demote_headings(_CLEANER.clean(html)))

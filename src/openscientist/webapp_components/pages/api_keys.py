@@ -22,6 +22,7 @@ from openscientist.webapp_components.components.common import (
     format_relative_time,
     name_icon_button,
     render_dialog_actions,
+    render_page_title,
     render_search_action,
     render_search_actions,
 )
@@ -477,12 +478,12 @@ async def api_keys_page() -> None:
     ui.page_title("API Keys - OpenScientist")
     is_admin = is_current_user_admin()
     render_navigator(active_page="api-keys")
+    render_page_title("API keys")
 
     user_id = get_current_user_id()
     assert user_id is not None
 
-    with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-6"):
-        ui.markdown("# API Keys")
+    with ui.column().classes("w-full max-w-5xl mx-auto px-4 gap-6"):
         ui.markdown(_api_keys_intro(is_admin))
 
         with ui.row().classes("w-full items-center gap-2 text-sm text-gray-600"):

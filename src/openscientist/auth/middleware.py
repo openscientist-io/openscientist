@@ -177,8 +177,10 @@ def _redirect_to_login(*, clear_storage: bool = False) -> RedirectResponse:
 
 def _show_database_unavailable() -> None:
     """Tell the visitor the database is unreachable, leaving their sign-in alone."""
+    from openscientist.webapp_components.components.common import render_page_title
+
     with ui.column().classes("w-full items-center mt-16 gap-4"):
-        ui.label("OpenScientist cannot reach its database right now.").classes("text-h6")
+        render_page_title("OpenScientist cannot reach its database right now.", visible=True)
         ui.label("You are still signed in. Try again in a moment.").classes("text-grey-7")
         ui.button("Retry", icon="refresh", on_click=ui.navigate.reload)
 

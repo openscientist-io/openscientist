@@ -170,6 +170,10 @@ A button showing only an icon needs a name for screen readers, which is its tool
 
 Fields and the buttons acting on them sit in `render_field_row()` from `openscientist.webapp_components.components.common`, with every field `outlined dense`. The row lines its children up with the top of the field boxes and gives its buttons the field height, so the space a field with `validation` keeps for its message never pushes a button down. Never align such a row with `items-end` or `items-center`.
 
+### Page Titles
+
+Every page has exactly one `h1`, which screen readers use to tell what the page is. Render it with `render_page_title(title)` from `openscientist.webapp_components.components.common`, right after `render_navigator`. Only screen readers get it, because the highlighted navigation entry or the open tab already names the page, so never repeat that name in a visible heading. A page about one item, such as a skill or a dataset, shows its name with `render_page_title(name, visible=True)`, and so does a page that only reports an error. A job page already shows its question in full, so its title is for screen readers only.
+
 ### Dialog Titles
 
 A dialog needs a name for screen readers, which is its visible title. Render the title with `render_dialog_title(dialog, title)` from `openscientist.webapp_components.components.dialogs` instead of `ui.label`. It returns the label, so style it with `.classes(...)` as usual.
@@ -180,7 +184,7 @@ A dialog that is built once and opened again calls `empty_on_open(dialog, field)
 
 ### Agent Markdown
 
-Render any markdown written by the agent or an LLM (such as chat replies) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page.
+Render any markdown written by the agent or an LLM (such as chat replies) with `render_agent_markdown(content)` from `openscientist.webapp_components.components.agent_markdown`, never with a bare `ui.markdown`. It strips scripts, styles, forms and remote images before the content reaches the page, and lowers every heading by one level, since the page has its own `h1`. Other stored markdown, such as a skill's text, lowers its headings with `demote_headings` from the same module.
 
 ### Adding New Components
 
