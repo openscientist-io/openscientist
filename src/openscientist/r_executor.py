@@ -15,6 +15,7 @@ from PIL import Image
 
 from openscientist.code_executor import (
     FIGURE_DPI,
+    FIGURE_STYLE,
     _execution_failure,
     _figure_versions,
     _next_plot_number,
@@ -142,6 +143,7 @@ def execute_r_code(
             "data_files": data_files or [],
             "figures_dir": str(figures_dir),
             "figure_dpi": FIGURE_DPI,
+            "figure_colours": FIGURE_STYLE["axes.prop_cycle"].by_key()["color"],
             "error_file": str(error_file),
             "python": sys.executable,
             "parquet_to_csv": str(_RUNTIME_DIR / "parquet_to_csv.py"),

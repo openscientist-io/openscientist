@@ -80,6 +80,11 @@ local({
   }
   options(device = figure_device)
 
+  # ggplot2 falls back to its own colours for more groups than these.
+  figure_colours <- unlist(request$figure_colours)
+  options(ggplot2.discrete.colour = figure_colours, ggplot2.discrete.fill = figure_colours)
+  palette(figure_colours)
+
   figure_size <- function() c(getOption("repr.plot.width"), getOption("repr.plot.height"))
 
   # A device keeps the size it was opened with, so a new size needs a new device.

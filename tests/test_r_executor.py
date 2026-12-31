@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 import docker
+from openscientist.code_executor import FIGURE_STYLE
 from openscientist.report.figures import build_figure_inventory
 from tests.launcher import EXECUTOR_IMAGE, Launcher, image_digest
 
@@ -326,6 +327,26 @@ class TestFigures:
         )
         sizes = [Image.open(job_dir / "provenance" / name).size for name in _figures(job_dir)]
         assert sizes == [(1400, 1000), (800, 1600), (800, 1600)]
+
+    def test_groups_get_the_default_colours_of_python_figures(self, run_r: RunR) -> None:
+        output = _succeeded(
+            run_r(
+                "library(ggplot2)\n"
+                "colours <- function(groups) {\n"
+                "  frame <- data.frame(x = seq_len(groups), group = factor(seq_len(groups)))\n"
+                "  layer_data(ggplot(frame, aes(x, x, colour = group, fill = group)) + geom_point())\n"
+                "}\n"
+                "hex <- function(names) rgb(t(col2rgb(names)), maxColorValue = 255)\n"
+                "cat(hex(colours(7)$colour), '\\n')\n"
+                "cat(hex(colours(7)$fill), '\\n')\n"
+                "cat(hex(palette()), '\\n')\n"
+                "cat(length(unique(colours(9)$colour)))"
+            )
+        )
+        *defaults, distinct = output.splitlines()
+        expected = FIGURE_STYLE["axes.prop_cycle"].by_key()["color"]
+        assert [line.split() for line in defaults] == [expected] * 3
+        assert distinct == "9"
 
     def test_a_figure_saved_by_name_gets_metadata_once(self, run_r: RunR, job_dir: Path) -> None:
         _succeeded(
