@@ -119,7 +119,7 @@ _FIELD_ICONS: dict[str, str] = {
 
 def _setting_icon(column: str) -> ui.icon:
     """A field's icon, at the size and in the colour of the input's text."""
-    return ui.icon(_FIELD_ICONS[column], size="16px").style("color: rgba(0, 0, 0, 0.87)")
+    return ui.icon(_FIELD_ICONS[column], size="16px").classes("text-[rgba(0,0,0,0.87)]")
 
 
 _LABELS = {
@@ -242,8 +242,9 @@ def _render_hint(hint: Hint) -> None:
     """A usage hint under its setting, the evidence first and then the advice."""
     with (
         ui.row()
-        .classes("w-full no-wrap items-start gap-2 mt-1 p-2 rounded bg-amber-50")
-        .style("border: 1px solid #fcd34d")
+        .classes(
+            "w-full no-wrap items-start gap-2 mt-1 p-2 rounded bg-amber-50 border border-[#fcd34d]"
+        )
         .props(f'data-usage-hint="{hint.setting}"')
     ):
         ui.icon("fa-solid fa-lightbulb", size="14px").classes("text-amber-700 mt-1")
@@ -421,12 +422,8 @@ async def _render_settings(container: ui.column) -> None:
                     "text-subtitle2 font-bold text-gray-700 mt-4 first:mt-0"
                 )
                 # As many columns as fit, each at least 15rem wide.
-                with (
-                    ui.element("div")
-                    .classes("w-full gap-x-6 gap-y-3")
-                    .style(
-                        "display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr))"
-                    )
+                with ui.element("div").classes(
+                    "w-full grid gap-x-6 gap-y-3 grid-cols-[repeat(auto-fill,minmax(15rem,1fr))]"
                 ):
                     for column in columns:
                         _render_setting_field(
