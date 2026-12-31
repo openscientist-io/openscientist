@@ -9,6 +9,7 @@ Converts markdown report (with figure tags) to styled HTML via:
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import jinja2
@@ -25,6 +26,20 @@ from openscientist.webapp_components.components.badges import transform_pmid_ref
 logger = logging.getLogger(__name__)
 
 _TEMPLATE_DIR = Path(__file__).parent / "templates"
+
+# A figure tag, or an image's alt text with links in it. The bounds keep a
+# report full of unclosed brackets from taking quadratic time.
+_CAPTION_RE = re.compile(
+    r"(\{\{figure:[^}]{0,5000}\}\}|!\[(?:[^\[\]]|\[[^\[\]]{0,500}\]){0,5000}\])"
+)
+
+
+def _badge_pmids_outside_captions(markdown: str) -> str:
+    """Badge the PMIDs of the report's text. A caption also becomes an alt
+    text, which holds no markup, so FigureExtension badges the captions."""
+    parts = _CAPTION_RE.split(markdown)
+    parts[::2] = [transform_pmid_references(part) for part in parts[::2]]
+    return "".join(parts)
 
 
 def _load_css() -> str:
@@ -76,7 +91,7 @@ def render_report_html(
 
     # 1. Apply PMID badge transforms (before markdown conversion,
     #    since transform_pmid_references works on text/markdown)
-    processed = transform_pmid_references(raw_markdown)
+    processed = _badge_pmids_outside_captions(raw_markdown)
     # 1b. Put inline {{figure:...}} tags on their own line so the block-level
     #     FigureExtension can convert them (the model often appends them inline).
     processed = isolate_figure_tags(processed)
