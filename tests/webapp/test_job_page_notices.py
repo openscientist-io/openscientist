@@ -113,7 +113,7 @@ _NEEDS_ADMIN = "This error requires administrator assistance."
         ("Invalid API key", f"{_NEW_JOB} once this is fixed"),
         ("Rate limit reached", f"Wait a few minutes, then {_NEW_JOB[0].lower()}{_NEW_JOB[1:]}"),
         ("Billing is disabled", f"{_NEW_JOB} once this is fixed"),
-        ("Malformed CSV", "Start a new job with the corrected files"),
+        ("KeyError: 'column'", _NEW_JOB),
     ],
 )
 async def test_a_failed_job_lists_only_steps_its_reader_can_take(
@@ -129,10 +129,25 @@ async def test_a_failed_job_lists_only_steps_its_reader_can_take(
                 "Contact your",
                 "If the problem",
                 "Wait a few",
-                "Check that your data",
-                "See the Docs",
             )
         ), step
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        "KeyError: 'column' (raised in _load at knowledge_state.py:120)",
+        "JSONDecodeError: Expecting value: line 1 column 1 (char 0) (raised in raw_decode at decoder.py:356)",
+        "ValueError: Malformed CSV",
+    ],
+)
+async def test_an_internal_error_does_not_blame_the_data_files(
+    labels_of: LabelsOf, error: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    assert "Unexpected Error" in labels
+    assert not [text for text in labels if "data files" in text]
 
 
 @pytest.mark.asyncio

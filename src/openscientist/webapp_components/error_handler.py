@@ -15,7 +15,6 @@ from openscientist.job.types import AGENT_TIMEOUT_PREFIX
 CATEGORY_CONFIGURATION = "configuration"
 CATEGORY_PROVIDER = "provider"
 CATEGORY_RUNTIME = "runtime"
-CATEGORY_RESEARCH = "research"
 CATEGORY_UNKNOWN = "unknown"
 
 _TEXT_PATTERN = r'"text"\s*:\s*"([^"]+)"'
@@ -210,24 +209,6 @@ def categorize_error(error_msg: str) -> str:
         if pattern in error_lower:
             return CATEGORY_RUNTIME
 
-    # Research errors: data parsing, validation, analysis issues
-    research_patterns = [
-        "parsing",
-        "invalid data",
-        "malformed",
-        "csv",
-        "json",
-        "dataframe",
-        "column",
-        "type error",
-    ]
-
-    # A provider naming JSON or a column refers to the request, not to the user's files
-    if not error_lower.startswith("api error:"):
-        for pattern in research_patterns:
-            if pattern in error_lower:
-                return CATEGORY_RESEARCH
-
     return CATEGORY_UNKNOWN
 
 
@@ -307,16 +288,6 @@ def _runtime_steps(error_lower: str) -> list[str]:
     return [_NEW_JOB, _CONTACT_IF_PERSISTS]
 
 
-def _research_steps() -> list[str]:
-    """Get actionable steps for research/data errors."""
-    return [
-        "Check that your data files open correctly",
-        "See the Docs for the supported file formats",
-        "Start a new job with the corrected files",
-        "If the problem persists, describe your data in more detail in the research question",
-    ]
-
-
 def _unknown_steps() -> list[str]:
     """Get actionable steps for unknown errors."""
     return [_NEW_JOB, _CONTACT_IF_PERSISTS]
@@ -330,8 +301,6 @@ def _get_steps_for_category(category: str, error_lower: str) -> list[str]:
         return _provider_steps(error_lower)
     if category == CATEGORY_RUNTIME:
         return _runtime_steps(error_lower)
-    if category == CATEGORY_RESEARCH:
-        return _research_steps()
     return _unknown_steps()
 
 
@@ -389,9 +358,6 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     elif category == CATEGORY_RUNTIME:
         title = "Runtime Error"
         message = "OpenScientist encountered an error during execution. This may be temporary - try running the job again."
-    elif category == CATEGORY_RESEARCH:
-        title = "Data Processing Error"
-        message = "OpenScientist had trouble processing your data files. Check that files are properly formatted and match the expected structure."
     else:
         title = "Unexpected Error"
         message = "An unexpected error occurred during job execution."

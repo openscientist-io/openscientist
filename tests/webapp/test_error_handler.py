@@ -5,7 +5,6 @@ import pytest
 from openscientist.webapp_components.error_handler import (
     CATEGORY_CONFIGURATION,
     CATEGORY_PROVIDER,
-    CATEGORY_RESEARCH,
     CATEGORY_RUNTIME,
     CATEGORY_UNKNOWN,
     categorize_error,
@@ -166,19 +165,6 @@ class TestCategorizeError:
         for error in errors:
             assert categorize_error(error) == CATEGORY_RUNTIME
 
-    def test_research_errors(self):
-        """Test categorization of research/data errors."""
-        errors = [
-            "Error parsing CSV file",
-            "Malformed JSON structure",
-            "CSV parsing failed",
-            "DataFrame creation failed",
-            "Type error in data processing",
-            "Column mismatch in dataframe",
-        ]
-        for error in errors:
-            assert categorize_error(error) == CATEGORY_RESEARCH
-
     def test_unknown_error(self):
         """Test that unrecognized errors are categorized as unknown."""
         error = "Some completely random error that doesn't match any pattern"
@@ -244,13 +230,6 @@ class TestGetActionableSteps:
         assert len(steps) > 0
         assert any("fewer iterations" in step for step in steps)
 
-    def test_research_error(self):
-        """Test actionable steps for research/data error."""
-        error = "Data parsing failed"
-        steps = get_actionable_steps(CATEGORY_RESEARCH, error)
-        assert len(steps) > 0
-        assert any("data" in step.lower() or "format" in step.lower() for step in steps)
-
     def test_unknown_error(self):
         """Test actionable steps for unknown error."""
         error = "Unknown problem"
@@ -300,17 +279,6 @@ class TestGetUserFriendlyError:
         assert result["category"] == CATEGORY_RUNTIME
         assert result["title"] == "Runtime Error"
         assert "execution" in result["message"].lower() or "runtime" in result["message"].lower()
-        assert len(result["steps"]) > 0
-        assert result["contact_admin"] is False
-
-    def test_research_error_workflow(self):
-        """Test complete workflow for research error."""
-        raw_error = "CSV parsing failed: malformed data"
-        result = get_user_friendly_error(raw_error)
-
-        assert result["category"] == CATEGORY_RESEARCH
-        assert result["title"] == "Data Processing Error"
-        assert "data" in result["message"].lower()
         assert len(result["steps"]) > 0
         assert result["contact_admin"] is False
 
