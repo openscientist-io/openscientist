@@ -209,7 +209,7 @@ def render_search_action(
         return (
             ui.button(icon=icon, on_click=on_click, color=color)
             .mark(marker)
-            .props(f'unelevated dense aria-label="{tooltip}"')
+            .props(f'dense aria-label="{tooltip}"')
             .classes("h-10 w-10")
         )
 
@@ -394,8 +394,31 @@ FIELD_ROW_STYLES = """
 """
 
 
+FLAT_SURFACE_STYLES = """
+<style>
+@layer components {
+    .q-card:not(.q-dialog__inner > *),
+    .q-table__card,
+    .q-uploader {
+        border: 1px solid rgba(0, 0, 0, 0.12);
+        border-radius: 4px;
+        box-shadow: none;
+    }
+    .q-btn::before,
+    .q-btn-group {
+        box-shadow: none;
+    }
+    .q-btn--rectangle:not(.q-btn-group > *),
+    .q-btn-group {
+        border-radius: 4px;
+    }
+}
+</style>
+"""
+
+
 def _inject_density_styles() -> None:
-    """Register the shared density CSS for compact cards, field rows and the env tooltip.
+    """Register the shared CSS for flat surfaces, compact cards, field rows and the env tooltip.
 
     Call exactly once at app bootstrap (same reason as ``_inject_pubmed_badge_styles``).
     """
@@ -432,6 +455,7 @@ def _inject_density_styles() -> None:
         shared=True,
     )
     ui.add_head_html(FIELD_ROW_STYLES, shared=True)
+    ui.add_head_html(FLAT_SURFACE_STYLES, shared=True)
 
 
 def place_toasts_below_header() -> None:

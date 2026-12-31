@@ -475,8 +475,8 @@ body {
 }
 .card {
     background: #fff;
-    border-radius: 12px;
-    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    border-radius: 4px;
     padding: 2.5rem;
     max-width: 24rem;
     text-align: center;
@@ -487,7 +487,7 @@ button {
     background: #1976d2;
     color: #fff;
     border: 0;
-    border-radius: 8px;
+    border-radius: 4px;
     padding: 0.6rem 1.8rem;
     font-size: 1rem;
     cursor: pointer;

@@ -1085,7 +1085,7 @@ async def render_users_panel(
         summary_label = ui.label().classes("text-sm text-gray-700")
         with ui.row().classes("flex-1 items-center justify-between gap-2") as beside_search:
             ui.toggle(dict(_USER_FILTERS), value=status, on_change=show_filter).props(
-                'dense no-caps unelevated padding="0 12px"'
+                'dense no-caps padding="0 12px"'
             ).classes("h-10 border border-black/25")
             with ui.row().classes("items-center gap-2"):
                 approve_button = CountedAction(

@@ -409,7 +409,7 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
                 selection="multiple",
                 marker="dataset-picker",
             )
-            table.table.props("flat bordered table-style='table-layout: fixed'")
+            table.table.props("table-style='table-layout: fixed'")
             table.table.add_slot(
                 "body-cell-name",
                 """
@@ -546,7 +546,7 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
                 selection="multiple",
                 marker="prior-job-picker",
             )
-            table.table.props("flat bordered table-style='table-layout: fixed'")
+            table.table.props("table-style='table-layout: fixed'")
             table.table.add_slot(
                 "body-cell-title",
                 """
