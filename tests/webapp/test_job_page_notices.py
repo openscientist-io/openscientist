@@ -175,3 +175,44 @@ async def test_a_reached_rate_limit_asks_to_wait(labels_of: LabelsOf, error: str
     assert "Cloud Provider Error" in labels
     assert f"Wait a few minutes, then {_NEW_JOB[0].lower()}{_NEW_JOB[1:]}" in labels
     assert _NEEDS_ADMIN not in labels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "shown", "title"),
+    [
+        (
+            400,
+            '{"type":"error","error":{"type":"invalid_request_error",'
+            '"message":"Your credit balance is too low. Please go to Plans & Billing."}}',
+            "invalid_request_error: Your credit balance is too low. Please go to Plans & Billing.",
+            "Cloud Provider Error",
+        ),
+        (
+            404,
+            '{"type":"error","error":{"type":"not_found_error","message":"model: unknown-1"}}',
+            "not_found_error: model: unknown-1",
+            "Configuration Error",
+        ),
+        (
+            500,
+            '{"error":{"message":"Internal server error"}} Try again later.',
+            "Internal server error",
+            "Runtime Error",
+        ),
+        (
+            400,
+            '{"error":{"type":"invalid_request_error","message":"The JSON schema is invalid"}}',
+            "invalid_request_error: The JSON schema is invalid",
+            "Unexpected Error",
+        ),
+    ],
+)
+async def test_an_api_error_shows_the_message_of_its_body(
+    labels_of: LabelsOf, status: int, body: str, shown: str, title: str
+) -> None:
+    labels = await labels_of(
+        status="failed", error_message=f"Iteration 3 failed: API Error: {status} {body}"
+    )
+    assert f"API Error: {status} {shown}" in labels
+    assert title in labels
