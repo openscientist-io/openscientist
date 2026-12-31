@@ -4,10 +4,7 @@ from collections.abc import Awaitable, Callable
 
 from nicegui import ui
 
-from openscientist.webapp_components.components.common import (
-    icon_button_template,
-    name_icon_button,
-)
+from openscientist.webapp_components.components.common import name_icon_button
 
 
 def render_job_id_slot(field_name: str = "job_id") -> str:
@@ -194,29 +191,6 @@ def render_job_title_slot(title_field: str, *, job_id_field: str = "job_id") -> 
                 class="os-table-link text-inherit no-underline"
                 :href="'/job/' + props.row.{job_id_field}"
             >{{{{ props.row.{title_field} }}}}</a>
-        </q-td>
-    """
-
-
-def render_actions_slot_with_delete() -> str:
-    """Quasar slot template for the actions column with share and delete buttons.
-
-    View is handled by the job ID badge and notifications on the job detail page.
-    """
-    share = icon_button_template(
-        'v-if="props.row.can_share" round flat dense size="sm" color="primary" icon="share" '
-        "@click=\"$parent.$emit('share-job', props.row.job_id)\"",
-        "'Share job'",
-    )
-    delete = icon_button_template(
-        'v-if="props.row.can_delete" round flat dense size="sm" color="negative" icon="delete" '
-        "@click=\"$parent.$emit('delete-job', props.row.job_id)\"",
-        "['completed', 'failed', 'cancelled'].includes(props.row.status) "
-        "? 'Delete job' : 'End or delete job'",
-    )
-    return f"""
-        <q-td :props="props">
-            <div class="row items-center gap-1 justify-center flex-wrap">{share}{delete}</div>
         </q-td>
     """
 

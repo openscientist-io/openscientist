@@ -13,12 +13,14 @@ import pytest
 import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
+from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, APIKey, Session, User
 from openscientist.webapp_components.components.paged_table import NO_MATCH_MESSAGE
+from openscientist.webapp_components.pages import api_keys
 from openscientist.webapp_components.pages.api_keys import api_keys_page
 from tests.db_outage import Forwarder
 from tests.webapp.conftest import ServedPage
@@ -272,29 +274,130 @@ async def test_the_create_dialog_always_opens_empty_and_without_an_error(
         assert reopened() == (True, "", None)
 
 
+def _tick(browser: SimulatedBrowser, *key_ids: str) -> None:
+    """Tick ``key_ids`` as the browser reports it, active or not."""
+    [table] = browser.find(ui.table).elements
+    rows = {row["id"]: row for row in table.rows}
+    browser.find(ui.table).trigger(
+        "selection",
+        {
+            "added": True,
+            "rows": [
+                rows.get(key_id, {"id": key_id, "name": "forged", "is_active": True})
+                for key_id in key_ids
+            ],
+            "keys": list(key_ids),
+        },
+    )
+
+
+async def _add_keys(test_engine: AsyncEngine, user_id: str, **active: bool) -> dict[str, str]:
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        keys = {
+            name: APIKey(
+                user_id=UUID(user_id), name=name, key_hash=uuid4().hex, is_active=is_active
+            )
+            for name, is_active in active.items()
+        }
+        db.add_all(keys.values())
+        await db.commit()
+    return {name: str(key.id) for name, key in keys.items()}
+
+
+async def _active(test_engine: AsyncEngine) -> set[str]:
+    async with AsyncSession(test_engine) as db:
+        return {str(i) for i in await db.scalars(select(APIKey.id).where(APIKey.is_active))}
+
+
 @pytest.mark.asyncio
-async def test_revoking_a_key_keeps_the_users_other_keys_listed(
+async def test_a_user_revokes_only_their_own_ticked_active_keys(
     database: Forwarder, key_holders: dict[str, str], test_engine: AsyncEngine
 ) -> None:
-    async with AsyncSession(test_engine, expire_on_commit=False) as db:
-        spare = APIKey(user_id=UUID(key_holders["user_id"]), name="spare", key_hash=uuid4().hex)
-        db.add(spare)
-        await db.commit()
+    keys = await _add_keys(test_engine, key_holders["user_id"], spare=True, kept=True, spent=False)
     async with user_simulation(root=api_keys_page) as browser:
         browser.http_client.cookies.set("session_token", key_holders["user_token"])
         await browser.open("/")
         await browser.should_see(kind=ui.table, retries=50)
-        browser.find(ui.table).trigger(
-            "revoke", {"id": key_holders["user_key"], "name": "user-script", "user_name": ""}
-        )
-        await browser.should_see("Revoke API Key")
-        browser.find(kind=ui.button, content="Revoke").click()
-        await browser.should_see("API key revoked", retries=50)
+        revoke = browser.find(kind=ui.button, marker="revoke-keys").elements.pop()
+        _tick(browser, keys["spent"])
+        assert not revoke.enabled
+        _tick(browser, key_holders["user_key"], keys["spare"], key_holders["admin_key"], "no-id")
+        assert revoke.enabled
+
+        browser.find(marker="revoke-keys").click()
+        await browser.should_see("Revoke these 2 API keys?")
+        await browser.should_see(kind=ui.item_label, content="user-script")
+        await browser.should_see(kind=ui.item_label, content="spare")
+        await browser.should_not_see(kind=ui.item_label, content="spent")
+        await browser.should_not_see(kind=ui.item_label, content="admin-script")
+        browser.find("Revoke 2 API keys").click()
+        await browser.should_see("Revoked 2 API keys", retries=50)
+        [table] = browser.find(ui.table).elements
+        assert len(table.rows) == 4
+        assert table.selected == []
+        assert not revoke.enabled
+    assert await _active(test_engine) >= {keys["kept"], key_holders["admin_key"]}
+    assert not await _active(test_engine) & {key_holders["user_key"], keys["spare"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["key", "session"])
+async def test_a_tick_the_user_can_no_longer_revoke_asks_nothing(
+    database: Forwarder, key_holders: dict[str, str], test_engine: AsyncEngine, ended: str
+) -> None:
+    """The key was revoked, or the user signed out, in another tab."""
+    async with user_simulation(root=api_keys_page) as browser:
+        browser.http_client.cookies.set("session_token", key_holders["user_token"])
+        await browser.open("/")
         await browser.should_see(kind=ui.table, retries=50)
-        rows = {
-            str(row["id"]): row for table in browser.find(ui.table).elements for row in table.rows
-        }
-        assert str(spare.id) in rows
+        [table] = browser.find(ui.table).elements
+        _tick(browser, key_holders["user_key"])
+        async with AsyncSession(test_engine) as db:
+            if ended == "key":
+                key = await db.get_one(APIKey, UUID(key_holders["user_key"]))
+                key.is_active = False
+            else:
+                await db.execute(
+                    delete(Session).where(Session.user_id == UUID(key_holders["user_id"]))
+                )
+            await db.commit()
+
+        browser.find(marker="revoke-keys").click()
+        deadline = time.monotonic() + 5
+        while table.selected or (ended == "key" and table.rows[0]["is_active"]):
+            assert time.monotonic() < deadline, f"still ticked or active: {table.rows}"
+            await asyncio.sleep(0.02)
+        await browser.should_not_see("This cannot be undone.")
+    assert (key_holders["user_key"] in await _active(test_engine)) == (ended == "session")
+
+
+@pytest.mark.asyncio
+async def test_an_admin_sees_whose_keys_go_and_which_one_stayed(
+    database: Forwarder,
+    key_holders: dict[str, str],
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    revoke_key = api_keys._revoke_key
+
+    async def fail_for_the_users(key_id: str, requester_id: str, is_admin: bool) -> bool:
+        if key_id == key_holders["user_key"]:
+            raise RuntimeError("database gone")
+        return await revoke_key(key_id, requester_id, is_admin)
+
+    monkeypatch.setattr(api_keys, "_revoke_key", fail_for_the_users)
+    async with user_simulation(root=api_keys_page) as browser:
+        browser.http_client.cookies.set("session_token", key_holders["admin_token"])
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        _tick(browser, key_holders["user_key"], key_holders["admin_key"])
+        browser.find(marker="revoke-keys").click()
+        await browser.should_see(kind=ui.item_label, content="user-script, owned by User")
+        await browser.should_see(kind=ui.item_label, content="admin-script, owned by Admin")
+        browser.find("Revoke 2 API keys").click()
+        await browser.should_see('Revoked 1 API key. Could not revoke "user-script"', retries=50)
+    active = await _active(test_engine)
+    assert key_holders["user_key"] in active and key_holders["admin_key"] not in active
 
 
 @pytest.mark.asyncio

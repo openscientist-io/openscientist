@@ -49,7 +49,6 @@ from openscientist.webapp_components.components.badges import render_job_id_badg
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     FONTAWESOME_HEAD_HTML,
-    CountedAction,
     container_status_color,
     empty_on_open,
     format_uptime,
@@ -63,7 +62,10 @@ from openscientist.webapp_components.components.common import (
     render_stat_badges,
     render_user_name_slot,
 )
-from openscientist.webapp_components.components.dialogs import render_dialog_title
+from openscientist.webapp_components.components.dialogs import (
+    open_confirm_dialog,
+    render_dialog_title,
+)
 from openscientist.webapp_components.components.job_table import (
     render_job_id_slot,
     render_job_title_slot,
@@ -74,6 +76,7 @@ from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
     TableSort,
+    TickedAction,
     shown_from,
 )
 from openscientist.webapp_components.pages.billing import render_billing_panel
@@ -677,7 +680,7 @@ def _setup_admin_users_table(
         else:
             title, question = "Remove Priority", f'Remove the priority of "{user_name}"?'
             detail = "Their queued jobs wait their turn like other users' jobs."
-        _open_confirm_dialog(
+        open_confirm_dialog(
             title=title,
             question=question,
             detail=detail,
@@ -868,34 +871,6 @@ def pending_summary_text(summary: PendingSummary, now: datetime) -> str:
     )
 
 
-def _open_confirm_dialog(
-    *,
-    title: str,
-    question: str,
-    detail: str,
-    confirm_label: str,
-    run: Callable[[], Awaitable[None]],
-    confirm_props: str = "color=negative",
-) -> None:
-    """Ask before ``run`` changes accounts."""
-
-    async def confirm() -> None:
-        dialog.close()
-        await run()
-
-    with ui.dialog() as dialog, ui.card().classes("w-96"):
-        render_dialog_title(dialog, title).classes("text-lg font-bold mb-2")
-        ui.label(question).classes("mb-2")
-        ui.label(detail).classes("text-sm text-gray-600 mb-4")
-        render_dialog_actions(
-            on_confirm=confirm,
-            on_cancel=dialog.close,
-            confirm_label=confirm_label,
-            confirm_props=confirm_props,
-        )
-    dialog.open()
-
-
 async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable[None]]) -> None:
     """Delete ``user_ids`` once the caller's admin session survives a re-check,
     telling the admin how many went and why any stayed."""
@@ -1010,31 +985,16 @@ async def render_users_panel(
             show_pending_count(summary.count)
         return page
 
-    def ticked_rows() -> list[dict[str, object]]:
-        return users.selected
-
-    def ticked_ids(keep: Callable[[dict[str, object]], bool]) -> list[UUID]:
-        return [UUID(str(row["id"])) for row in ticked_rows() if keep(row)]
-
-    def show_ticked() -> None:
-        rows = ticked_rows()
-        approve_button.show(sum(not row["is_approved"] for row in rows))
-        remove_button.show(sum(bool(row["is_approved"]) for row in rows))
-        reject_button.show(sum(not row["is_rejected"] for row in rows))
-        delete_button.show(len(rows))
-        export_button.show(len(rows), always_enabled=True)
-
     async def changed() -> None:
         users.clear_selection()
-        show_ticked()
         await users.reload()
 
-    async def approve_ticked() -> None:
-        await _change_ticked(approve_users, ticked_ids(lambda row: not row["is_approved"]), changed)
+    async def approve_ticked(ticked: list[str]) -> None:
+        await _change_ticked(approve_users, [UUID(key) for key in ticked], changed)
 
-    def remove_ticked() -> None:
-        user_ids = ticked_ids(lambda row: bool(row["is_approved"]))
-        _open_confirm_dialog(
+    def remove_ticked(ticked: list[str]) -> None:
+        user_ids = [UUID(key) for key in ticked]
+        open_confirm_dialog(
             title="Remove Approval",
             question=f"Return {account_count(len(user_ids))} to pending?",
             detail="They can still sign in but cannot start jobs until an admin approves "
@@ -1043,9 +1003,9 @@ async def render_users_panel(
             run=partial(_change_ticked, remove_approvals, user_ids, changed),
         )
 
-    def reject_ticked() -> None:
-        user_ids = ticked_ids(lambda row: not row["is_rejected"])
-        _open_confirm_dialog(
+    def reject_ticked(ticked: list[str]) -> None:
+        user_ids = [UUID(key) for key in ticked]
+        open_confirm_dialog(
             title="Reject Accounts",
             question=f"Reject {account_count(len(user_ids))}?",
             detail="They are signed out and cannot sign in until an admin approves them "
@@ -1054,9 +1014,9 @@ async def render_users_panel(
             run=partial(_change_ticked, reject_users, user_ids, changed),
         )
 
-    def delete_ticked() -> None:
-        user_ids = ticked_ids(lambda _row: True)
-        _open_confirm_dialog(
+    def delete_ticked(ticked: list[str]) -> None:
+        user_ids = [UUID(key) for key in ticked]
+        open_confirm_dialog(
             title="Delete Users",
             question=f"Delete {account_count(len(user_ids))}?",
             detail="This removes the accounts. Their jobs become orphaned.",
@@ -1064,24 +1024,19 @@ async def render_users_panel(
             run=partial(_delete_users, user_ids, changed),
         )
 
-    async def export_ticked() -> None:
+    async def export_ticked(ticked: list[str]) -> None:
         await _export_users_csv(
             current_user_id,
             shown[0],
             users.search_text,
             users.sort or _default_user_sort(shown[0]),
-            ticked_ids(lambda _row: True),
+            [UUID(key) for key in ticked],
         )
 
     async def show_filter(event: ValueChangeEventArguments) -> None:
         shown[0] = event.value
         users.clear_selection()
-        show_ticked()
         await users.reorder(_default_user_sort(shown[0]))
-
-    def setup(table: ui.table) -> None:
-        _setup_admin_users_table(table, changed)
-        table.on_select(show_ticked)
 
     with ui.column().classes("w-full gap-4"):
         summary_label = ui.label().classes("text-sm text-gray-700")
@@ -1090,40 +1045,44 @@ async def render_users_panel(
                 'dense no-caps padding="0 12px"'
             ).classes("h-10 border border-black/25")
             with ui.row().classes("items-center gap-2"):
-                approve_button = CountedAction(
+                approve_button = TickedAction(
                     "approve-ticked",
                     "done_all",
                     "positive",
                     "Approve the ticked accounts",
                     approve_ticked,
+                    applies=lambda row: not row["is_approved"],
                 )
-                remove_button = CountedAction(
+                remove_button = TickedAction(
                     "remove-ticked",
                     "remove_circle",
                     "warning",
                     "Return the ticked approved accounts to pending",
                     remove_ticked,
+                    applies=lambda row: bool(row["is_approved"]),
                 )
-                reject_button = CountedAction(
+                reject_button = TickedAction(
                     "reject-ticked",
                     "block",
                     "negative",
                     "Reject the ticked accounts, which then cannot sign in",
                     reject_ticked,
+                    applies=lambda row: not row["is_rejected"],
                 )
-                delete_button = CountedAction(
+                delete_button = TickedAction(
                     "delete-ticked",
                     "delete",
                     "negative",
                     "Delete the ticked users",
                     delete_ticked,
                 )
-                export_button = CountedAction(
+                export_button = TickedAction(
                     "export-csv",
                     "download",
                     "primary",
                     "Download the ticked users, or every user listed, as CSV",
                     export_ticked,
+                    always_enabled=True,
                 )
         users = PagedTable(
             load_page,
@@ -1132,13 +1091,19 @@ async def render_users_panel(
             search_placeholder="Search users by name, email or domain",
             empty="No user has this approval status.",
             error_message="Error loading users. Check server logs for details.",
-            setup=setup,
+            setup=partial(_setup_admin_users_table, reload_users=changed),
             dense=True,
             selection="multiple",
+            ticked_actions=[
+                approve_button,
+                remove_button,
+                reject_button,
+                delete_button,
+                export_button,
+            ],
             beside_search=beside_search,
             sort=_default_user_sort(status),
         )
-    show_ticked()
     await users.reload()
 
 

@@ -167,7 +167,7 @@ def test_the_table_fits_the_viewport_and_the_question_wraps(page_width: int) -> 
             "Created",
         }
         assert not hidden_labels & headers, "the hidden columns are gone at a phone width"
-        assert {"Research Question", "Status", "Actions"} <= headers
+        assert {"Research Question", "Status"} <= headers
     else:
         assert headers == {c["label"] for c in _OWNED_COLUMNS}, "every column stays at 1440"
 
@@ -238,13 +238,6 @@ def _cell(column: dict[str, str], row: dict[str, str]) -> str:
         content = f'<a id="question-link" class="os-jobs-question">{row["question"]}</a>'
     elif name == "status":
         content = f'<span style="white-space:nowrap">✓ {row["status"]}</span>'
-    elif name == "actions":
-        content = (
-            '<span style="display:inline-flex;gap:4px">'
-            '<span style="display:inline-block;width:24px;height:24px"></span>'
-            '<span style="display:inline-block;width:24px;height:24px"></span>'
-            "</span>"
-        )
     else:
         content = {
             "iterations": "2/15",

@@ -1,11 +1,10 @@
 """Jobs list page."""
 
 import logging
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING
 from uuid import UUID
 
 from nicegui import ui
@@ -38,16 +37,16 @@ from openscientist.webapp_components.components.banners import (
 from openscientist.webapp_components.components.common import (
     render_page_title,
     render_permission_badge_slot,
+    render_search_actions,
     render_stat_badges,
 )
 from openscientist.webapp_components.components.dialogs import (
+    open_delete_jobs_dialog,
     owned_job_for_caller,
-    render_delete_dialog,
     render_share_dialog,
 )
 from openscientist.webapp_components.components.feedback import render_feedback_button
 from openscientist.webapp_components.components.job_table import (
-    render_actions_slot_with_delete,
     render_cost_slot,
     render_job_id_slot,
     render_question_slot,
@@ -57,14 +56,12 @@ from openscientist.webapp_components.components.navigation import render_navigat
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    TickedAction,
     shown_from,
 )
 from openscientist.webapp_components.components.queue import queue_explanation
 from openscientist.webapp_components.utils import session_checked_timer
 from openscientist.webapp_components.utils.address import PageAddress
-
-if TYPE_CHECKING:
-    from openscientist.job_manager import JobManager
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +110,6 @@ _COST_COLUMN = {
     "align": "center",
     **shown_from("laptop"),
 }
-_ACTIONS_COLUMN = {"name": "actions", "label": "Actions", "field": "actions", "align": "center"}
 
 _OWNED_COLUMNS = [
     _JOB_ID_COLUMN,
@@ -135,7 +131,6 @@ _OWNED_COLUMNS = [
         "align": "left",
         **shown_from("tablet"),
     },
-    _ACTIONS_COLUMN,
 ]
 
 _SHARED_COLUMNS = [
@@ -165,7 +160,6 @@ _SHARED_COLUMNS = [
     },
     _FINDINGS_COLUMN,
     _COST_COLUMN,
-    _ACTIONS_COLUMN,
 ]
 
 
@@ -264,6 +258,16 @@ async def _shared_page(
         .order_by(Job.updated_at.desc(), Job.id)
     )
     return [(_ListedJob(*row[2:]), row[0], row[1]) for row in result]
+
+
+async def _owned_ids(owner_id: UUID, job_ids: Collection[str]) -> set[str]:
+    """Those of ``job_ids``, which the browser names, that ``owner_id`` owns."""
+    async with get_session_ctx() as session:
+        await set_current_user(session, owner_id)
+        found = await session.scalars(
+            _owned_jobs(owner_id, "").where(Job.id.cast(String).in_(job_ids))
+        )
+        return {str(job_id) for job_id in found}
 
 
 async def _owned_status_counts(session: AsyncSession, owner_id: UUID) -> dict[str, int]:
@@ -383,29 +387,9 @@ def _job_cells(
     }
 
 
-def _owned_rows(
-    jobs: Sequence[_ListedJob],
-    findings_counts: Mapping[UUID, int],
-    spends: Mapping[UUID, float],
-    show_costs: bool = True,
-    *,
-    standings: Mapping[UUID, QueueStanding],
-) -> list[dict[str, object]]:
-    """Build owned-jobs table rows."""
-    return [
-        {
-            **_job_cells(job, findings_counts, spends, show_costs, standings),
-            "can_share": True,
-            "can_delete": True,
-        }
-        for job in jobs
-    ]
-
-
 def _shared_rows(
     shared_jobs: Sequence[tuple[_ListedJob, str, str]],
     findings_counts: Mapping[UUID, int],
-    current_user_is_admin: bool,
     spends: Mapping[UUID, float],
     show_costs: bool = True,
     *,
@@ -417,8 +401,6 @@ def _shared_rows(
             **_job_cells(job, findings_counts, spends, show_costs, standings),
             "owner": owner,
             "permission": permission,
-            "can_share": False,
-            "can_delete": current_user_is_admin,
         }
         for job, owner, permission in shared_jobs
     ]
@@ -472,7 +454,7 @@ async def _load_owned_jobs(
     standings = await _queue_standings(jobs, busy_job_ids)
     badges.show(status_counts, spend, show_costs)
     return TablePage(
-        _owned_rows(jobs, findings_counts, spends, show_costs, standings=standings),
+        [_job_cells(job, findings_counts, spends, show_costs, standings) for job in jobs],
         total,
         unsearched_total=sum(status_counts.values()),
     )
@@ -481,7 +463,6 @@ async def _load_owned_jobs(
 async def _load_shared_jobs(
     *,
     current_user_id: str,
-    current_user_is_admin: bool,
     table: ui.table,
     busy_job_ids: Callable[[], Collection[str]],
     search: str,
@@ -504,9 +485,7 @@ async def _load_shared_jobs(
         await set_current_user(session, user_id)
         spends = await job_spends(session, job_ids) if show_costs else {}
     standings = await _queue_standings((job for job, _, _ in shared_jobs), busy_job_ids)
-    rows = _shared_rows(
-        shared_jobs, findings_counts, current_user_is_admin, spends, show_costs, standings=standings
-    )
+    rows = _shared_rows(shared_jobs, findings_counts, spends, show_costs, standings=standings)
     return TablePage(rows, total)
 
 
@@ -518,7 +497,6 @@ def _setup_jobs_table(table: ui.table, *, extra_slots: Mapping[str, str]) -> Non
     for name, template in extra_slots.items():
         table.add_slot(name, template)
     table.add_slot("body-cell-cost", render_cost_slot())
-    table.add_slot("body-cell-actions", render_actions_slot_with_delete())
 
 
 def _render_empty_state(title: str, hint: str, *, new_job: bool, icon: str) -> None:
@@ -532,25 +510,10 @@ def _render_empty_state(title: str, hint: str, *, new_job: bool, icon: str) -> N
 
 
 async def _show_share_dialog(job_id: str) -> None:
-    """Open the share dialog when the caller owns the job the event names."""
+    """Open the share dialog when the caller owns the ticked job."""
     if await owned_job_for_caller(job_id, get_current_user_id()) is None:
         return
     dialog = render_share_dialog(job_id)
-    await dialog.open()
-
-
-async def _show_delete_dialog(
-    *,
-    job_id: str,
-    job_manager: "JobManager",
-    on_changed: Callable[[], Awaitable[None] | None],
-) -> None:
-    """Open the bin popup when the caller owns the job the event names, and
-    refresh the table once the job ends or is deleted. A missing job and
-    another user's job both open nothing, so the event reveals neither."""
-    if await owned_job_for_caller(job_id, get_current_user_id()) is None:
-        return
-    dialog = render_delete_dialog(job_id, job_manager, on_deleted=on_changed, on_ended=on_changed)
     await dialog.open()
 
 
@@ -563,7 +526,6 @@ async def jobs_page() -> None:
 
     job_manager = web_app.get_job_manager()
     is_configured, provider_name, config_errors = check_provider_config()
-    current_user_is_admin = is_current_user_admin()
     current_user_id = get_current_user_id()
     assert current_user_id is not None
     can_start_jobs = can_current_user_start_jobs()
@@ -594,7 +556,7 @@ async def jobs_page() -> None:
         with ui.tab_panel(my_jobs_tab):
 
             async def load_my_jobs(search: str, offset: int, limit: int) -> TablePage:
-                return await _load_owned_jobs(
+                page = await _load_owned_jobs(
                     current_user_id=current_user_id,
                     badges=badges,
                     table=my_jobs.table,
@@ -603,15 +565,32 @@ async def jobs_page() -> None:
                     offset=offset,
                     limit=limit,
                 )
+                job_actions.set_visibility(bool(page.unsearched_total))
+                return page
 
-            def setup_my_jobs(table: ui.table) -> None:
-                _setup_jobs_table(table, extra_slots={})
-                table.on("share-job", lambda e: _show_share_dialog(e.args))
-                table.on(
-                    "delete-job",
-                    lambda e: _show_delete_dialog(
-                        job_id=e.args, job_manager=job_manager, on_changed=my_jobs.reload
-                    ),
+            async def jobs_changed() -> None:
+                my_jobs.clear_selection()
+                await my_jobs.reload()
+
+            async def share_ticked(ticked: list[str]) -> None:
+                await _show_share_dialog(ticked[0])
+
+            async def delete_ticked(ticked: list[str]) -> None:
+                await open_delete_jobs_dialog(ticked, job_manager, on_changed=jobs_changed)
+
+            job_actions = render_search_actions()
+            job_actions.set_visibility(False)
+            with job_actions:
+                share_button = TickedAction(
+                    "share-job",
+                    "share",
+                    "primary",
+                    "Share the ticked job",
+                    share_ticked,
+                    unless_one="Tick exactly one job to share it",
+                )
+                delete_button = TickedAction(
+                    "delete-jobs", "delete", "negative", "Delete the ticked jobs", delete_ticked
                 )
 
             my_jobs = PagedTable(
@@ -628,7 +607,13 @@ async def jobs_page() -> None:
                 ),
                 error_message="Couldn't load your jobs. Retrying.",
                 marker="owned-jobs",
-                setup=setup_my_jobs,
+                setup=partial(_setup_jobs_table, extra_slots={}),
+                dense=True,
+                selection="multiple",
+                row_name="question",
+                ticked_actions=[share_button, delete_button],
+                existing=partial(_owned_ids, UUID(current_user_id)),
+                beside_search=job_actions,
                 search=address.get("search"),
                 on_search=partial(address.set, "search"),
             )
@@ -638,23 +623,11 @@ async def jobs_page() -> None:
             async def load_shared_jobs(search: str, offset: int, limit: int) -> TablePage:
                 return await _load_shared_jobs(
                     current_user_id=current_user_id,
-                    current_user_is_admin=current_user_is_admin,
                     table=shared_jobs.table,
                     busy_job_ids=busy_job_ids,
                     search=search,
                     offset=offset,
                     limit=limit,
-                )
-
-            def setup_shared_jobs(table: ui.table) -> None:
-                _setup_jobs_table(
-                    table, extra_slots={"body-cell-permission": render_permission_badge_slot()}
-                )
-                table.on(
-                    "delete-job",
-                    lambda e: _show_delete_dialog(
-                        job_id=e.args, job_manager=job_manager, on_changed=shared_jobs.reload
-                    ),
                 )
 
             shared_jobs = PagedTable(
@@ -671,7 +644,11 @@ async def jobs_page() -> None:
                 ),
                 error_message="Couldn't load the shared jobs. Retrying.",
                 marker="shared-jobs",
-                setup=setup_shared_jobs,
+                setup=partial(
+                    _setup_jobs_table,
+                    extra_slots={"body-cell-permission": render_permission_badge_slot()},
+                ),
+                dense=True,
                 search=address.get("shared_search"),
                 on_search=partial(address.set, "shared_search"),
             )

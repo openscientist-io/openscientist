@@ -167,6 +167,11 @@ def render_stat_badges(
     return badges_row
 
 
+def counted(count: int, thing: str) -> str:
+    """``count`` of ``thing``, whose plural adds an s, in words."""
+    return f"{count} {thing}" if count == 1 else f"{count} {thing}s"
+
+
 def render_empty_state(message: str) -> None:
     """Render a styled empty state message."""
     ui.label(message).classes("text-gray-500 text-center p-8")
@@ -203,6 +208,25 @@ def render_search_actions() -> ui.row:
     return ui.row().classes("flex-1 items-center justify-end gap-2")
 
 
+def _named_action(
+    marker: str,
+    icon: str,
+    color: str,
+    name: str,
+    on_click: Callable[[], Awaitable[None] | None],
+) -> tuple[ui.button, ui.tooltip]:
+    # The tooltip hangs on the wrapper, since a disabled button hears no pointer.
+    with ui.element("span"):
+        tooltip = ui.tooltip(name)
+        button = (
+            ui.button(icon=icon, on_click=on_click, color=color)
+            .mark(marker)
+            .props(f'dense aria-label="{name}"')
+            .classes("h-10 w-10")
+        )
+    return button, tooltip
+
+
 def render_search_action(
     marker: str,
     icon: str,
@@ -212,13 +236,7 @@ def render_search_action(
 ) -> ui.button:
     """An icon button as tall as the search box beside it, with ``tooltip``
     naming the action, shown even while disabled."""
-    with ui.element("span").tooltip(tooltip):
-        return (
-            ui.button(icon=icon, on_click=on_click, color=color)
-            .mark(marker)
-            .props(f'dense aria-label="{tooltip}"')
-            .classes("h-10 w-10")
-        )
+    return _named_action(marker, icon, color, tooltip, on_click)[0]
 
 
 class CountedAction:
@@ -233,9 +251,14 @@ class CountedAction:
         on_click: Callable[[], Awaitable[None] | None],
     ) -> None:
         self._color = color
-        self.button = render_search_action(marker, icon, color, tooltip, on_click)
+        self.button, self._tooltip = _named_action(marker, icon, color, tooltip, on_click)
         with self.button:
             self.badge = ui.badge(color="grey-9").props("floating").mark(f"{marker}-count")
+
+    def rename(self, name: str) -> None:
+        """Change the tooltip, which is also the name a screen reader says."""
+        self._tooltip.set_text(name)
+        self.button.props["aria-label"] = name
 
     def show(self, count: int, *, always_enabled: bool = False) -> None:
         """Show ``count`` in the badge, enabled when above zero or always."""
