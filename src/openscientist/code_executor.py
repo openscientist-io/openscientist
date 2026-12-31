@@ -61,12 +61,15 @@ def _without_cjk_fallback(families: list[str]) -> list[str]:
 ALLOWED_IMPORTS = [
     # Core scientific computing
     "pandas",
+    "polars",
     "numpy",
     "scipy",
     "matplotlib",
     "seaborn",
     "statsmodels",
+    "pingouin",
     "sklearn",
+    "umap",
     # Standard library (safe modules)
     "math",
     "statistics",
@@ -83,11 +86,16 @@ ALLOWED_IMPORTS = [
     "requests",  # HTTP requests (for KBase, external APIs)
     # Domain-specific
     "networkx",  # Network/graph analysis (for pathways)
+    "igraph",
+    "leidenalg",
+    "Bio",
+    "PIL",
     "pyoxigraph",  # SPARQL over the Oxigraph stores of ontology datasets
     # Single-cell genomics
     "scanpy",
     "anndata",
     "h5py",
+    "pydeseq2",
 ]
 
 
