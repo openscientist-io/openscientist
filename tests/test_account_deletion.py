@@ -22,6 +22,7 @@ from openscientist.database.models import (
     UserFeedback,
 )
 from openscientist.job_manager import JobManager
+from openscientist.webapp_components.pages.admin import delete_user
 from tests.db_outage import Forwarder
 
 
@@ -112,6 +113,61 @@ async def test_deleting_an_account_removes_what_the_user_owns(
         assert cost is not None
         assert (cost.user_id, cost.job_id) == (None, None)
     assert sorted(path.name for path in tmp_path.iterdir()) == [str(accounts.staying_job)]
+
+
+@pytest.mark.asyncio
+async def test_an_admin_deleting_a_user_deletes_their_jobs_and_keeps_their_feedback(
+    accounts: _Accounts, test_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    manager = JobManager(jobs_dir=tmp_path)
+    for job_id in [*accounts.leaving_jobs, accounts.staying_job]:
+        (tmp_path / str(job_id)).mkdir()
+    async with AsyncSession(test_engine) as db:
+        feedback_id = await db.scalar(
+            select(UserFeedback.id).where(UserFeedback.user_id == accounts.leaving)
+        )
+
+    try:
+        async with AsyncSession(test_engine) as session:
+            with patch.object(manager, "_run_job"):
+                assert await delete_user(session, accounts.leaving, manager) == (
+                    True,
+                    "User deleted successfully",
+                )
+
+        async with AsyncSession(test_engine) as db:
+            assert await db.get(User, accounts.leaving) is None
+            for job_id in accounts.leaving_jobs:
+                assert await db.get(Job, job_id) is None
+            assert await db.get(Job, accounts.staying_job) is not None
+            feedback = await db.get_one(UserFeedback, feedback_id)
+            assert feedback.user_id is None
+            assert (await db.get_one(CostRecord, accounts.cost_record)).job_id is None
+        assert [path.name for path in tmp_path.iterdir()] == [str(accounts.staying_job)]
+    finally:
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(UserFeedback).where(UserFeedback.id == feedback_id))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_admin_deleting_an_administrator_is_refused_and_keeps_their_jobs(
+    accounts: _Accounts, test_engine: AsyncEngine, tmp_path: Path
+) -> None:
+    async with AsyncSession(test_engine) as db:
+        db.add(Administrator(user_id=accounts.leaving))
+        await db.commit()
+
+    async with AsyncSession(test_engine) as session:
+        assert await delete_user(session, accounts.leaving, JobManager(jobs_dir=tmp_path)) == (
+            False,
+            "Remove an administrator's admin rights before deleting their account",
+        )
+
+    async with AsyncSession(test_engine) as db:
+        assert await db.get(User, accounts.leaving) is not None
+        for job_id in accounts.leaving_jobs:
+            assert await db.get(Job, job_id) is not None
 
 
 @pytest.mark.asyncio

@@ -37,7 +37,11 @@ from openscientist.admin.orphan_jobs import (
     count_orphaned_jobs,
     list_orphaned_jobs,
 )
-from openscientist.auth.account import remove_user
+from openscientist.auth.account import (
+    AdministratorAccountError,
+    lock_user_without_jobs,
+    remove_user,
+)
 from openscientist.auth.fastapi_routes import _hash_token, generate_review_token
 from openscientist.auth.middleware import get_current_user_id, require_admin, require_auth
 from openscientist.budget import format_spend
@@ -90,6 +94,7 @@ from openscientist.webapp_components.utils.address import PageAddress
 from openscientist.webapp_components.utils.permissions import admin_access, admin_user_id
 
 if TYPE_CHECKING:
+    from openscientist.job_manager import JobManager
     from openscientist.webapp_components.utils.container_dashboard import (
         ContainerInfo,
         DashboardData,
@@ -398,13 +403,16 @@ async def _confirm_assign_orphaned_job(
         ui.notify("Failed to assign job. Check server logs.", color="negative")
 
 
-async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
+async def delete_user(
+    session: AsyncSession, user_id: UUID, job_manager: "JobManager"
+) -> tuple[bool, str]:
     """
-    Delete a user from the system.
+    Delete a user and their jobs from the system.
 
     Args:
         session: Admin database session
         user_id: User to delete
+        job_manager: Cancels and deletes the user's jobs
 
     Returns:
         Tuple of (success, message)
@@ -418,9 +426,10 @@ async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
     if current_user_id == str(user_id):
         return False, "You cannot delete your own account"
 
-    stmt = select(User).where(User.id == user_id)
-    result = await session.execute(stmt)
-    user = result.scalar_one_or_none()
+    try:
+        user = await lock_user_without_jobs(session, user_id, job_manager)
+    except AdministratorAccountError:
+        return False, "Remove an administrator's admin rights before deleting their account"
 
     if not user:
         return False, "User not found"
@@ -895,8 +904,10 @@ async def _emails_for_admin(user_ids: list[UUID]) -> dict[UUID, str] | None:
 
 
 async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable[None]]) -> None:
-    """Delete ``user_ids`` once the caller's admin session survives a re-check,
-    telling the admin how many went and why any stayed."""
+    """Delete ``user_ids`` and their jobs once the caller's admin session survives
+    a re-check, telling the admin how many went and why any stayed."""
+    from openscientist.web_app import get_job_manager
+
     access = await admin_access()
     if access is None:
         return
@@ -905,7 +916,7 @@ async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable
     try:
         async with access.session() as session:
             for user_id in user_ids:
-                success, message = await delete_user(session, user_id)
+                success, message = await delete_user(session, user_id, get_job_manager())
                 if success:
                     deleted.append(user_id)
                 else:
@@ -1049,9 +1060,9 @@ async def render_users_panel(
             title="Delete account" if one else "Delete accounts",
             question=f"Delete {account_count(len(emails))}?",
             items=list(emails.values()),
-            detail=f"The jobs of {'this account' if one else 'these accounts'} stay without an "
-            "owner. Only admins can see them, except for jobs that were shared or made public, "
-            "which stay visible to the same people. This cannot be undone.",
+            detail=f"This deletes the {'account and all its' if one else 'accounts and all their'} "
+            "jobs, with their reports, findings, chats and files, for everyone who can see them. "
+            "This cannot be undone.",
             confirm_label=f"Delete {account_count(len(emails))}",
             run=partial(_delete_users, list(emails), changed),
             typed=next(iter(emails.values())) if one else str(len(emails)),
