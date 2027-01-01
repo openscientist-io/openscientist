@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import logging
 import re
+import xml.etree.ElementTree as etree  # noqa: N813
 from pathlib import Path
 
 import jinja2
 import markdown as md  # type: ignore[import-untyped]
 from markdown.extensions import Extension  # type: ignore[import-untyped]
 from markdown.preprocessors import Preprocessor  # type: ignore[import-untyped]
+from markdown.treeprocessors import Treeprocessor  # type: ignore[import-untyped]
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
 from openscientist.job_files import read_job_file_text
@@ -54,6 +56,25 @@ class _PmidBadgeExtension(Extension):  # type: ignore[misc]
         # Behind fenced_code (25) and the diagrams, whose source a badge would
         # break, and ahead of html_block (20), which takes in the badges.
         markdown.preprocessors.register(_PmidBadgePreprocessor(markdown), "pmid_badges", 22)
+
+
+class _TableScrollTreeprocessor(Treeprocessor):  # type: ignore[misc]
+    """Put each table in a box of its own, which scrolls a table wider than
+    the screen without moving the text around it."""
+
+    def run(self, root: etree.Element) -> None:
+        for parent in list(root.iter()):
+            for index, child in enumerate(parent):
+                if child.tag == "table":
+                    scroller = etree.Element("div", {"class": "table-scroll"})
+                    scroller.tail, child.tail = child.tail, None
+                    scroller.append(child)
+                    parent[index] = scroller
+
+
+class _TableScrollExtension(Extension):  # type: ignore[misc]
+    def extendMarkdown(self, markdown: md.Markdown) -> None:  # noqa: N802
+        markdown.treeprocessors.register(_TableScrollTreeprocessor(markdown), "table_scroll", 4)
 
 
 def _load_css() -> str:
@@ -118,6 +139,7 @@ def render_report_html(
             "toc",
             "attr_list",
             _PmidBadgeExtension(),
+            _TableScrollExtension(),
             FigureExtension(
                 provenance_dir=str(provenance_dir),
                 use_base64=embed_images,
