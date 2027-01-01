@@ -55,7 +55,7 @@ def render_page_title(title: str, *, visible: bool = False) -> ui.label:
 def render_project_resource_links() -> None:
     """Render a compact row of project resource links."""
     with ui.column().classes("w-full items-center gap-2"):
-        ui.label("Resources").classes("text-xs font-semibold uppercase tracking-wide text-cyan-600")
+        ui.label("Resources").classes("text-xs font-semibold text-cyan-600")
         with ui.row().classes("w-full justify-center gap-2 flex-wrap"):
             for label, target in get_project_resource_links():
                 ui.link(label, target=target, new_tab=target.startswith("http")).classes(
@@ -460,8 +460,20 @@ FLAT_SURFACE_STYLES = """
 """
 
 
+TYPED_CASE_STYLES = """
+<style>
+@layer components {
+    .q-btn,
+    .q-tab {
+        text-transform: none;
+    }
+}
+</style>
+"""
+
+
 def _inject_density_styles() -> None:
-    """Register the shared CSS for flat surfaces, compact cards, field rows and the env tooltip.
+    """Register the CSS every page shares.
 
     Call exactly once at app bootstrap (same reason as ``register_badge_head_html``).
     """
@@ -499,6 +511,7 @@ def _inject_density_styles() -> None:
     )
     ui.add_head_html(FIELD_ROW_STYLES, shared=True)
     ui.add_head_html(FLAT_SURFACE_STYLES, shared=True)
+    ui.add_head_html(TYPED_CASE_STYLES, shared=True)
 
 
 def place_toasts_below_header() -> None:

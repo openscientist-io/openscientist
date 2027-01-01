@@ -291,9 +291,7 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
         ui.label("Datasets").classes("text-subtitle2 font-bold")
         with ui.row().classes("items-center gap-2"):
             count = ui.label().classes("text-sm text-gray-600")
-            add_button = ui.button("Add datasets", icon="add").props(
-                "outline dense no-caps color=primary"
-            )
+            add_button = ui.button("Add datasets", icon="add").props("outline dense color=primary")
         chips = ui.row().classes("gap-2 mt-1")
         ui.label(
             "Only users with access to every dataset you pick can be given access "
@@ -445,8 +443,8 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
                 dialog.close()
 
             with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("Pick all shown", on_click=pick_shown).props("flat no-caps")
-                ui.button("Clear", on_click=clear).props("flat no-caps")
+                ui.button("Pick all shown", on_click=pick_shown).props("flat")
+                ui.button("Clear", on_click=clear).props("flat")
                 ui.button("Cancel", on_click=dialog.close).props("flat")
                 ui.button("Done", on_click=done).props("color=primary")
         dialog.open()
@@ -462,7 +460,7 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
         with ui.row().classes("items-center gap-2"):
             count = ui.label().classes("text-sm text-gray-600")
             add_button = ui.button("Add earlier jobs", icon="add").props(
-                "outline dense no-caps color=primary"
+                "outline dense color=primary"
             )
         chips = ui.row().classes("gap-2 mt-1")
 
@@ -567,7 +565,7 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
                 dialog.close()
 
             with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("Clear", on_click=table.clear_selection).props("flat no-caps")
+                ui.button("Clear", on_click=table.clear_selection).props("flat")
                 ui.button("Cancel", on_click=dialog.close).props("flat")
                 ui.button("Done", on_click=done).props("color=primary")
         dialog.open()
@@ -601,7 +599,7 @@ async def _render_datasets_line(user_id: uuid.UUID) -> None:
         ui.label(
             f"This job gets {total} dataset{'' if total == 1 else 's'} read-only under /datasets."
         )
-        ui.button("View", on_click=view).props("flat dense no-caps color=primary")
+        ui.button("View", on_click=view).props("flat dense color=primary")
 
 
 _TITLE = "Submit discovery job"

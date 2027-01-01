@@ -130,5 +130,5 @@ def render_feedback_button() -> None:
             send_button = ui.button("Send", icon="send", on_click=send).props("color=primary")
 
     ui.button("Feedback", icon="feedback", on_click=open_dialog).props(
-        "flat dense no-caps color=grey-8"
+        "flat dense color=grey-8"
     ).tooltip("Send a message to the team")

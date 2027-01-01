@@ -211,9 +211,7 @@ async def _render_research_question_card(context: _JobDetailContext) -> None:
             with ui.element("div").classes(
                 "mt-3 p-3 bg-emerald-50 border-l-4 border-emerald-500 rounded"
             ):
-                ui.label("Consensus Answer").classes(
-                    "text-xs font-bold text-emerald-700 uppercase tracking-wide"
-                )
+                ui.label("Consensus Answer").classes("text-xs font-bold text-emerald-700")
                 ui.label(consensus).classes("text-emerald-900 mt-1")
 
 
