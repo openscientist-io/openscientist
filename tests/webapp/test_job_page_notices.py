@@ -151,6 +151,40 @@ async def test_an_internal_error_does_not_blame_the_data_files(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (
+            "JSONDecodeError: Expecting value: line 1 column 1 (char 0) (raised in raw_decode at decoder.py:356)",
+            "Error: Expecting value: line 1 column 1 (char 0) (raised in raw_decode at decoder.py:356)",
+        ),
+        (
+            "Iteration 2 failed: API Error: Could not reach api.anthropic.com. Try again later.",
+            "API Error: Could not reach api.anthropic.com.",
+        ),
+        ("ValueError: no data in a.csv\nsecond line", "Error: no data in a.csv"),
+        (
+            "Iteration 2 failed: claude-sonnet-4.5 gave no answer. Try again later.",
+            "Iteration 2 failed: claude-sonnet-4.5 gave no answer",
+        ),
+    ],
+)
+async def test_an_error_message_is_not_cut_at_a_dot_inside_a_name(
+    labels_of: LabelsOf, error: str, shown: str
+) -> None:
+    assert shown in await labels_of(status="failed", error_message=error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame", ["check_budget at budget.py:226", "connect at mcp_server.py:12"])
+async def test_the_file_an_error_was_raised_in_does_not_choose_the_card(
+    labels_of: LabelsOf, frame: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=f"KeyError: 'x' (raised in {frame})")
+    assert "Unexpected Error" in labels
+
+
+@pytest.mark.asyncio
 async def test_an_unexpected_error_suggests_a_new_job_without_requiring_the_administrator(
     labels_of: LabelsOf,
 ) -> None:
