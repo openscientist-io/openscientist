@@ -19,7 +19,9 @@ CATEGORY_SERVER = "server"
 CATEGORY_UNKNOWN = "unknown"
 
 _TEXT_PATTERN = r'"text"\s*:\s*"([^"]+)"'
-_ERROR_PATTERN = r'(?:API Error|Error):\s*(.+?)(?:\.|$|")'
+_SENTENCE_END_PATTERN = r"\.(?=\s|$)"
+_ERROR_PATTERN = rf'(?:API Error|Error):\s*(.+?)(?:{_SENTENCE_END_PATTERN}|(?=\n)|$|")'
+_RAISED_IN_PATTERN = r" \(raised in \S+ at \S+:\d+\)"
 _API_ERROR_BODY_PATTERN = r"(API Error: \d{3}) (?={)"
 _RESULT_PATTERN = r'"result"\s*:\s*"([^"]+)"'
 _CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
@@ -115,7 +117,7 @@ def _extract_common_indicator_error(raw_error: str) -> str | None:
     for indicator in _COMMON_ERROR_INDICATORS:
         if indicator not in lowered:
             continue
-        for sentence in raw_error.split("."):
+        for sentence in re.split(_SENTENCE_END_PATTERN, raw_error):
             if indicator in sentence.lower():
                 return sentence.strip()
     return None
@@ -370,17 +372,20 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
 
     # Extract the actual error message from JSON/CLI output
     error_msg = extract_error_message(raw_error)
+    # A function or file name, such as budget.py, says nothing about the kind of error
+    cause = re.sub(_RAISED_IN_PATTERN, "", raw_error)
+    cause_msg = extract_error_message(cause)
 
     # The extracted message can end before the words naming a server fault
     if re.search(_SERVER_FAULT_PATTERN, raw_error, re.IGNORECASE):
         category = CATEGORY_SERVER
     else:
-        category = categorize_error(error_msg)
-    steps = get_actionable_steps(category, error_msg)
+        category = categorize_error(cause_msg)
+    steps = get_actionable_steps(category, cause_msg)
     # The extracted message can leave out the part of an API error naming its type
-    if category == CATEGORY_UNKNOWN and re.search(_REFUSED_CALL_PATTERN, raw_error, re.IGNORECASE):
+    if category == CATEGORY_UNKNOWN and re.search(_REFUSED_CALL_PATTERN, cause, re.IGNORECASE):
         category = CATEGORY_PROVIDER
-        steps = get_actionable_steps(category, raw_error)
+        steps = get_actionable_steps(category, cause)
 
     # Generate user-friendly title and message based on category
     if category == CATEGORY_CONFIGURATION:
