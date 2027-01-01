@@ -123,13 +123,13 @@ def _owned_table(client: Client) -> ui.table:
     raise AssertionError("the jobs page has no owned-jobs table")
 
 
-def _action_button(client: Client, icon: str) -> ui.button | None:
-    """The job action button with the given icon, if the page rendered one."""
+def _action_button(client: Client, name: str) -> ui.button | None:
+    """The job action button screen readers call ``name``, if the page rendered one."""
     return next(
         (
             e
             for e in client.elements.values()
-            if isinstance(e, ui.button) and e.props.get("icon") == icon
+            if isinstance(e, ui.button) and e.props.get("aria-label") == name
         ),
         None,
     )
@@ -264,7 +264,7 @@ async def test_the_job_detail_share_dialog_opens_with_its_empty_state(
         lambda client: None,
     )
     snaps = _open_snapshots(monkeypatch)
-    button = _action_button(client, "share")
+    button = _action_button(client, "Share job")
     assert button is not None, "the owner's job page has no share button"
 
     await _fire_click(button, client, monkeypatch)
@@ -292,7 +292,7 @@ async def test_the_job_detail_delete_dialog_opens_with_its_content(
         lambda client: None,
     )
     snaps = _open_snapshots(monkeypatch)
-    button = _action_button(client, "delete")
+    button = _action_button(client, "Delete job")
     assert button is not None, "the owner's job page has no delete button"
 
     await _fire_click(button, client, monkeypatch)

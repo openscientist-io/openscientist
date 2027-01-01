@@ -23,6 +23,7 @@ from openscientist.database.models import Job, JobShare, Session, User
 from openscientist.webapp_components.components import dialogs
 from openscientist.webapp_components.utils.permissions import JobAccess
 from tests.db_outage import Forwarder
+from tests.webapp.conftest import tick
 
 
 @dataclass(frozen=True)
@@ -137,7 +138,8 @@ async def test_two_revokes_in_a_row_both_revoke_and_confirm(
         rows = list(table.rows)
         assert len(rows) == 2
         for row in rows:
-            share_list.trigger("revoke", row)
+            tick(browser, "share-list", row)
+            browser.find(marker="revoke-shares").click()
         for _ in range(100):
             if len(entered) == 2:
                 break
@@ -145,13 +147,13 @@ async def test_two_revokes_in_a_row_both_revoke_and_confirm(
         assert entered == [0, 1]
 
         released[0].set()
-        await browser.should_see("Share revoked successfully", retries=50)
+        await browser.should_see("Revoked 1 share", retries=50)
         released[1].set()
         for _ in range(100):
-            if browser.notify.messages.count("Share revoked successfully") == 2:
+            if browser.notify.messages.count("Revoked 1 share") == 2:
                 break
             await asyncio.sleep(0.05)
-        assert browser.notify.messages == ["Share revoked successfully"] * 2
+        assert browser.notify.messages == ["Revoked 1 share"] * 2
         await browser.should_see("No shares yet", retries=50)
 
     async with AsyncSession(test_engine) as db:

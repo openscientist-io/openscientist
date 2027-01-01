@@ -91,7 +91,8 @@ def _bin(client: Client) -> ui.button:
         [bin_button] = [
             e
             for e in client.elements.values()
-            if isinstance(e, ui.button) and e.props.get("icon") == "delete"
+            if isinstance(e, ui.button)
+            and e.props.get("aria-label") in ("Delete job", "End or delete job")
         ]
     return bin_button
 

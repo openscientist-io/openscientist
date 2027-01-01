@@ -15,6 +15,7 @@ from openscientist.database.session import get_admin_session
 from openscientist.datasets import grant_dataset
 from openscientist.webapp_components.pages.admin import admin_page
 from tests.webapp import test_admin_datasets_panel as datasets_tests
+from tests.webapp.conftest import tick
 
 admin = datasets_tests.admin
 grace = datasets_tests.grace
@@ -101,16 +102,16 @@ async def test_rule_line_and_removal_notice(
         link = browser.find(kind=ui.link, content="Change it in Settings").elements.pop()
         assert link.props["href"] == "/admin?tab=Settings"
         row = await datasets_tests._row_of(browser, registered.slug)
-        browser.find(kind=ui.table, marker="datasets").trigger("grants", row)
+        tick(browser, "datasets", row)
+        browser.find(marker="dataset-access").click()
         holders = await datasets_tests._rows_once(
             browser,
             "dataset-holders",
             lambda rows: any(row["id"] == str(grace) for row in rows),
         )
-        browser.find(kind=ui.table, marker="dataset-holders").trigger(
-            "revoke", next(row for row in holders if row["id"] == str(grace))
-        )
-        await browser.should_see("Remove Access", retries=50)
+        tick(browser, "dataset-holders", next(row for row in holders if row["id"] == str(grace)))
+        browser.find(marker="remove-access").click()
+        await browser.should_see(f"Remove Grace's access to {registered.name}?", retries=50)
         notice = (
             "Jobs shared with Grace that use this dataset are hidden from them "
             "until they get access again."

@@ -9,12 +9,12 @@ source keys, for versions RLS already returned.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import Select, String, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -414,6 +414,19 @@ async def dataset_holders(
     return [Holder(*row) for row in page.tuples()], total
 
 
+async def holders_among(
+    user_id: UUID, dataset_id: UUID, holder_ids: Collection[str]
+) -> list[Holder]:
+    """The users among ``holder_ids`` granted the dataset whom ``user_id`` sees, by name."""
+    async with thread_safe_user_session(user_id) as session:
+        found = await session.execute(
+            _holders(dataset_id, "")
+            .where(User.id.cast(String).in_(holder_ids))
+            .order_by(User.name, User.email, User.id)
+        )
+        return [Holder(*row) for row in found.tuples()]
+
+
 async def holder_count(user_id: UUID, dataset_id: UUID) -> int:
     """The number of users granted the dataset whom ``user_id`` sees."""
     async with thread_safe_user_session(user_id) as session:
@@ -429,18 +442,36 @@ class Candidate:
     email: str
 
 
-async def grantable_users(
-    user_id: UUID, dataset_id: UUID, search: str, offset: int, limit: int
-) -> tuple[list[Candidate], int]:
-    """One page of the users ``user_id`` sees who are no admin and have no
-    access to the dataset yet, by name, whose name or email holds ``search``,
-    and the total."""
+def _grantable(dataset_id: UUID, search: str) -> Select[tuple[UUID, str, str]]:
     listed = select(User.id, User.name, User.email).where(
         User.id.not_in(select(DatasetGrant.user_id).where(DatasetGrant.dataset_id == dataset_id)),
         User.id.not_in(select(Administrator.user_id)),
     )
     if search:
         listed = listed.where(contains(User.name, search) | contains(User.email, search))
+    return listed
+
+
+async def grantable_among(
+    user_id: UUID, dataset_id: UUID, candidate_ids: Collection[str]
+) -> list[Candidate]:
+    """The users among ``candidate_ids`` whom ``grantable_users`` lists, by name."""
+    async with thread_safe_user_session(user_id) as session:
+        found = await session.execute(
+            _grantable(dataset_id, "")
+            .where(User.id.cast(String).in_(candidate_ids))
+            .order_by(User.name, User.email, User.id)
+        )
+        return [Candidate(*row) for row in found.tuples()]
+
+
+async def grantable_users(
+    user_id: UUID, dataset_id: UUID, search: str, offset: int, limit: int
+) -> tuple[list[Candidate], int]:
+    """One page of the users ``user_id`` sees who are no admin and have no
+    access to the dataset yet, by name, whose name or email holds ``search``,
+    and the total."""
+    listed = _grantable(dataset_id, search)
     async with thread_safe_user_session(user_id) as session:
         page = await session.execute(
             listed.order_by(User.name, User.email, User.id).offset(offset).limit(limit)

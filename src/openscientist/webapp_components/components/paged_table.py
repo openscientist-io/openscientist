@@ -132,7 +132,7 @@ class TickedAction(CountedAction):
     are the rows the badge counts. The browser chose those keys, so the action
     checks the caller's rights on each. An action with ``unless_one`` takes a
     single row and is otherwise disabled with that text as its tooltip. With
-    ``always_enabled`` it also runs on no row."""
+    ``always_enabled`` it also runs, on no key, while no row is ticked."""
 
     def __init__(
         self,
@@ -162,7 +162,7 @@ class TickedAction(CountedAction):
             if len(self._keys) != 1:
                 self._keys = []
             self.rename(self._name if self._keys else self._unless_one)
-        self.show(len(self._keys), always_enabled=self._always_enabled)
+        self.show(len(self._keys), always_enabled=self._always_enabled and not rows)
 
 
 def _add_selection_slots(table: ui.table, name_field: str) -> None:

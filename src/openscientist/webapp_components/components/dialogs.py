@@ -3,14 +3,14 @@
 import asyncio
 import logging
 import textwrap
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import GenericEventArguments, ValueChangeEventArguments
-from sqlalchemy import select
+from nicegui.events import ValueChangeEventArguments
+from sqlalchemy import String, delete, select
 
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
@@ -26,13 +26,14 @@ from openscientist.share_service import (
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
     counted,
-    make_action_button_slot,
     render_dialog_actions,
     render_field_row,
+    render_search_actions,
 )
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    TickedAction,
     shown_from,
 )
 from openscientist.webapp_components.utils.client_guard import in_page_client
@@ -52,6 +53,18 @@ def render_dialog_title(dialog: ui.dialog, title: str) -> ui.label:
     label = ui.label(title)
     dialog.props(f"aria-labelledby={label.html_id}")
     return label
+
+
+def render_row_names(names: Sequence[str]) -> None:
+    """The names of the rows a dialog acts on, in a list that scrolls once it is long."""
+    with (
+        ui.list()
+        .props("dense bordered separator tabindex=0")
+        .classes("w-full max-h-64 shrink-0 overflow-y-auto mb-2")
+    ):
+        for name in names:
+            with ui.item(), ui.item_section():
+                ui.item_label(name).classes("line-clamp-3 wrap-anywhere")
 
 
 def open_confirm_dialog(
@@ -78,14 +91,7 @@ def open_confirm_dialog(
         render_dialog_title(dialog, title).classes("text-lg font-bold mb-2")
         ui.label(question).classes("mb-2")
         if items:
-            with (
-                ui.list()
-                .props("dense bordered separator tabindex=0")
-                .classes("w-full max-h-64 overflow-y-auto mb-2")
-            ):
-                for item in items:
-                    with ui.item(), ui.item_section():
-                        ui.item_label(item).classes("line-clamp-3 wrap-anywhere")
+            render_row_names(items)
         ui.label(detail).classes("text-sm text-gray-600 mb-4")
         render_dialog_actions(
             on_confirm=confirm,
@@ -111,6 +117,34 @@ def notify_outcome(done: str, undone: str, stayed: Sequence[str]) -> None:
         timeout=0,
         close_button="Close",
     )
+
+
+async def change_each[Key](
+    names: Mapping[Key, str],
+    change: Callable[[Key], Awaitable[bool]],
+    *,
+    done: Callable[[int], str],
+    undone: str,
+) -> int:
+    """Apply ``change`` to each row of ``names``, the rows' names by key, and
+    return how many it changed.
+
+    A row it refuses or fails on never stops the others. The outcome is told
+    with ``done`` of the number changed, and with ``undone`` before the names
+    of the rows that stayed.
+    """
+    stayed = []
+    for key, name in names.items():
+        try:
+            changed = await change(key)
+        except Exception:
+            logger.exception("Failed to change row %s", key)
+            changed = False
+        if not changed:
+            stayed.append(name)
+    count = len(names) - len(stayed)
+    notify_outcome(done(count) if count else "", undone, stayed)
+    return count
 
 
 async def owned_jobs_for_caller(job_ids: Sequence[str], current_user_id: str | None) -> list[Job]:
@@ -182,7 +216,6 @@ _SHARE_COLUMNS: list[dict[str, Any]] = [
         **shown_from("phone", wraps=True),
     },
     {"name": "permission", "label": "Permission", "field": "permission", "align": "center"},
-    {"name": "actions", "label": "", "field": "id", "align": "right"},
 ]
 
 _SHARE_USER_SLOT = r"""
@@ -202,26 +235,20 @@ _SHARE_PERMISSION_SLOT = r"""
 """
 
 
-def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> PagedTable:
-    """The paged list of the job's shares, each with a button revoking it."""
+def _share_table(job_id: str, on_revoke: Callable[[list[str]], Awaitable[None]]) -> PagedTable:
+    """The paged list of the job's shares, with a button revoking the ticked ones."""
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage:
         return await _load_job_shares(job_id, get_current_user_id(), search, offset, limit)
 
-    async def revoke(event: GenericEventArguments) -> None:
-        await on_revoke(str(event.args["id"]))
-
     def setup(table: ui.table) -> None:
         table.add_slot("body-cell-user", _SHARE_USER_SLOT)
         table.add_slot("body-cell-permission", _SHARE_PERMISSION_SLOT)
-        table.add_slot(
-            "body-cell-actions",
-            make_action_button_slot(
-                label="Revoke", event_name="revoke", icon="delete", color="negative"
-            ),
-        )
-        table.on("revoke", revoke)
 
+    with render_search_actions() as actions:
+        revoke_button = TickedAction(
+            "revoke-shares", "delete", "negative", "Revoke the ticked shares", on_revoke
+        )
     return PagedTable(
         load_page,
         columns=_SHARE_COLUMNS,
@@ -232,22 +259,23 @@ def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> Pa
         marker="share-list",
         setup=setup,
         dense=True,
+        selection="multiple",
+        ticked_actions=[revoke_button],
+        beside_search=actions,
     )
 
 
-async def _revoke_share(job_id: str, share_id: str, current_user_id: str) -> tuple[bool, str]:
-    """Revoke a share after checking ownership."""
+async def _revoke_shares(job_id: str, share_ids: Sequence[str]) -> int:
+    """Revoke the shares of the job among ``share_ids``, returning how many there were."""
     async with get_admin_session() as session:
-        job_obj = await session.get(Job, UUID(job_id))
-        if not job_obj or str(job_obj.owner_id) != current_user_id:
-            return False, "Only the job owner can revoke shares"
-        result = await session.execute(select(JobShare).where(JobShare.id == UUID(share_id)))
-        share = result.scalar_one_or_none()
-        if not share:
-            return False, "Share not found"
-        await session.delete(share)
+        revoked = await session.scalars(
+            delete(JobShare)
+            .where(JobShare.job_id == UUID(job_id), JobShare.id.cast(String).in_(share_ids))
+            .returning(JobShare.id)
+        )
+        count = len(revoked.all())
         await session.commit()
-    return True, "Share revoked successfully"
+    return count
 
 
 async def _share_with_user(
@@ -458,6 +486,7 @@ class _ShareDialogController:
     async def prepare_opening(self) -> None:
         """Forget the last typed email or selected user and load the stored shares."""
         self.clear_selection()
+        self.shares.clear_selection()
         await self.refresh_shares()
 
     async def refresh_shares(self) -> None:
@@ -466,8 +495,8 @@ class _ShareDialogController:
         await self.shares.reload()
 
     @in_page_client
-    async def revoke_share(self, share_id: str) -> None:
-        """Revoke share and refresh list on success."""
+    async def revoke_shares(self, share_ids: list[str]) -> None:
+        """Revoke the ticked shares and refresh the list."""
         try:
             current_user_id = get_current_user_id()
             if not current_user_id:
@@ -477,13 +506,16 @@ class _ShareDialogController:
             if access is None or not access.is_owner:
                 ui.notify("Only the job owner can revoke shares", type="negative")
                 return
-            success, message = await _revoke_share(self.job_id, share_id, current_user_id)
-            ui.notify(message, type="positive" if success else "negative")
-            if success:
-                await self.refresh_shares()
+            revoked = await _revoke_shares(self.job_id, share_ids)
+            if revoked:
+                ui.notify(f"Revoked {counted(revoked, 'share')}", type="positive")
+            else:
+                ui.notify("No ticked share is left to revoke", type="info")
+            self.shares.clear_selection()
+            await self.refresh_shares()
         except Exception as exc:
-            logger.error("Failed to revoke share: %s", exc, exc_info=True)
-            ui.notify("Error revoking share", type="negative")
+            logger.error("Failed to revoke shares: %s", exc, exc_info=True)
+            ui.notify("Error revoking shares", type="negative")
 
     async def _caller_may_share(self) -> bool:
         """Whether the caller is still signed in as the page's user and still
@@ -606,8 +638,8 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
 
         ui.label("Current Shares").classes("text-subtitle2 font-bold")
 
-        async def revoke(share_id: str) -> None:
-            await controller.revoke_share(share_id)
+        async def revoke(share_ids: list[str]) -> None:
+            await controller.revoke_shares(share_ids)
 
         shares = _share_table(job_id, revoke)
         ui.separator()
@@ -683,20 +715,19 @@ async def _delete_jobs(
     """Delete the jobs in ``questions``, their research questions by id,
     checking for each that the caller owns it and naming those that stayed."""
     current_user_id = get_current_user_id()
-    stayed = []
-    for job_id, question in questions.items():
-        try:
-            access = await current_job_access(job_id, current_user_id) if current_user_id else None
-            if access is None or not access.is_owner:
-                stayed.append(question)
-                continue
-            await _end_and_delete(job_id, job_manager)
-        except Exception:
-            logger.exception("Failed to delete job %s", job_id)
-            stayed.append(question)
-    deleted = len(questions) - len(stayed)
-    notify_outcome(
-        f"Deleted {counted(deleted, 'job')}" if deleted else "", "Could not delete", stayed
+
+    async def delete_owned(job_id: str) -> bool:
+        access = await current_job_access(job_id, current_user_id) if current_user_id else None
+        if access is None or not access.is_owner:
+            return False
+        await _end_and_delete(job_id, job_manager)
+        return True
+
+    await change_each(
+        questions,
+        delete_owned,
+        done=lambda count: f"Deleted {counted(count, 'job')}",
+        undone="Could not delete",
     )
     await _run_callback(on_deleted)
 
