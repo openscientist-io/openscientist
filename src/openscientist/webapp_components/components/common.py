@@ -395,25 +395,6 @@ def render_user_name_slot() -> str:
     """
 
 
-def make_action_button_slot(
-    label: str,
-    event_name: str,
-    icon: str | None = None,
-    color: str = "primary",
-) -> str:
-    """Quasar slot template for an icon-only action button whose tooltip is
-    ``label``, emitting ``event_name`` with the row."""
-    icon_attr = f'icon="{icon}"' if icon else ""
-    button = icon_button_template(
-        f'flat dense size="sm" color="{color}" {icon_attr} '
-        f"@click=\"$parent.$emit('{event_name}', props.row)\"",
-        f"'{label}'",
-    )
-    return f"""
-<q-td :props="props">{button}</q-td>
-"""
-
-
 FIELD_ROW_STYLES = """
 <style>
 .os-field-row > .q-btn {

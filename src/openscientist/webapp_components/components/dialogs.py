@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import GenericEventArguments, ValueChangeEventArguments
-from sqlalchemy import select
+from nicegui.events import ValueChangeEventArguments
+from sqlalchemy import String, delete, select
 
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
@@ -26,13 +26,14 @@ from openscientist.share_service import (
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
     counted,
-    make_action_button_slot,
     render_dialog_actions,
     render_field_row,
+    render_search_actions,
 )
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    TickedAction,
     shown_from,
 )
 from openscientist.webapp_components.utils.client_guard import in_page_client
@@ -210,7 +211,6 @@ _SHARE_COLUMNS: list[dict[str, Any]] = [
         **shown_from("phone", wraps=True),
     },
     {"name": "permission", "label": "Permission", "field": "permission", "align": "center"},
-    {"name": "actions", "label": "", "field": "id", "align": "right"},
 ]
 
 _SHARE_USER_SLOT = r"""
@@ -230,26 +230,20 @@ _SHARE_PERMISSION_SLOT = r"""
 """
 
 
-def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> PagedTable:
-    """The paged list of the job's shares, each with a button revoking it."""
+def _share_table(job_id: str, on_revoke: Callable[[list[str]], Awaitable[None]]) -> PagedTable:
+    """The paged list of the job's shares, with a button revoking the ticked ones."""
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage:
         return await _load_job_shares(job_id, get_current_user_id(), search, offset, limit)
 
-    async def revoke(event: GenericEventArguments) -> None:
-        await on_revoke(str(event.args["id"]))
-
     def setup(table: ui.table) -> None:
         table.add_slot("body-cell-user", _SHARE_USER_SLOT)
         table.add_slot("body-cell-permission", _SHARE_PERMISSION_SLOT)
-        table.add_slot(
-            "body-cell-actions",
-            make_action_button_slot(
-                label="Revoke", event_name="revoke", icon="delete", color="negative"
-            ),
-        )
-        table.on("revoke", revoke)
 
+    with render_search_actions() as actions:
+        revoke_button = TickedAction(
+            "revoke-shares", "delete", "negative", "Revoke the ticked shares", on_revoke
+        )
     return PagedTable(
         load_page,
         columns=_SHARE_COLUMNS,
@@ -260,22 +254,23 @@ def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> Pa
         marker="share-list",
         setup=setup,
         dense=True,
+        selection="multiple",
+        ticked_actions=[revoke_button],
+        beside_search=actions,
     )
 
 
-async def _revoke_share(job_id: str, share_id: str, current_user_id: str) -> tuple[bool, str]:
-    """Revoke a share after checking ownership."""
+async def _revoke_shares(job_id: str, share_ids: Sequence[str]) -> int:
+    """Revoke the shares of the job among ``share_ids``, returning how many there were."""
     async with get_admin_session() as session:
-        job_obj = await session.get(Job, UUID(job_id))
-        if not job_obj or str(job_obj.owner_id) != current_user_id:
-            return False, "Only the job owner can revoke shares"
-        result = await session.execute(select(JobShare).where(JobShare.id == UUID(share_id)))
-        share = result.scalar_one_or_none()
-        if not share:
-            return False, "Share not found"
-        await session.delete(share)
+        revoked = await session.scalars(
+            delete(JobShare)
+            .where(JobShare.job_id == UUID(job_id), JobShare.id.cast(String).in_(share_ids))
+            .returning(JobShare.id)
+        )
+        count = len(revoked.all())
         await session.commit()
-    return True, "Share revoked successfully"
+    return count
 
 
 async def _share_with_user(
@@ -486,6 +481,7 @@ class _ShareDialogController:
     async def prepare_opening(self) -> None:
         """Forget the last typed email or selected user and load the stored shares."""
         self.clear_selection()
+        self.shares.clear_selection()
         await self.refresh_shares()
 
     async def refresh_shares(self) -> None:
@@ -494,8 +490,8 @@ class _ShareDialogController:
         await self.shares.reload()
 
     @in_page_client
-    async def revoke_share(self, share_id: str) -> None:
-        """Revoke share and refresh list on success."""
+    async def revoke_shares(self, share_ids: list[str]) -> None:
+        """Revoke the ticked shares and refresh the list."""
         try:
             current_user_id = get_current_user_id()
             if not current_user_id:
@@ -505,13 +501,16 @@ class _ShareDialogController:
             if access is None or not access.is_owner:
                 ui.notify("Only the job owner can revoke shares", type="negative")
                 return
-            success, message = await _revoke_share(self.job_id, share_id, current_user_id)
-            ui.notify(message, type="positive" if success else "negative")
-            if success:
-                await self.refresh_shares()
+            revoked = await _revoke_shares(self.job_id, share_ids)
+            if revoked:
+                ui.notify(f"Revoked {counted(revoked, 'share')}", type="positive")
+            else:
+                ui.notify("No ticked share is left to revoke", type="info")
+            self.shares.clear_selection()
+            await self.refresh_shares()
         except Exception as exc:
-            logger.error("Failed to revoke share: %s", exc, exc_info=True)
-            ui.notify("Error revoking share", type="negative")
+            logger.error("Failed to revoke shares: %s", exc, exc_info=True)
+            ui.notify("Error revoking shares", type="negative")
 
     async def _caller_may_share(self) -> bool:
         """Whether the caller is still signed in as the page's user and still
@@ -634,8 +633,8 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
 
         ui.label("Current Shares").classes("text-subtitle2 font-bold")
 
-        async def revoke(share_id: str) -> None:
-            await controller.revoke_share(share_id)
+        async def revoke(share_ids: list[str]) -> None:
+            await controller.revoke_shares(share_ids)
 
         shares = _share_table(job_id, revoke)
         ui.separator()

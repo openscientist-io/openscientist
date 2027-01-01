@@ -261,7 +261,7 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         },
     ),
     ("delete dialog", _delete_dialog, {"close": "Close"}),
-    ("share dialog", _share_dialog, {"delete": "'Revoke'"}),
+    ("share dialog", _share_dialog, {"delete": "Revoke the ticked shares"}),
     ("selected share user", _selected_share_user, {"close": "Remove selected user"}),
     ("error card", _error_card, {"content_copy": "Copy to clipboard"}),
     ("notification topic", _ntfy_topic, {"content_copy": "Copy topic"}),
