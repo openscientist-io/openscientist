@@ -685,6 +685,38 @@ async def test_every_offered_library_imports_via_subprocess(
 
 
 @pytest.mark.requires_executor_image
+async def test_imports_load_precompiled_bytecode_via_subprocess(
+    tmp_path: Path,
+    server_env: Callable[..., dict[str, str]],
+    server_params: Callable[[dict[str, str]], StdioServerParameters],
+    test_database_url: str,
+    exec_broker_url: str,
+    _apply_migrations_once: None,
+) -> None:
+    """The executor's root filesystem is read-only, so a module the image does
+    not ship compiled is compiled again in every run."""
+    job_id = uuid4()
+    job_dir = tmp_path / "jobs" / str(job_id)
+    job_dir.mkdir(parents=True)
+    code = (
+        "import os, sys\n"
+        "import umap\n"
+        "cached = {n: getattr(m, '__cached__', None) for n, m in list(sys.modules.items())}\n"
+        "print('uncompiled:', sorted(n for n, c in cached.items() if c and not os.path.exists(c)))\n"
+    )
+    async with _spawned_for_job(
+        server_env,
+        server_params,
+        job_dir,
+        test_database_url,
+        job_id,
+        env_overrides=_broker_env(job_id, exec_broker_url),
+    ) as mcp:
+        response = await mcp.call_tool("execute_code", {"code": code})
+        assert "uncompiled: []" in _text(response)
+
+
+@pytest.mark.requires_executor_image
 async def test_execute_rust_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],
