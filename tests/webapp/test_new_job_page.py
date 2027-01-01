@@ -222,7 +222,7 @@ async def test_a_double_click_submits_exactly_one_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two clicks racing on the event loop create exactly one job, the way
-    a double-clicked Start Discovery button would in a browser."""
+    a double-clicked Start discovery button would in a browser."""
     from openscientist import web_app
     from openscientist.job_manager import JobManager
     from openscientist.webapp_components.pages import new_job
@@ -239,7 +239,7 @@ async def test_a_double_click_submits_exactly_one_job(
     button = next(
         e
         for e in client.layout.descendants()
-        if isinstance(e, ui.button) and e.text == "Start Discovery"
+        if isinstance(e, ui.button) and e.text == "Start discovery"
     )
 
     await fire_click_twice(button, client, monkeypatch)
@@ -324,7 +324,7 @@ async def test_a_pending_account_gets_the_approval_notice_instead_of_the_form(
         buttons = [e.text for e in client.elements.values() if isinstance(e, ui.button)]
         assert "Your account is awaiting approval" in labels
         assert "You have been waiting for 2 days." in labels
-        assert "Back to Jobs" in buttons
+        assert "Back to jobs" in buttons
         assert not any(isinstance(e, ui.textarea) for e in client.elements.values())
     finally:
         await reset_admin_settings_row(test_engine)
@@ -355,7 +355,7 @@ async def test_the_page_shows_the_rows_file_size_limit(
         upload = next(
             element for element in client.elements.values() if isinstance(element, ui.upload)
         )
-        assert upload.props["label"] == "Upload Data Files (Optional - Max 250 MB per file)"
+        assert upload.props["label"] == "Upload data files (optional - max 250 MB per file)"
         assert upload.props["max-file-size"] == 250 * 1024 * 1024
         assert "max-total-size" not in upload.props
         assert upload.props["max-files"] == 100
@@ -461,7 +461,7 @@ async def test_starting_with_a_field_error_focuses_the_first_one_and_keeps_what_
         async with user_simulation(root=new_job.new_job_page) as browser:
             browser.http_client.cookies.set("session_token", token)
             await browser.open("/")
-            await browser.should_see("Start Discovery", retries=50)
+            await browser.should_see("Start discovery", retries=50)
             [question] = browser.find(ui.textarea).elements
             [number] = browser.find(ui.number).elements
             browser.find(ui.textarea).type(typed)
@@ -475,7 +475,7 @@ async def test_starting_with_a_field_error_focuses_the_first_one_and_keeps_what_
                 monkeypatch.setattr(
                     field, "run_method", lambda name, *_, field=field: focused.append(field)
                 )
-            browser.find(kind=ui.button, content="Start Discovery").click()
+            browser.find(kind=ui.button, content="Start discovery").click()
             for _ in range(50):
                 if focused or browser.notify.messages:
                     break
@@ -515,14 +515,14 @@ async def test_starting_without_a_question_marks_the_field_until_the_user_types(
     async with user_simulation(root=new_job.new_job_page) as browser:
         browser.http_client.cookies.set("session_token", token)
         await browser.open("/")
-        await browser.should_see("Start Discovery", retries=50)
+        await browser.should_see("Start discovery", retries=50)
         [question] = browser.find(ui.textarea).elements
         assert question.error is None
 
         if blank:
             browser.find(ui.textarea).type(blank)
         with patch.object(question, "run_method", wraps=question.run_method) as run_method:
-            browser.find(kind=ui.button, content="Start Discovery").click()
+            browser.find(kind=ui.button, content="Start discovery").click()
             for _ in range(50):
                 if run_method.called or browser.notify.messages:
                     break
@@ -560,13 +560,13 @@ async def test_a_refused_start_shows_its_toast_away_from_the_start_button(
         async with user_simulation(root=new_job.new_job_page) as browser:
             browser.http_client.cookies.set("session_token", token)
             client = await browser.open("/")
-            await browser.should_see("Start Discovery", retries=50)
+            await browser.should_see("Start discovery", retries=50)
             browser.find(ui.textarea).type("Why do corals bleach?")
             await set_admin_settings_row(test_engine, max_iterations=1)
             with patch.object(
                 client.outbox, "enqueue_message", wraps=client.outbox.enqueue_message
             ) as sent:
-                browser.find(kind=ui.button, content="Start Discovery").click()
+                browser.find(kind=ui.button, content="Start discovery").click()
                 await browser.should_see("A job may run at most 1 iterations", retries=50)
     finally:
         await reset_admin_settings_row(test_engine)

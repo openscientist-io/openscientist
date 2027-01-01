@@ -52,18 +52,18 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
             ),
             ui.column().classes("gap-2 p-3"),
         ):
-            ui.label(f"Error Category: {error_info['category'].title()}").classes(
+            ui.label(f"Error category: {error_info['category']}").classes(
                 "text-sm font-bold text-gray-800"
             )
-            ui.label(f"Job Status: {job_info.status.value}").classes("text-sm text-gray-700")
+            ui.label(f"Job status: {job_info.status.value}").classes("text-sm text-gray-700")
             ui.label(
-                f"Iterations Completed: {job_info.iterations_completed}/{job_info.max_iterations}"
+                f"Iterations completed: {job_info.iterations_completed}/{job_info.max_iterations}"
             ).classes("text-sm text-gray-700")
             if job_info.failed_at:
-                ui.label(f"Failed At: {job_info.failed_at[:19]}").classes("text-sm text-gray-700")
+                ui.label(f"Failed at: {job_info.failed_at[:19]}").classes("text-sm text-gray-700")
 
             if error_info.get("extracted_error"):
-                ui.label("Error Message:").classes("text-sm font-bold mt-3 text-gray-800")
+                ui.label("Error message:").classes("text-sm font-bold mt-3 text-gray-800")
                 with ui.element("div").classes("w-full overflow-hidden"):
                     ui.label(error_info["extracted_error"]).classes(
                         "text-sm bg-white p-3 rounded border border-red-200 text-gray-700 "
@@ -71,13 +71,13 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
                     )
 
         with (
-            ui.expansion("Technical Details", icon="code").classes(
+            ui.expansion("Technical details", icon="code").classes(
                 "w-full mt-2 border border-red-200 rounded overflow-hidden"
             ),
             ui.column().classes("gap-2 p-3 w-full"),
         ):
             with ui.row().classes("items-center justify-between w-full mb-2 flex-nowrap"):
-                ui.label("Raw Error Output:").classes("text-sm font-bold text-gray-800")
+                ui.label("Raw error output:").classes("text-sm font-bold text-gray-800")
 
                 def copy_to_clipboard() -> None:
                     ui.run_javascript(
@@ -118,7 +118,7 @@ def render_config_error_banner(
         with ui.row().classes("items-start gap-3 flex-wrap"):
             ui.icon("error", color="red", size="md").classes("flex-shrink-0 mt-1")
             with ui.column().classes("gap-1 flex-1 min-w-0"):
-                ui.label("Server Configuration Error").classes(
+                ui.label("Server configuration error").classes(
                     "text-red-800 font-bold text-base sm:text-lg"
                 )
                 ui.label(
@@ -129,7 +129,7 @@ def render_config_error_banner(
                     "text-red-600 text-xs sm:text-sm"
                 )
 
-        with ui.expansion("Technical Details", icon="info").classes("mt-2 w-full"):
+        with ui.expansion("Technical details", icon="info").classes("mt-2 w-full"):
             for error in config_errors:
                 ui.label(f"• {error}").classes(
                     "text-red-600 text-xs sm:text-sm font-mono break-words"
@@ -137,7 +137,7 @@ def render_config_error_banner(
 
         if show_back_button:
             ui.button(
-                "Back to Jobs",
+                "Back to jobs",
                 on_click=lambda: ui.navigate.to("/jobs"),
                 icon="arrow_back",
             ).classes("mt-4")

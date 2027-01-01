@@ -60,7 +60,7 @@ def _top_and_height(boxes: list[object], element_id: str) -> tuple[float, float]
 @pytest.mark.requires_weasyprint
 def test_a_button_spans_the_box_of_a_field_reserving_validation_space() -> None:
     boxes = layout(
-        _row(_field("name", "Key Name", with_bottom=True), _BUTTON),
+        _row(_field("name", "Key name", with_bottom=True), _BUTTON),
         FIELD_ROW_STYLES,
         quasar=True,
         page_width=1280,
@@ -72,7 +72,7 @@ def test_a_button_spans_the_box_of_a_field_reserving_validation_space() -> None:
 def test_fields_with_and_without_validation_space_share_one_top() -> None:
     boxes = layout(
         _row(
-            _field("label", "Reviewer Label", with_bottom=True),
+            _field("label", "Reviewer label", with_bottom=True),
             _field("expiry", "Expiry (days)", with_bottom=False),
             _BUTTON,
         ),

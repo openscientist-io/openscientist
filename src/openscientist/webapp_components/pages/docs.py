@@ -22,23 +22,23 @@ DOCS_PAGE_CONTENT_MARKDOWN = dedent(
     OpenScientist is an autonomous AI scientist that analyzes scientific data to discover mechanistic
     insights through iterative hypothesis testing.
 
-    ## How It Works
+    ## How it works
 
     ![OpenScientist workflow: scientist submits a task and optional data, the agent iterates through literature search, analysis, and knowledge accumulation with optional user feedback, then compiles a final report.](/assets/openscientist-schematic.png)
 
-    1. **Submit a Job**: Provide a research question and optionally upload data files.
-    2. **Autonomous Discovery**: OpenScientist runs for N iterations, analyzing data and searching literature.
-    3. **View Results**: Track progress in the Timeline view, see key findings in Summary, and download the final report.
+    1. **Submit a job**: Provide a research question and optionally upload data files.
+    2. **Autonomous discovery**: OpenScientist runs for N iterations, analyzing data and searching literature.
+    3. **View results**: Track progress in the Timeline view, see key findings in Summary, and download the final report.
 
     ## Features
 
     - **Autonomous**: Runs without human intervention.
-    - **Domain-Agnostic**: Works for metabolomics, genomics, structural biology, and more.
-    - **Literature-Grounded**: Searches PubMed for mechanistic insights.
-    - **Progressive Disclosure**: See high-level summaries first, drill into details on demand.
-    - **Downloadable Visualizations**: Export plots and the final report as PDF.
+    - **Domain-agnostic**: Works for metabolomics, genomics, structural biology, and more.
+    - **Literature-grounded**: Searches PubMed for mechanistic insights.
+    - **Progressive disclosure**: See high-level summaries first, drill into details on demand.
+    - **Downloadable visualizations**: Export plots and the final report as PDF.
 
-    ## Supported Data Formats
+    ## Supported data formats
 
     OpenScientist accepts various file types:
 
@@ -49,13 +49,13 @@ DOCS_PAGE_CONTENT_MARKDOWN = dedent(
 
     And many others. Data files are optional; you can also run literature-only investigations.
 
-    ## Understanding Results
+    ## Understanding results
 
-    ### Summary Tab
+    ### Summary tab
 
     Shows key discoveries at a glance: the most important findings with statistical evidence.
 
-    ### Timeline Tab
+    ### Timeline tab
 
     Chronological view of the investigation. Each iteration shows:
 
@@ -64,7 +64,7 @@ DOCS_PAGE_CONTENT_MARKDOWN = dedent(
     - Literature searched (expandable with paper links).
     - Findings recorded.
 
-    ### Report Tab
+    ### Report tab
 
     The final scientific report includes:
 
@@ -75,23 +75,23 @@ DOCS_PAGE_CONTENT_MARKDOWN = dedent(
 
     Download the report as Markdown or PDF.
 
-    ## API Documentation
+    ## API documentation
 
     OpenScientist provides a REST API for programmatic access. Create an API key from the
-    [API Keys](/api-keys) page, then use it with the `Authorization: Bearer <name>:<secret>` header.
+    [API keys](/api-keys) page, then use it with the `Authorization: Bearer <name>:<secret>` header.
 
     **Interactive API documentation:**
 
     - [Swagger UI](/api-docs): Try API calls interactively.
     - [ReDoc](/api-redoc): Detailed endpoint reference.
 
-    ## Tips for Success
+    ## Tips for success
 
-    1. **Clear Research Question**: Be specific about what you want to discover.
-    2. **Clean Data**: Ensure files are properly formatted. Provide a detailed explanation of the
+    1. **Clear research question**: Be specific about what you want to discover.
+    2. **Clean data**: Ensure files are properly formatted. Provide a detailed explanation of the
        data file in your query when possible, including how it is formatted, what the column headers
        mean, and how the file relates to the research question.
-    3. **Appropriate Iterations**: Ten iterations are sufficient for many analyses. More iterations may
+    3. **Appropriate iterations**: Ten iterations are sufficient for many analyses. More iterations may
        help with more complicated questions.
 
     ## Support

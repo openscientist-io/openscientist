@@ -349,14 +349,14 @@ async def test_the_job_page_follows_the_job_from_feedback_to_completion(
         # Alice opens her job's page: the page renders with the feedback panel.
         await job_detail.job_detail_page(job_id)
         labels = [c.args[0] for c in mock_ui.label.call_args_list if c.args]
-        assert "Iteration 1 Complete - Awaiting Your Input" in labels
+        assert "Iteration 1 complete - awaiting your input" in labels
         assert mock_ui.page_title.called
 
-        # Alice types feedback and clicks "Submit & Continue": the feedback is
+        # Alice types feedback and clicks "Submit & continue": the feedback is
         # persisted and the job resumes running.
         created["textarea"][0].value = "Recheck the evidence"
         submit = [
-            c for c in mock_ui.button.call_args_list if c.args and c.args[0] == "Submit & Continue"
+            c for c in mock_ui.button.call_args_list if c.args and c.args[0] == "Submit & continue"
         ][0].kwargs["on_click"]
         await submit()
         assert await _feedback(job_id) == ["Recheck the evidence"]

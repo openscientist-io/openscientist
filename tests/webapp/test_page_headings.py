@@ -126,7 +126,7 @@ def _main_headings(client: Client) -> list[str]:
     ("page", "heading"),
     [
         (lambda _: jobs_page(), "Jobs"),
-        (lambda _: new_job_page(), "Submit discovery job"),
+        (lambda _: new_job_page(), "New job"),
         (lambda _: skills_page(), "Skills"),
         (lambda _: datasets_page(), "Datasets"),
         (lambda _: api_keys_page(), "API keys"),
@@ -165,7 +165,7 @@ async def test_the_login_page_has_one_main_heading() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("dev_mode", "heading"),
-    [("true", "🧪 Mock OAuth Login"), ("false", "Mock authentication is not enabled")],
+    [("true", "🧪 Mock OAuth login"), ("false", "Mock authentication is not enabled")],
 )
 async def test_the_mock_login_page_has_one_main_heading(
     dev_mode: str,

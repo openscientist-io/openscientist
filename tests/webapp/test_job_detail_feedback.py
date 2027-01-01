@@ -1,7 +1,7 @@
 """The feedback panel of a job page in a signed-in NiceGUI client.
 
-A job in ``awaiting_feedback`` offers Submit & Continue and Continue Without
-Feedback, both bound to one handler. Two clicks racing on the event loop must
+A job in ``awaiting_feedback`` offers Submit & continue and Continue without
+feedback, both bound to one handler. Two clicks racing on the event loop must
 store the feedback once and resume the job once, and a failed save must leave
 the buttons usable.
 
@@ -96,7 +96,7 @@ def _feedback_input(client: Client) -> ui.textarea:
         return next(
             e
             for e in client.elements.values()
-            if isinstance(e, ui.textarea) and e.label == "Your Feedback (optional)"
+            if isinstance(e, ui.textarea) and e.label == "Your feedback (optional)"
         )
 
 
@@ -112,7 +112,7 @@ async def test_a_double_click_submits_the_feedback_once(
     job once, and never warn that the job is no longer waiting."""
     job_id = UUID(feedback_job["job_id"])
     client = await _served(served_page, feedback_job)
-    button = _button(client, "Submit & Continue")
+    button = _button(client, "Submit & continue")
     with client:
         _feedback_input(client).value = FEEDBACK
 
@@ -155,8 +155,8 @@ async def test_a_failed_save_leaves_the_feedback_buttons_usable(
 
     job_id = UUID(feedback_job["job_id"])
     client = await _served(served_page, feedback_job)
-    button = _button(client, "Submit & Continue")
-    continue_button = _button(client, "Continue Without Feedback")
+    button = _button(client, "Submit & continue")
+    continue_button = _button(client, "Continue without feedback")
     with client:
         _feedback_input(client).value = FEEDBACK
 
@@ -191,7 +191,7 @@ async def test_feedback_is_confirmed_although_the_page_redraws(
     and the submit still resumes the job and confirms it."""
     job_id = UUID(feedback_job["job_id"])
     client = await _served(served_page, feedback_job)
-    button = _button(client, "Submit & Continue")
+    button = _button(client, "Submit & continue")
     with client:
         _feedback_input(client).value = FEEDBACK
     real_access = feedback.current_job_access

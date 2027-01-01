@@ -16,6 +16,6 @@ def test_docs_markdown_separates_report_intro_from_bullets() -> None:
 def test_docs_markdown_keeps_long_numbered_item_as_same_list_entry() -> None:
     """Wrapped numbered items should stay indented as part of the list item."""
     assert (
-        "2. **Clean Data**: Ensure files are properly formatted. Provide a detailed explanation of the\n"
+        "2. **Clean data**: Ensure files are properly formatted. Provide a detailed explanation of the\n"
         "   data file in your query when possible"
     ) in DOCS_PAGE_CONTENT_MARKDOWN

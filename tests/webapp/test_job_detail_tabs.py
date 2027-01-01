@@ -1,5 +1,5 @@
 """The Report and Chat tabs stay disabled until the job completes, with a
-tooltip naming what waits, and the Research Log tab carries the live status."""
+tooltip naming what waits, and the Research log tab carries the live status."""
 
 from __future__ import annotations
 
@@ -130,7 +130,7 @@ def test_a_failed_job_rendered_report_tab_shows_no_report(tmp_path: Path) -> Non
 
 
 def _rendered_labels(job: JobInfo, ks_data: dict[str, object] | None) -> list[str]:
-    """The label texts the Research Log stats block renders for ``job``."""
+    """The label texts the Research log stats block renders for ``job``."""
     recorder = MagicMock()
     context = SimpleNamespace(
         job_info=job,
@@ -188,7 +188,7 @@ async def test_a_tab_pane_spaces_its_sections_like_a_tab_panel(served_page) -> N
 
     async def build() -> None:
         with ui.tabs() as tabs:
-            log = ui.tab("Research Log")
+            log = ui.tab("Research log")
         tabs.set_value(log)
         panes.append(_tab_pane(tabs, log))
 

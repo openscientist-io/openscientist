@@ -102,15 +102,15 @@ async def _until(condition: Callable[[], object]) -> None:
 def _values(browser: Browser) -> tuple[str | None, float | None, bool | None, bool | None]:
     [question] = browser.find(ui.textarea).elements
     [iterations] = browser.find(ui.number).elements
-    [hypotheses] = browser.find(kind=ui.switch, content="Hypothesis Generation").elements
-    [coinvestigate] = browser.find(kind=ui.switch, content="Coinvestigate Mode").elements
+    [hypotheses] = browser.find(kind=ui.switch, content="Hypothesis generation").elements
+    [coinvestigate] = browser.find(kind=ui.switch, content="Coinvestigate mode").elements
     return question.value, iterations.value, hypotheses.value, coinvestigate.value
 
 
 async def _open_form(browser: Browser, token: str) -> None:
     browser.http_client.cookies.set("session_token", token)
     await browser.open("/")
-    await browser.should_see("Start Discovery", retries=50)
+    await browser.should_see("Start discovery", retries=50)
 
 
 async def test_the_form_opens_with_the_draft_of_its_tab(
@@ -176,7 +176,7 @@ async def test_starting_the_job_clears_the_draft(
         tab = _Tab(browser, _draft(user_id))
         await _open_form(browser, token)
         await _until(lambda: _values(browser)[0])
-        browser.find(kind=ui.button, content="Start Discovery").click()
+        browser.find(kind=ui.button, content="Start discovery").click()
         await _until(lambda: tab.draft is None)
     async with AsyncSession(test_engine) as db:
         [job] = (await db.execute(select(Job).where(Job.owner_id == user_id))).scalars()
@@ -195,7 +195,7 @@ async def test_a_refused_start_keeps_the_draft(
         tab = _Tab(browser, _draft(user_id))
         await _open_form(browser, token)
         await _until(lambda: _values(browser)[0])
-        browser.find(kind=ui.button, content="Start Discovery").click()
+        browser.find(kind=ui.button, content="Start discovery").click()
         await _until(lambda: browser.notify.messages)
         await asyncio.sleep(0.2)
         assert tab.draft == _draft(user_id)

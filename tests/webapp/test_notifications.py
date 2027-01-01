@@ -76,7 +76,7 @@ async def test_notification_controls_follow_airgap_policy(
         )
         assert any(
             isinstance(control, ui.button)
-            and control.text == "Send Test Notification"
+            and control.text == "Send test notification"
             and control.enabled
             for control in controls
         )
@@ -94,12 +94,12 @@ async def _render_into_page(client: Client, user_id: str) -> None:
 
 
 def _click_test_button(client: Client) -> Awaitable[None]:
-    """Click Send Test Notification the way NiceGUI's socket handler does,
+    """Click Send test notification the way NiceGUI's socket handler does,
     returning the handler's task without keeping the button alive."""
     button = next(
         element
         for element in client.elements.values()
-        if isinstance(element, ui.button) and element.text == "Send Test Notification"
+        if isinstance(element, ui.button) and element.text == "Send test notification"
     )
     listener = next(iter(button._event_listeners.values()))
     assert listener.handler is not None

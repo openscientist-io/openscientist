@@ -140,7 +140,7 @@ def _replace_nicegui_404() -> None:
             render_not_found_state(
                 title="Page not found",
                 message="There is no page at this address.",
-                back_label="Back to Jobs" if signed_in else "Go to Sign In",
+                back_label="Back to jobs" if signed_in else "Go to sign in",
                 back_url="/jobs" if signed_in else "/login",
             )
         return client.build_response(request, 404)
@@ -210,7 +210,7 @@ def _render_config_error_page() -> None:
         ui.icon("error", size="80px", color="red")
 
         # Title
-        render_page_title("Server Error", visible=True).classes("text-red-600")
+        render_page_title("Server error", visible=True).classes("text-red-600")
 
         # Generic message - no internal details exposed
         ui.markdown(
@@ -231,7 +231,7 @@ Administrators can find detailed error information in the server logs.
             ).classes("text-blue-700")
 
         # HTTP 500 indicator
-        ui.label("HTTP 500 - Internal Server Error").classes("text-gray-400 text-sm mt-4")
+        ui.label("HTTP 500 - Internal server error").classes("text-gray-400 text-sm mt-4")
 
 
 def _create_config_error_page(error_message: str) -> None:
@@ -922,7 +922,7 @@ def main(
         ui.run(
             host=host,
             port=port,
-            title="OpenScientist - Server Error",
+            title="OpenScientist - Server error",
             language="en-US",
             favicon=ASSETS_DIR / "favicon.ico",
             reload=False,  # No reload in error mode

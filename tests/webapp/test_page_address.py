@@ -166,12 +166,12 @@ def _listed(browser: Browser, marker: str) -> set[str]:
 async def test_a_reloaded_job_page_stays_on_its_open_tab(visitor: _Visitor) -> None:
     async with _browsing(visitor.token) as browser:
         await browser.open(f"/job/{visitor.completed}")
-        assert _open_tab(browser) == "Research Log"
+        assert _open_tab(browser) == "Research log"
         await _choose(browser, "Chat")
         await _reload(browser)
         assert _open_tab(browser) == "Chat"
         assert len(browser.back_history) == 1
-        await _choose(browser, "Research Log")
+        await _choose(browser, "Research log")
         assert browser.back_history == [f"/job/{visitor.completed}"]
 
 
@@ -181,7 +181,7 @@ async def test_a_tab_a_job_cannot_open_falls_back_to_the_log(visitor: _Visitor, 
     """The address then names the open tab, so the reload once the job ends stays on it."""
     async with _browsing(visitor.token) as browser:
         await browser.open(f"/job/{visitor.running}?tab={quote(tab)}")
-        assert _open_tab(browser) == "Research Log"
+        assert _open_tab(browser) == "Research log"
         assert "tab" not in _query(browser)
 
 
@@ -223,9 +223,9 @@ async def test_the_reload_on_a_status_change_stays_on_the_open_tab(
 async def test_a_reloaded_admin_page_stays_on_its_open_tab(visitor: _Visitor) -> None:
     async with _browsing(visitor.token) as browser:
         await browser.open("/admin?tab=Users")
-        await _choose(browser, "Review Tokens")
+        await _choose(browser, "Review tokens")
         await _reload(browser)
-        assert _open_tab(browser) == "Review Tokens"
+        assert _open_tab(browser) == "Review tokens"
 
 
 @pytest.mark.asyncio

@@ -81,7 +81,7 @@ async def test_a_hidden_job_reads_exactly_like_a_missing_one(
     assert {
         "Job not found",
         "It does not exist or you have no access to it.",
-        "Back to Jobs",
+        "Back to jobs",
         "Logout",
     } <= set(missing)
 
@@ -139,7 +139,7 @@ async def test_an_unknown_address_has_the_navigation_for_a_signed_in_visitor(
 ) -> None:
     response = await _get("/no-such-page", visitor["live"])
     assert response.status_code == 404
-    for text in ("Page not found", "Back to Jobs", "Logout"):
+    for text in ("Page not found", "Back to jobs", "Logout"):
         assert text in response.text
     assert "HTTPException" not in response.text
 
@@ -152,7 +152,7 @@ async def test_an_unknown_address_offers_a_signed_out_visitor_the_login_page(
 ) -> None:
     response = await _get("/no-such-page", visitor[session] if session else None)
     assert response.status_code == 404
-    for text in ("Page not found", "Go to Sign In"):
+    for text in ("Page not found", "Go to sign in"):
         assert text in response.text
     assert "Logout" not in response.text
 

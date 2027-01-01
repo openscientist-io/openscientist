@@ -107,7 +107,7 @@ class _IterationsInput(ui.number):
         self._lowest = fewest_iterations(iteration_cap)
         self._highest = iteration_cap
         super().__init__(
-            label="Max Iterations",
+            label="Max iterations",
             value=default_iterations(iteration_cap),
             min=self._lowest,
             max=iteration_cap,
@@ -241,7 +241,7 @@ class _JobUpload(ui.upload):
     def __init__(self, session_id: str, max_file_size_mb: int) -> None:
         self._upload_session_id = session_id
         super().__init__(
-            label=f"Upload Data Files (Optional - Max {max_file_size_mb} MB per file)",
+            label=f"Upload data files (optional - max {max_file_size_mb} MB per file)",
             multiple=True,
             auto_upload=True,
             on_upload=self._uploaded,
@@ -322,7 +322,7 @@ def _render_dataset_picker(user_id: uuid.UUID, picked: dict[str, dict[str, objec
 
     async def open_picker() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-[860px] max-w-[95vw]"):
-            render_dialog_title(dialog, "Add Datasets").classes("text-h6")
+            render_dialog_title(dialog, "Add datasets").classes("text-h6")
             with ui.row().classes("w-full items-center gap-3"):
                 sort = ui.select(
                     {
@@ -489,7 +489,7 @@ def _render_prior_job_picker(user_id: uuid.UUID, picked: dict[str, dict[str, obj
 
     async def open_picker() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-[860px] max-w-[95vw]"):
-            render_dialog_title(dialog, "Add Earlier Jobs").classes("text-h6")
+            render_dialog_title(dialog, "Add earlier jobs").classes("text-h6")
             ui.label(
                 f"Ended jobs you can see, at most {MAX_PRIOR_JOBS}. A job someone stops "
                 "sharing with you leaves the runs started after that."
@@ -581,7 +581,7 @@ async def _render_datasets_line(user_id: uuid.UUID) -> None:
     if total == 0:
         return
     with ui.dialog() as dialog, ui.card().classes("w-[960px] max-w-full"):
-        render_dialog_title(dialog, "Datasets of the Job").classes("text-h6")
+        render_dialog_title(dialog, "Datasets of the job").classes("text-h6")
         ui.label(
             "The job reads each dataset you have access to, at its latest version, "
             "read-only under /datasets."
@@ -602,7 +602,7 @@ async def _render_datasets_line(user_id: uuid.UUID) -> None:
         ui.button("View", on_click=view).props("flat dense color=primary")
 
 
-_TITLE = "Submit discovery job"
+_TITLE = "New job"
 
 
 @ui.page("/new")
@@ -630,7 +630,7 @@ async def new_job_page() -> None:
     if not user_can_start_jobs:
         render_page_title(_TITLE)
         await render_pending_approval_notice(user_id)
-        ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs")).props(
+        ui.button("Back to jobs", on_click=lambda: ui.navigate.to("/jobs")).props(
             "outline color=primary"
         ).classes("mt-4")
         return
@@ -644,7 +644,7 @@ async def new_job_page() -> None:
         render_page_title(_TITLE, visible=True)
         research_question = (
             ui.textarea(
-                label="Research Question",
+                label="Research question",
                 placeholder="e.g., What interesting patterns can be found in the attached data, and what biological mechanisms explain them?",
                 validation=_question_error,
             )
@@ -667,13 +667,13 @@ async def new_job_page() -> None:
 
             with ui.column().classes("flex-1 gap-3"):
                 with ui.column().classes("gap-0"):
-                    use_hypotheses = ui.switch("Hypothesis Generation", value=False)
+                    use_hypotheses = ui.switch("Hypothesis generation", value=False)
                     ui.label("Track scientific hypotheses across iterations.").classes(
                         "text-sm text-gray-600 ml-12"
                     )
 
                 with ui.column().classes("gap-0"):
-                    coinvestigate_mode = ui.switch("Coinvestigate Mode", value=False)
+                    coinvestigate_mode = ui.switch("Coinvestigate mode", value=False)
                     ui.label("Pauses after each iteration for your feedback.").classes(
                         "text-sm text-gray-600 ml-12"
                     )
@@ -712,4 +712,4 @@ async def new_job_page() -> None:
                 finally:
                     submit_button.enable()
 
-            submit_button = ui.button("Start Discovery", on_click=on_submit).props("color=primary")
+            submit_button = ui.button("Start discovery", on_click=on_submit).props("color=primary")

@@ -276,7 +276,7 @@ async def test_share_acts_on_one_ticked_job(world: DeleteWorld) -> None:
         assert _action(browser, "share-job") == (True, "1")
         assert button.props["aria-label"] == "Share the ticked job"
         browser.find(marker="share-job").click()
-        await browser.should_see("Add New Share")
+        await browser.should_see("Add new share")
         browser.find("Close").click()
 
         _tick(browser, world.failed)

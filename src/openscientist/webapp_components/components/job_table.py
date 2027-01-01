@@ -157,7 +157,7 @@ def render_cost_slot() -> str:
 
 
 def render_question_slot() -> str:
-    """Quasar slot template for the Research Question column.
+    """Quasar slot template for the Research question column.
 
     The cell wraps the full question and clamps it to three lines, because
     Quasar's table cells keep ``white-space: nowrap`` and a long question

@@ -43,12 +43,12 @@ async def test_the_dialogs_of_an_api_key_are_named(database: Forwarder, admin_to
         await browser.open("/")
         await browser.should_see(marker="open-create-key", retries=50)
         browser.find(marker="open-create-key").click()
-        assert _open_dialog_names(browser) == ["Create API Key"]
+        assert _open_dialog_names(browser) == ["Create API key"]
 
-        browser.find(kind=ui.input, content="Key Name").type("ci-pipeline")
+        browser.find(kind=ui.input, content="Key name").type("ci-pipeline")
         browser.find(marker="create-key").click()
-        await browser.should_see("API Key Created", retries=50)
-        assert _open_dialog_names(browser) == ["API Key Created"]
+        await browser.should_see("API key created", retries=50)
+        assert _open_dialog_names(browser) == ["API key created"]
 
 
 @pytest.mark.asyncio

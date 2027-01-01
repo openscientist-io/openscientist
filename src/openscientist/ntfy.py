@@ -149,7 +149,7 @@ async def notify_job_started(topic: str, job_id: str, title: str, base_url: str)
     """Send notification when a job starts."""
     return await send_notification(
         topic=topic,
-        title="Job Started",
+        title="Job started",
         message=f"Your job '{title}' has started running.",
         priority="default",
         tags=["rocket"],
@@ -182,7 +182,7 @@ async def notify_job_completed(
         message = f"Your job '{title}' has completed: {stop_note}"
     return await send_notification(
         topic=topic,
-        title="Job Completed",
+        title="Job completed",
         message=message,
         priority="default",
         tags=["white_check_mark"],
@@ -196,7 +196,7 @@ async def notify_job_failed(topic: str, job_id: str, title: str, error: str, bas
     short_error = error[:100] + "..." if len(error) > 100 else error
     return await send_notification(
         topic=topic,
-        title="Job Failed",
+        title="Job failed",
         message=f"Your job '{title}' has failed: {short_error}",
         priority="high",
         tags=["x"],
@@ -214,7 +214,7 @@ async def notify_job_cancelled(
         msg += f" Reason: {reason}"
     return await send_notification(
         topic=topic,
-        title="Job Cancelled",
+        title="Job cancelled",
         message=msg,
         priority="default",
         tags=["warning"],
@@ -229,7 +229,7 @@ async def notify_job_budget_hold(
     reason = await _notification_message(topic, reason) or ""
     return await send_notification(
         topic=topic,
-        title="Job Waiting on Budget",
+        title="Job waiting on budget",
         message=f"Your job '{title}' is waiting to start: {reason}",
         priority="default",
         tags=["hourglass"],
@@ -243,7 +243,7 @@ async def notify_job_awaiting_feedback(
     """Send notification when a job is awaiting user feedback."""
     return await send_notification(
         topic=topic,
-        title="Feedback Requested",
+        title="Feedback requested",
         message=f"Your job '{title}' has completed iteration {iteration} and is awaiting your feedback.",
         priority="high",
         tags=["question"],

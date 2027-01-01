@@ -76,7 +76,7 @@ _JOB_ID_COLUMN = {
 }
 _QUESTION_COLUMN = {
     "name": "question",
-    "label": "Research Question",
+    "label": "Research question",
     "field": "question",
     "align": "left",
 }
@@ -313,10 +313,10 @@ class _Badges:
         with self.container:
             render_stat_badges(
                 [
-                    ("Total Jobs", sum(status_counts.values()), ""),
+                    ("Total jobs", sum(status_counts.values()), ""),
                     ("Running", status_counts.get(JobStatus.RUNNING.value, 0), "blue"),
                     ("Completed", status_counts.get(JobStatus.COMPLETED.value, 0), "green"),
-                    *([("Total Cost", self.spend, "green")] if self.spend is not None else []),
+                    *([("Total cost", self.spend, "green")] if self.spend is not None else []),
                 ]
             )
 
@@ -527,7 +527,7 @@ async def jobs_page() -> None:
         render_feedback_button()
 
     with ui.tabs().classes("w-full") as tabs:
-        my_jobs_tab = ui.tab("My Jobs", icon="work")
+        my_jobs_tab = ui.tab("My jobs", icon="work")
         shared_tab = ui.tab("Shared with me", icon="people")
     tabs.set_value(my_jobs_tab)
     address = PageAddress()

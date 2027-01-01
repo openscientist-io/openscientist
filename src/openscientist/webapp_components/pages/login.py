@@ -28,19 +28,19 @@ logger = logging.getLogger(__name__)
 
 _TOKEN_ERROR_MESSAGES: dict[str, tuple[str, str]] = {
     "sign_in_expired": (
-        "Sign-in Expired",
+        "Sign-in expired",
         "Your sign-in expired, please try again",
     ),
     "token_invalid": (
-        "Invalid Review Link",
+        "Invalid review link",
         "This review link is invalid, expired, or has been revoked.",
     ),
     "account_rejected": (
-        "Account Not Approved",
+        "Account not approved",
         "An administrator did not approve this account, so it cannot sign in.",
     ),
     "email_verification_required": (
-        "Email Not Verified",
+        "Email not verified",
         "The provider has not verified the email address of your account, so "
         "this sign-in was refused. Verify the address with the provider and "
         "sign in again.",
@@ -193,15 +193,15 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
                 # Mock OAuth buttons (dev mode only)
                 if mock_enabled:
                     ui.separator().classes("my-2")
-                    ui.label("Development Mode").classes("text-xs text-gray-500 text-center w-full")
+                    ui.label("Development mode").classes("text-xs text-gray-500 text-center w-full")
                     _render_sign_in_button(
-                        "Mock Login (Dev Only)",
+                        "Mock login (dev only)",
                         "developer_mode",
                         _sign_in_url("/auth/mock/login", next_target),
                         color="orange",
                     )
                     _render_sign_in_button(
-                        "Mock Admin Login",
+                        "Mock admin login",
                         "admin_panel_settings",
                         _sign_in_url("/auth/mock/admin-login", next_target),
                         color="red",
@@ -215,7 +215,7 @@ async def login_page(error: str | None = None) -> RedirectResponse | None:
                     ):
                         ui.icon("warning", color="orange", size="md")
                         with ui.column().classes("gap-1"):
-                            ui.label("No Authentication Configured").classes(
+                            ui.label("No authentication configured").classes(
                                 "text-yellow-800 font-bold"
                             )
                             ui.label("Please configure OAuth providers in .env").classes(

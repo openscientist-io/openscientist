@@ -296,4 +296,4 @@ async def test_a_queued_job_that_starts_tells_an_owner_with_notifications_on(
     ):
         await asyncio.to_thread(manager._run_job_in_container, job)
     titles = [call.kwargs["title"] for call in send.await_args_list]
-    assert ("Job Started" in titles) is enabled
+    assert ("Job started" in titles) is enabled

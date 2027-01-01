@@ -44,6 +44,16 @@ def test_inventory_reads_only_well_typed_metadata_from_agent_written_files(
     assert "(iteration 1)" in format_figure_inventory_prompt(cards)
 
 
+def test_a_plot_without_metadata_is_titled_after_its_file(tmp_path: Path) -> None:
+    provenance = tmp_path / "provenance"
+    provenance.mkdir()
+    (provenance / "pca_of_RNA.png").write_bytes(b"png")
+
+    [card] = build_figure_inventory(tmp_path)
+
+    assert card.description == "Pca of RNA"
+
+
 def test_empty_inventory_is_blank() -> None:
     assert format_figure_inventory_prompt([]) == ""
 

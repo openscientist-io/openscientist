@@ -338,7 +338,7 @@ async def test_thousands_of_long_jobs_reach_the_browser_one_short_page_at_a_time
     assert {len(str(row["question"])) for row in table.rows} == {500}
     assert table.pagination == {"page": 1, "rowsPerPage": 10, "rowsNumber": _CROWD}
     labels = [e.text for e in client.elements.values() if isinstance(e, ui.label)]
-    assert f"Total Jobs: {_CROWD}" in labels
+    assert f"Total jobs: {_CROWD}" in labels
 
 
 async def _until(check: Callable[[], bool]) -> None:

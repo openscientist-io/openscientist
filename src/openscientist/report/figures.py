@@ -28,6 +28,12 @@ class FigureCard:
     finding_ids: list[str] = field(default_factory=list)
 
 
+def title_from_filename(path: Path) -> str:
+    """A plot's title from its file name, keeping the capitals of abbreviations."""
+    words = path.stem.replace("_", " ")
+    return words[:1].upper() + words[1:]
+
+
 def build_figure_inventory(job_dir: Path) -> list[FigureCard]:
     """Scan provenance/*.json + orphaned *.png for plot metadata.
 
@@ -86,7 +92,7 @@ def build_figure_inventory(job_dir: Path) -> list[FigureCard]:
                 figure_id=png_file.stem,
                 filename=png_file.name,
                 path=png_file,
-                description=png_file.stem.replace("_", " ").title(),
+                description=title_from_filename(png_file),
             )
         )
 

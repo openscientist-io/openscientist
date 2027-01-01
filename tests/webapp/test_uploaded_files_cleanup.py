@@ -247,7 +247,7 @@ async def test_a_submit_still_sees_the_uploaded_files_and_leaves_no_entry(
     button = next(
         e
         for e in client.layout.descendants()
-        if isinstance(e, ui.button) and e.text == "Start Discovery"
+        if isinstance(e, ui.button) and e.text == "Start discovery"
     )
     await _fire_click(button, client, monkeypatch)
 
@@ -288,7 +288,7 @@ async def test_a_dropped_connection_keeps_the_uploaded_files_for_the_submit(
     button = next(
         e
         for e in client.layout.descendants()
-        if isinstance(e, ui.button) and e.text == "Start Discovery"
+        if isinstance(e, ui.button) and e.text == "Start discovery"
     )
     await _fire_click(button, client, monkeypatch)
     assert [call["data_files"] for call in recorder.calls] == [[temp_path]]
@@ -530,7 +530,7 @@ async def test_removal_uses_file_key_after_upload_completion(
         await _post_upload(browser, upload, name, b"replacement\n")
         browser.find(ui.upload).trigger("removed", [{"__key": name}])
         browser.find(ui.textarea).type("Why does the measurement vary?")
-        browser.find("Start Discovery").click()
+        browser.find("Start discovery").click()
         await browser.should_see("created and started!", retries=100)
         async with AsyncSession(test_engine) as db:
             job = (await db.execute(select(Job).where(Job.owner_id == user.id))).scalar_one()
@@ -588,7 +588,7 @@ async def test_removed_upload_is_not_in_the_created_job_and_releases_quota(
         assert len(_uploaded_files[session_id]) == 2
         browser.find(ui.upload).trigger("removed", [{"__key": "replacement.csv"}])
         browser.find(ui.textarea).type("Why does the uploaded measurement vary?")
-        browser.find("Start Discovery").click()
+        browser.find("Start discovery").click()
         await browser.should_see("created and started!", retries=100)
 
         async with AsyncSession(test_engine) as db:

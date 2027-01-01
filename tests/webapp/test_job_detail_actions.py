@@ -143,7 +143,7 @@ def test_pdf_button_requires_the_markdown_report(tmp_path, direct_access, has_ma
         patch.object(report, "_can_regenerate_report", return_value=False),
     ):
         report._render_report_actions(context)  # type: ignore[arg-type]
-    expected = "Download PDF" if has_markdown else "PDF Unavailable"
+    expected = "Download PDF" if has_markdown else "PDF unavailable"
     assert mock_ui.button.call_args_list[0].args[0] == expected
 
 

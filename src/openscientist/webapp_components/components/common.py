@@ -27,7 +27,7 @@ def get_project_resource_links() -> list[tuple[str, str]]:
     ]
     if OPENSCIENTIST_PAPER_URL:
         links.append(("Paper", OPENSCIENTIST_PAPER_URL))
-    links.append(("Latest Release", OPENSCIENTIST_RELEASE_URL))
+    links.append(("Latest release", OPENSCIENTIST_RELEASE_URL))
     return links
 
 
@@ -148,7 +148,7 @@ def render_stat_badges(
     """
     default_icons = {
         "Total": "list",
-        "Total Jobs": "list",
+        "Total jobs": "list",
         "Running": "play_circle",
         "Completed": "check_circle",
         "Failed": "error",
@@ -157,13 +157,13 @@ def render_stat_badges(
         "Progress": "trending_up",
         "Findings": "lightbulb",
         "Papers": "article",
-        "Papers Reviewed": "article",
+        "Papers reviewed": "article",
         "Skills": "school",
         "Model": "psychology",
         "Agent": "smart_toy",
         "Provider": "cloud",
         "Spend": "payments",
-        "Total Cost": "payments",
+        "Total cost": "payments",
         "Stopping": "stop_circle",
         "Stopped early": "stop_circle",
     }
@@ -308,7 +308,7 @@ def render_permission_badge_slot() -> str:
 def render_not_found_state(
     title: str,
     message: str,
-    back_label: str = "Go Back",
+    back_label: str = "Go back",
     back_url: str | None = None,
     icon: str = "search_off",
 ) -> None:
@@ -328,7 +328,7 @@ def render_not_found_state(
 def render_error_state(
     title: str,
     message: str,
-    back_label: str = "Go Back",
+    back_label: str = "Go back",
     back_url: str | None = None,
     icon: str = "error",
 ) -> None:

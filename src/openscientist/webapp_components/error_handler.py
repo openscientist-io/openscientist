@@ -363,7 +363,7 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     if not raw_error:
         return {
             "category": CATEGORY_UNKNOWN,
-            "title": "Unknown Error",
+            "title": "Unknown error",
             "message": "The job failed but no error details were recorded.",
             "steps": ["Contact your administrator with the job ID"],
             "raw": "",
@@ -389,27 +389,27 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
 
     # Generate user-friendly title and message based on category
     if category == CATEGORY_CONFIGURATION:
-        title = "Configuration Error"
+        title = "Configuration error"
         message = "OpenScientist could not start due to missing or incorrect configuration. This typically requires administrator intervention to resolve."
     elif category == CATEGORY_PROVIDER:
-        title = "Cloud Provider Error"
+        title = "Cloud provider error"
         message = (
             "There was an issue with your cloud provider (authentication, billing, or quotas)."
         )
     elif category == CATEGORY_SERVER:
-        title = "Server Error"
+        title = "Server error"
         message = "The OpenScientist server has a problem that stops jobs from running."
     elif _JOB_TIMEOUT in error_msg.lower():
-        title = "Job Timed Out"
+        title = "Job timed out"
         message = "The job ran longer than its time limit."
     elif re.search(_TOO_LONG_PATTERN, error_msg, re.IGNORECASE):
-        title = "Job Too Long for the Model"
+        title = "Job too long for the model"
         message = "The job gathered more text than its model can read at once."
     elif category == CATEGORY_RUNTIME:
-        title = "Runtime Error"
+        title = "Runtime error"
         message = "OpenScientist encountered an error during execution. This may be temporary - try running the job again."
     else:
-        title = "Unexpected Error"
+        title = "Unexpected error"
         message = "An unexpected error occurred during job execution."
 
     # Determine if admin contact is needed, which waiting out a rate limit may avoid

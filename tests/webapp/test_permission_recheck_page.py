@@ -196,7 +196,7 @@ async def test_submit_job_is_refused_once_the_user_is_demoted(
         button = next(
             e
             for e in client.layout.descendants()
-            if isinstance(e, ui.button) and e.text == "Start Discovery"
+            if isinstance(e, ui.button) and e.text == "Start discovery"
         )
 
         # An admin demotes the user while the tab stays open.

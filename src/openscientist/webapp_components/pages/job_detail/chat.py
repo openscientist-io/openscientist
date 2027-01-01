@@ -210,7 +210,7 @@ class _ChatTabController:
         ):
             with ui.row().classes("w-full items-center gap-3 mb-4 pb-2 border-b"):
                 ui.html(_CHAT_HEADER_SVG)
-                ui.label("Research Assistant").classes("font-semibold text-gray-700")
+                ui.label("Research assistant").classes("font-semibold text-gray-700")
                 ui.label("Discuss your findings").classes("text-sm text-gray-500 ml-auto")
 
             self.load_earlier_btn = (

@@ -63,7 +63,7 @@ class TestProjectResourceLinks:
             ("GitHub", OPENSCIENTIST_GITHUB_URL),
             ("Docs", OPENSCIENTIST_DOCS_URL),
             ("Paper", OPENSCIENTIST_PAPER_URL),
-            ("Latest Release", OPENSCIENTIST_RELEASE_URL),
+            ("Latest release", OPENSCIENTIST_RELEASE_URL),
         ]
 
 
@@ -203,10 +203,10 @@ class TestRenderErrorCard:
         assert "Step 1" in labels
         assert "Step 2" in labels
         assert any("administrator" in label for label in labels)
-        assert "Error Category: Configuration" in labels
-        assert "Job Status: failed" in labels
-        assert "Iterations Completed: 1/5" in labels
-        assert "Failed At: 2026-02-05T10:00:00" in labels
+        assert "Error category: configuration" in labels
+        assert "Job status: failed" in labels
+        assert "Iterations completed: 1/5" in labels
+        assert "Failed at: 2026-02-05T10:00:00" in labels
 
         code_blocks = [e for e in card.descendants() if type(e).__name__ == "Code"]
         assert len(code_blocks) == 1

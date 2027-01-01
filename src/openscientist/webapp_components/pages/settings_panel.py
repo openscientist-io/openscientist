@@ -540,7 +540,7 @@ async def _render_approved_domains(
     domains = list(stored)
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        render_dialog_title(dialog, "Approve Email Domain").classes("text-h6")
+        render_dialog_title(dialog, "Approve email domain").classes("text-h6")
         entry = (
             ui.input(label="Email domain to approve", placeholder="example.edu")
             .props("outlined dense autofocus")

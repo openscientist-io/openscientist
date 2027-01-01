@@ -169,7 +169,7 @@ async def dataset_detail_page(slug: str) -> None:
         render_error_state(
             title="Failed to load dataset",
             message="An unexpected error occurred. Please try again.",
-            back_label="Back to Datasets",
+            back_label="Back to datasets",
             back_url="/datasets",
         )
         return
@@ -177,7 +177,7 @@ async def dataset_detail_page(slug: str) -> None:
         render_not_found_state(
             title="Dataset not found",
             message="It does not exist or you have no access to it.",
-            back_label="Back to Datasets",
+            back_label="Back to datasets",
             back_url="/datasets",
         )
         return

@@ -624,7 +624,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
     """
     with ui.dialog() as dialog, ui.card().classes("w-[600px]"):
         with ui.row().classes("items-center gap-2 mb-4"):
-            render_dialog_title(dialog, "Share Job").classes("text-h6")
+            render_dialog_title(dialog, "Share job").classes("text-h6")
             render_job_id_badge(job_id)
 
         with ui.column().classes("w-full gap-0 mb-2"):
@@ -636,14 +636,14 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
                 "inputs, chat or costs. Outputs printed from the data become visible."
             ).classes("text-xs text-gray-600")
 
-        ui.label("Current Shares").classes("text-subtitle2 font-bold")
+        ui.label("Current shares").classes("text-subtitle2 font-bold")
 
         async def revoke(share_ids: list[str]) -> None:
             await controller.revoke_shares(share_ids)
 
         shares = _share_table(job_id, revoke)
         ui.separator()
-        ui.label("Add New Share").classes("text-subtitle2 font-bold mb-2")
+        ui.label("Add new share").classes("text-subtitle2 font-bold mb-2")
         with render_field_row():
             email_input = ui.input("Email", placeholder="user@example.com").classes("flex-grow")
             email_input.props("outlined dense")
@@ -653,7 +653,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
 
         with share_action_row:
             permission_select = ui.select(
-                ["view", "edit"], value="view", label="Permission Level"
+                ["view", "edit"], value="view", label="Permission level"
             ).classes("min-w-32")
             permission_select.props("outlined dense")
 

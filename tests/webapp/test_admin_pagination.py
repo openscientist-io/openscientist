@@ -152,8 +152,8 @@ async def test_the_cost_ledger_totals_every_record_while_the_table_holds_one_pag
     async with user_simulation(root=cost_section) as browser:
         browser.http_client.cookies.set("session_token", admin.token)
         await browser.open("/")
-        await browser.should_see("Total Cost: $30.0000", retries=50)
-        await browser.should_see("Input Tokens: 300")
+        await browser.should_see("Total cost: $30.0000", retries=50)
+        await browser.should_see("Input tokens: 300")
         await browser.should_see(kind=ui.table, retries=50)
         table = _table(browser)
         assert len(table.rows) == 10

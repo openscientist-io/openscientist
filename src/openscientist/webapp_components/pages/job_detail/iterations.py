@@ -24,6 +24,7 @@ from openscientist.job_files import (
     read_job_file_bytes,
     read_job_file_text,
 )
+from openscientist.report.figures import title_from_filename
 from openscientist.webapp_components.components.badges import (
     render_pmid_badge,
     render_text_with_pmid_links,
@@ -203,10 +204,9 @@ def _render_iteration_plots(iter_provenance_dir: Path, iter_num: int) -> None:
         ui.grid(columns=2).classes("w-full gap-2"),
     ):
         for plot_file, metadata in iteration_plots:
-            plot_title = plot_file.stem.replace("_", " ").title()
             description = metadata.get("description", "")
             with ui.card().classes("p-2"):
-                ui.label(plot_title).classes("text-sm font-bold")
+                ui.label(title_from_filename(plot_file)).classes("text-sm font-bold")
                 if description:
                     ui.label(description).classes("text-xs text-blue-700 italic")
                 ui.image(_job_file_url(iter_provenance_dir.parent, plot_file)).classes("w-full")

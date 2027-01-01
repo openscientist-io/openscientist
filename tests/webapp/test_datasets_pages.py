@@ -124,7 +124,7 @@ async def test_new_job_counts_the_datasets_the_job_gets_and_lists_them(
         await browser.open("/")
         await browser.should_see("This job gets 1 dataset read-only under /datasets.", retries=50)
         browser.find(kind=ui.button, content="View").click()
-        await browser.should_see("Datasets of the Job")
+        await browser.should_see("Datasets of the job")
         [row] = await _rows_once(browser, "datasets", lambda rows: len(rows) == 1)
         assert (row["slug"], row["version"]) == (visitors.slug, 2)
 

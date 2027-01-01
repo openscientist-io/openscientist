@@ -141,7 +141,7 @@ async def admin_page() -> None:
     with ui.column().classes("w-full gap-0"):
         # Tabs for different admin functions
         with ui.tabs().props("outside-arrows").classes("w-full mb-4") as tabs:
-            orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
+            orphaned_tab = ui.tab("Orphaned jobs", icon="work_off")
             users_tab = ui.tab("Users", icon="people")
             with users_tab:
                 pending_badge = ui.badge(color="orange").props("floating")
@@ -151,7 +151,7 @@ async def admin_page() -> None:
             with feedback_tab:
                 unread_badge = ui.badge(color="red").props("floating")
                 unread_badge.set_visibility(False)
-            review_tokens_tab = ui.tab("Review Tokens", icon="rate_review")
+            review_tokens_tab = ui.tab("Review tokens", icon="rate_review")
             containers_tab = ui.tab("Containers", icon="dns")
             queue_tab = ui.tab("Queue", icon="hourglass_top")
             billing_tab = ui.tab("Billing", icon="payments")
@@ -161,7 +161,7 @@ async def admin_page() -> None:
         tabs.set_value("Users")
         PageAddress().keep_open_tab(tabs)
         with ui.tab_panels(tabs, value=tabs.value).classes("w-full"):
-            # Orphaned Jobs Panel (deferred, filled below)
+            # Orphaned jobs panel (deferred, filled below)
             orphaned_panel = ui.tab_panel(orphaned_tab)
 
             def show_pending_count(count: int) -> None:
@@ -187,7 +187,7 @@ async def admin_page() -> None:
             with ui.tab_panel(feedback_tab):
                 ui.timer(0.1, partial(render_feedback_panel, page_user_id, show_unread), once=True)
 
-            # Review Tokens Panel (deferred)
+            # Review tokens panel (deferred)
             with ui.tab_panel(review_tokens_tab):
                 ui.timer(0.1, render_review_tokens_panel, once=True)
 
@@ -706,10 +706,10 @@ def _setup_admin_users_table(
             return
         user_id, user_name = user
         if make:
-            title, question = "Make Priority User", f'Make "{user_name}" a priority user?'
+            title, question = "Make priority user", f'Make "{user_name}" a priority user?'
             detail = "Their queued jobs start ahead of other users' jobs."
         else:
-            title, question = "Remove Priority", f'Remove the priority of "{user_name}"?'
+            title, question = "Remove priority", f'Remove the priority of "{user_name}"?'
             detail = "Their queued jobs wait their turn like other users' jobs."
         open_confirm_dialog(
             title=title,
@@ -784,13 +784,13 @@ def _open_admin_rights_dialog(
 
     with ui.dialog() as dialog, ui.card().classes("w-96"):
         if grant:
-            render_dialog_title(dialog, "Make Admin").classes("text-lg font-bold mb-2")
+            render_dialog_title(dialog, "Make admin").classes("text-lg font-bold mb-2")
             ui.label(f'Make "{user_name}" an admin?').classes("mb-2")
             ui.label(
                 "Admins get this whole Admin page, including users, settings and other admins."
             ).classes("text-sm text-gray-600 mb-4")
         else:
-            render_dialog_title(dialog, "Remove Admin").classes("text-lg font-bold mb-2")
+            render_dialog_title(dialog, "Remove admin").classes("text-lg font-bold mb-2")
             ui.label(f'Remove the admin rights of "{user_name}"?').classes("mb-4")
         render_dialog_actions(
             on_confirm=do_change,
@@ -1051,7 +1051,7 @@ async def render_users_panel(
     def remove_ticked(ticked: list[str]) -> None:
         user_ids = [UUID(key) for key in ticked]
         open_confirm_dialog(
-            title="Remove Approval",
+            title="Remove approval",
             question=f"Return {account_count(len(user_ids))} to pending?",
             detail="They can still sign in but cannot start jobs until an admin approves "
             "them again, and approval by email domain no longer applies to them.",
@@ -1062,7 +1062,7 @@ async def render_users_panel(
     def reject_ticked(ticked: list[str]) -> None:
         user_ids = [UUID(key) for key in ticked]
         open_confirm_dialog(
-            title="Reject Accounts",
+            title="Reject accounts",
             question=f"Reject {account_count(len(user_ids))}?",
             detail="They are signed out and cannot sign in until an admin approves them "
             "from the Rejected list. Admins among them lose their admin rights.",
@@ -1397,7 +1397,7 @@ class _ContainersDashboard:
         self._body.set_visibility(not unavailable)
 
     def _show_orphan_count(self) -> None:
-        self._orphans.set_text(f"Orphan Containers ({len(self._view.orphan_rows)})")
+        self._orphans.set_text(f"Orphan containers ({len(self._view.orphan_rows)})")
         self._orphans.set_visibility(bool(self._view.orphan_rows))
 
     async def show_first_pages(self) -> None:
@@ -1426,14 +1426,14 @@ class _ContainersDashboard:
 def _render_dashboard_unavailable_state(view: DashboardView) -> bool:
     if not view.docker_available:
         render_alert_banner(
-            title="Docker Unavailable",
+            title="Docker unavailable",
             message=view.error_text or "Docker daemon is not reachable.",
             severity="warning",
         )
         return True
     if view.error_text:
         render_alert_banner(
-            title="Dashboard Error",
+            title="Dashboard error",
             message=view.error_text,
             severity="error",
         )
@@ -1616,7 +1616,7 @@ def _dashboard_view(data: DashboardData) -> DashboardView:
 
 
 # =============================================================================
-# Review Tokens Panel
+# Review tokens panel
 # =============================================================================
 
 _REVIEW_TOKEN_STATUS_SLOT = r"""
@@ -1721,11 +1721,11 @@ async def _create_review_token(label: str, expiry_days: int) -> str | None:
 def _create_token_dialog(on_created: Callable[[], Awaitable[None]]) -> ui.dialog:
     """The closed dialog labelling and creating a review token."""
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        render_dialog_title(dialog, "Create Review Token").classes("text-lg font-bold")
+        render_dialog_title(dialog, "Create review token").classes("text-lg font-bold")
         label_input = (
             ui.input(
-                label="Reviewer Label",
-                placeholder="e.g., Reviewer 1, Nature Review Panel",
+                label="Reviewer label",
+                placeholder="e.g., Reviewer 1, Nature review panel",
                 validation={
                     "Required": lambda v: bool(v and v.strip()),
                     "Max 200 chars": lambda v: len(v) <= 200 if v else True,
@@ -1830,7 +1830,7 @@ async def render_review_tokens_panel() -> None:
 async def _show_token_created_dialog(magic_link: str) -> None:
     """Show one-time dialog with the magic link (shown only once)."""
     with ui.dialog().props("persistent") as dialog, ui.card().classes("w-full max-w-lg"):
-        render_dialog_title(dialog, "Review Token Created").classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, "Review token created").classes("text-lg font-bold mb-2")
         with ui.row().classes("w-full bg-amber-100 border-l-4 border-amber-500 p-3 mb-4"):
             ui.icon("warning", color="amber-700").classes("mr-2")
             ui.label("Copy this link now. You won't be able to see it again!").classes(

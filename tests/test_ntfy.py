@@ -206,7 +206,7 @@ class TestNotifyJobStarted:
         assert result is True
         request = requests[0]
         assert request.url == "https://ntfy.sh/topic1"
-        assert request.headers["Title"] == "Job Started"
+        assert request.headers["Title"] == "Job started"
         assert "My Job" in request.content.decode()
         assert request.headers["Click"] == "https://app.test/job/job-123"
         assert request.headers["Tags"] == "rocket"
@@ -222,7 +222,7 @@ class TestNotifyJobFailed:
             await notify_job_failed("topic1", "job-1", "Job", "E" * 200, "https://app.test")
 
         request = requests[0]
-        assert request.headers["Title"] == "Job Failed"
+        assert request.headers["Title"] == "Job failed"
         message = request.content.decode()
         assert "..." in message
         # The error in the message should be truncated to 100 chars + "..."
@@ -240,7 +240,7 @@ class TestNotifyJobCancelled:
                 "topic1", "job-1", "Job", "user requested", "https://app.test"
             )
 
-        assert requests[0].headers["Title"] == "Job Cancelled"
+        assert requests[0].headers["Title"] == "Job cancelled"
         message = requests[0].content.decode()
         assert "user requested" in message
 
@@ -278,18 +278,18 @@ class TestNotifyJobStatusChange:
     @pytest.mark.parametrize(
         ("new_status", "expected_title", "message_fragment", "extra_kwargs"),
         [
-            ("running", "Job Started", "has started running", {}),
-            ("completed", "Job Completed", "has completed successfully", {}),
-            ("failed", "Job Failed", "has failed: boom", {"error_message": "boom"}),
+            ("running", "Job started", "has started running", {}),
+            ("completed", "Job completed", "has completed successfully", {}),
+            ("failed", "Job failed", "has failed: boom", {"error_message": "boom"}),
             (
                 "cancelled",
-                "Job Cancelled",
+                "Job cancelled",
                 "was cancelled",
                 {"cancellation_reason": "user requested"},
             ),
             (
                 "awaiting_feedback",
-                "Feedback Requested",
+                "Feedback requested",
                 "awaiting your feedback",
                 {"iteration": 3},
             ),
