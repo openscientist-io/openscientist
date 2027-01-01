@@ -212,40 +212,120 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
     assert held is False
 
 
+@pytest_asyncio.fixture
+async def people(test_engine: AsyncEngine) -> AsyncIterator[dict[str, UUID]]:
+    """Three users who are no admins, by name."""
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        users = [
+            User(email=f"{name.lower()}-{uuid4().hex}@datasets.test", name=name, is_approved=True)
+            for name in ("Grace", "Hedy", "Ida")
+        ]
+        db.add_all(users)
+        await db.commit()
+    yield {user.name: user.id for user in users}
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(User).where(User.id.in_([user.id for user in users])))
+        await db.commit()
+
+
+async def _holders(test_engine: AsyncEngine, dataset_id: UUID) -> set[UUID]:
+    async with AsyncSession(test_engine) as db:
+        return set(
+            await db.scalars(
+                select(DatasetGrant.user_id).where(DatasetGrant.dataset_id == dataset_id)
+            )
+        )
+
+
+async def _delete_user(test_engine: AsyncEngine, user_id: UUID) -> None:
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(User).where(User.id == user_id))
+        await db.commit()
+
+
 @pytest.mark.asyncio
-async def test_an_admin_gives_a_user_access_and_removes_it(
-    admin: tuple[UUID, str], registered: _Registered, grace: UUID, test_engine: AsyncEngine
+async def test_an_admin_gives_ticked_users_access_and_removes_it(
+    admin: tuple[UUID, str],
+    registered: _Registered,
+    people: dict[str, UUID],
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    stopped: list[tuple[str, UUID]] = []
+
+    async def stop_runs(reason: str, *, dataset_id: UUID) -> None:
+        stopped.append((reason, dataset_id))
+
+    monkeypatch.setattr(datasets_panel, "_stop_runs", stop_runs)
     async with _panel(admin) as browser:
         row = await _row_of(browser, registered.slug)
         tick(browser, "datasets", row)
         browser.find(marker="dataset-access").click()
         await browser.should_see(f"Access to {registered.name}", retries=50)
-        browser.find(kind=ui.table, marker="dataset-candidates").trigger(
-            "give", {"id": str(grace), "name": "Grace"}
+        await browser.should_see(kind=ui.table, marker="dataset-candidates", retries=50)
+        await _delete_user(test_engine, people["Ida"])
+        tick(
+            browser,
+            "dataset-candidates",
+            *({"id": str(user_id), "name": name} for name, user_id in people.items()),
+            {"id": str(admin[0]), "name": "Admin"},
+            {"id": "no-id", "name": "Forged"},
         )
-        await browser.should_see(f"Grace now has access to {registered.name}", retries=200)
-        [holder] = await _rows_once(browser, "dataset-holders", lambda rows: len(rows) == 1)
-        assert holder["id"] == str(grace)
+        browser.find(marker="give-access").click()
+        await browser.should_see(f"2 users now have access to {registered.name}", retries=200)
+        holders = await _rows_once(browser, "dataset-holders", lambda rows: len(rows) == 2)
+        assert [holder["name"] for holder in holders] == ["Grace", "Hedy"]
+        given = {people["Grace"], people["Hedy"]}
+        assert await _holders(test_engine, registered.id) == given
         await _rows_once(
             browser,
             "datasets",
             lambda rows: any(
-                row.get("slug") == registered.slug and row["users"] == 1 for row in rows
+                row.get("slug") == registered.slug and row["users"] == 2 for row in rows
             ),
         )
 
-        browser.find(kind=ui.table, marker="dataset-holders").trigger("revoke", holder)
-        await browser.should_see("Remove Access", retries=50)
+        tick(browser, "dataset-holders", *holders, {"id": str(admin[0]), "name": "Admin"})
+        browser.find(marker="remove-access").click()
+        await browser.should_see(
+            f"Remove the access of these 2 users to {registered.name}?", retries=50
+        )
+        await browser.should_see(kind=ui.item_label, content="Grace (grace-")
+        await browser.should_not_see(kind=ui.item_label, content="Admin")
+        await browser.should_see("Running jobs of theirs that use this dataset are stopped.")
+        await _delete_user(test_engine, people["Hedy"])
         browser.find(kind=ui.button, content="Remove access").click()
-        await browser.should_see(f"Grace no longer has access to {registered.name}", retries=200)
+        await browser.should_see(
+            f"1 user no longer has access to {registered.name}. "
+            'Could not remove the access of "Hedy"',
+            retries=200,
+        )
         await _rows_once(browser, "dataset-holders", lambda rows: rows == [])
 
-    async with AsyncSession(test_engine) as db:
-        grants = await db.scalar(
-            select(func.count()).where(DatasetGrant.dataset_id == registered.id)
-        )
-    assert grants == 0
+    assert await _holders(test_engine, registered.id) == set()
+    assert stopped == [
+        (f"Stopped because access to the dataset {registered.name} was removed", registered.id)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_giving_access_to_users_who_are_all_gone_says_so(
+    admin: tuple[UUID, str],
+    registered: _Registered,
+    people: dict[str, UUID],
+    test_engine: AsyncEngine,
+) -> None:
+    async with _panel(admin) as browser:
+        tick(browser, "datasets", await _row_of(browser, registered.slug))
+        browser.find(marker="dataset-access").click()
+        await browser.should_see(kind=ui.table, marker="dataset-candidates", retries=50)
+        await _delete_user(test_engine, people["Ida"])
+        tick(browser, "dataset-candidates", {"id": str(people["Ida"]), "name": "Ida"})
+        browser.find(marker="give-access").click()
+        await browser.should_see("No ticked user can be given access any more", retries=50)
+        [table] = browser.find(kind=ui.table, marker="dataset-candidates").elements
+        await _until(lambda: not table.selected, "the tick went away")
+    assert await _holders(test_engine, registered.id) == set()
 
 
 _DATASET_BUTTONS = ("dataset-access", "add-version", "edit-dataset", "delete-dataset")

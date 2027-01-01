@@ -109,10 +109,9 @@ async def test_rule_line_and_removal_notice(
             "dataset-holders",
             lambda rows: any(row["id"] == str(grace) for row in rows),
         )
-        browser.find(kind=ui.table, marker="dataset-holders").trigger(
-            "revoke", next(row for row in holders if row["id"] == str(grace))
-        )
-        await browser.should_see("Remove Access", retries=50)
+        tick(browser, "dataset-holders", next(row for row in holders if row["id"] == str(grace)))
+        browser.find(marker="remove-access").click()
+        await browser.should_see(f"Remove Grace's access to {registered.name}?", retries=50)
         notice = (
             "Jobs shared with Grace that use this dataset are hidden from them "
             "until they get access again."

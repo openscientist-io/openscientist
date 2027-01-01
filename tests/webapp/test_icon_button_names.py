@@ -283,7 +283,10 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
     (
         "dataset access",
         lambda world: _open_grants_dialog(world.dataset, "Liver atlas", _nothing),
-        {"delete": "'Remove access'", "person_add": "'Give access'"},
+        {
+            "delete": "Remove the access of the ticked users",
+            "person_add": "Give the ticked users access",
+        },
     ),
     (
         "dataset catalog",
