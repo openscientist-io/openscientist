@@ -29,6 +29,11 @@ JOB_ID_BADGE_ICON = (
 )
 
 
+# 5-8 digits avoids matching years (e.g. 2025) as PMIDs.
+# The lookbehind skips matches inside markdown links [text](url)
+PMID_REFERENCE = r"(?i)(?<!\[)(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)"
+
+
 def render_skill_name_slot() -> str:
     """Quasar slot template rendering skill names as links to the detail page."""
     return r"""
@@ -188,14 +193,10 @@ def transform_pmid_references(text: str, wrap: Callable[[str], str] = str) -> st
     if not text:
         return text
 
-    # 5-8 digits avoids matching years (e.g. 2025) as PMIDs.
-    # The lookbehind skips matches inside markdown links [text](url)
-    pattern = re.compile(r"(?<!\[)(PMID[:\s]+)(\d{5,8}(?:\s*,\s*\d{5,8})*)", re.IGNORECASE)
-
     def replace_pmid(match: re.Match[str]) -> str:
         pmid_list = match.group(2)
         pmids = [p.strip() for p in pmid_list.split(",")]
         badges = [wrap(_get_pubmed_badge_html(pmid)) for pmid in pmids]
         return " ".join(badges)
 
-    return pattern.sub(replace_pmid, text)
+    return re.sub(PMID_REFERENCE, replace_pmid, text)

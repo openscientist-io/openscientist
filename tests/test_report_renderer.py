@@ -125,10 +125,55 @@ def test_missing_figure_falls_back_to_caption_text(tmp_path: Path) -> None:
     assert "{{figure" not in html
 
 
-def test_a_pmid_in_a_code_block_stays_as_written(tmp_path: Path) -> None:
-    page = _render(_job_dir(tmp_path, "fa.png"), '```python\nquery = "PMID: 12345678"\n```\n')
-    assert "PMID: 12345678&quot;" in page
+@pytest.mark.parametrize(
+    "source",
+    [
+        "```\nPMID: 12345678\n```",
+        "The query `PMID: 12345678` finds it.",
+        "The query:\n\n    PMID: 12345678\n",
+    ],
+    ids=["fenced", "inline", "indented"],
+)
+def test_a_pmid_in_code_stays_as_written(tmp_path: Path, source: str) -> None:
+    page = _render(_job_dir(tmp_path), source)
+    assert re.search(r"<code>PMID: 12345678\s*</code>", page)
     assert "pubmed.ncbi.nlm.nih.gov" not in page
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "[see the trial, PMID: 12345678](https://example.org/)",
+            '<a href="https://example.org/">see the trial, PMID: 12345678</a>',
+        ),
+        (
+            '<abbr title="PMID: 12345678">the trial</abbr>',
+            '<abbr title="PMID: 12345678">the trial</abbr>',
+        ),
+    ],
+    ids=["link_text", "attribute"],
+)
+def test_a_pmid_in_a_link_or_an_attribute_stays_as_written(
+    tmp_path: Path, source: str, expected: str
+) -> None:
+    page = _render(_job_dir(tmp_path), f"As in {source}.")
+    assert f"<p>As in {expected}.</p>" in page
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "# Trial, PMID: 12345678, 87654321",
+        "- **Trial, PMID: 12345678, 87654321**",
+        "| Trial |\n|---|\n| `x`, PMID: 12345678, 87654321 |",
+    ],
+    ids=["heading", "bold", "table"],
+)
+def test_every_pmid_of_a_list_is_a_badge(tmp_path: Path, source: str) -> None:
+    page = _render(_job_dir(tmp_path), source)
+    badges = " ".join(_get_pubmed_badge_html(pmid) for pmid in ("12345678", "87654321"))
+    assert f", {badges}</" in page
 
 
 # --- PMIDs in captions --------------------------------------------------------

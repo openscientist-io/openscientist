@@ -81,7 +81,7 @@ class FigureBlockProcessor(BlockProcessor):
             logger.warning("Figure not found: %s", filename)
             if caption:
                 p = etree.SubElement(parent, "p")
-                p.text = f"[Figure: {transform_pmid_references(caption)}]"
+                p.text = f"[Figure: {caption}]"
             return True
 
         src = _resolve_image_src(image, self.use_base64)
@@ -96,7 +96,7 @@ class FigureBlockProcessor(BlockProcessor):
 
         if caption:
             figcaption = etree.SubElement(figure, "figcaption")
-            figcaption.text = transform_pmid_references(caption)
+            figcaption.text = caption
 
         return True
 
