@@ -336,11 +336,28 @@ def render_dialog_actions(
     confirm_label: str = "Confirm",
     cancel_label: str = "Cancel",
     confirm_props: str = "color=primary",
+    typed: str = "",
 ) -> ui.button:
-    """Render standard dialog action buttons (Cancel/Confirm), returning Confirm."""
+    """Render standard dialog action buttons (Cancel/Confirm), returning Confirm.
+
+    Given ``typed``, a field above them asks for that text, and Confirm works
+    only while it holds it, ignoring case and the spaces around it.
+    """
+    if typed:
+        field = ui.input(f"Type {typed} to confirm").props("outlined dense").classes("w-full")
     with ui.row().classes("w-full justify-end gap-2 mt-4"):
         ui.button(cancel_label, on_click=on_cancel).props("flat")
-        return ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
+        if not typed:
+            return ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
+
+        def matches(text: str) -> bool:
+            return text.strip().casefold() == typed.casefold()
+
+        confirm = ui.button(
+            confirm_label, on_click=lambda: on_confirm() if matches(field.value) else None
+        ).props(confirm_props)
+        confirm.bind_enabled_from(field, "value", backward=matches)
+        return confirm
 
 
 def name_icon_button(button: ui.button, name: str) -> None:

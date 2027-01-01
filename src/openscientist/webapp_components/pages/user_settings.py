@@ -55,15 +55,13 @@ def _open_delete_account_dialog(user_id: str, email: str) -> None:
             "This permanently deletes your account, every job you own with its files and "
             "findings, your API keys and the feedback you sent. It cannot be undone."
         ).classes("text-sm")
-        confirmation = ui.input(label=f"Type {email} to confirm").props("outlined dense")
-        confirmation.classes("w-full")
-        confirm = render_dialog_actions(
+        render_dialog_actions(
             on_confirm=do_delete,
             on_cancel=dialog.close,
             confirm_label="Delete account permanently",
             confirm_props="color=negative",
+            typed=email,
         )
-        confirm.bind_enabled_from(confirmation, "value", backward=lambda typed: typed == email)
     dialog.open()
 
 

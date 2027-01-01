@@ -158,7 +158,7 @@ Every table fits its screen without scrolling sideways. A phone shows the tick b
 
 Rows are acted on through tick boxes, not an actions column. Pass `dense=True`, `selection="multiple"` and `ticked_actions`, a list of `TickedAction` from the same module. Each is an icon button beside the search box whose badge counts the ticked rows it acts on. `applies` leaves out the rows it cannot act on, such as a revoked key, and `unless_one` limits it to a single row and gives the tooltip shown otherwise. Its handler receives the keys of those rows as the browser sent them, so it reads the rows again and checks the caller's rights on each one. Pass `row_name` when the first column does not name the row, since each tick box is named after it for screen readers. A table that reloads by itself passes `existing`, so that a ticked row that is gone stops counting. Call `clear_selection()` once an action has run. A list whose reader may act on no row gets no tick boxes.
 
-Ask before an action that cannot be undone with `open_confirm_dialog` from `openscientist.webapp_components.components.dialogs`, passing the names of the rows as `items`, and report the result with `notify_outcome`, which names the rows that stayed.
+Ask before an action that cannot be undone with `open_confirm_dialog` from `openscientist.webapp_components.components.dialogs`, passing the names of the rows as `items`, and report the result with `notify_outcome`, which names the rows that stayed. Pass `typed`, such as an account's email, to ask for that text before the action can be confirmed. A dialog with its own layout passes it to `render_dialog_actions` instead.
 
 ### Table Search
 

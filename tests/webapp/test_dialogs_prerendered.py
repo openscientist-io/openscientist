@@ -284,8 +284,7 @@ async def test_the_job_detail_delete_dialog_opens_with_its_content(
     served_page: ServedPage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The bin on an ended job's page opens the popup with its one delete
-    choice already rendered in it."""
+    """The bin on an ended job's page opens the question with the job named in it."""
     job_manager.state.status = JobStatus.COMPLETED
     client, _ = await served_page(
         dialog_world["token"],
@@ -301,4 +300,5 @@ async def test_the_job_detail_delete_dialog_opens_with_its_content(
     assert len(snaps) == 1, f"expected one opened dialog, saw {len(snaps)}"
     snap = snaps[0]
     assert "Delete job" in snap.labels
-    assert snap.items == ["Delete", "Permanently delete the job with all its findings."]
+    assert snap.items == ["Plain question"]
+    assert snap.buttons == ["Cancel", "Delete 1 job"]

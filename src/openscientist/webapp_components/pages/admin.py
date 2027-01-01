@@ -871,6 +871,29 @@ def pending_summary_text(summary: PendingSummary, now: datetime) -> str:
     )
 
 
+async def _emails_of(session: AsyncSession, user_ids: list[UUID]) -> dict[UUID, str]:
+    """The emails of those of ``user_ids`` that still exist, in order."""
+    found = await session.execute(
+        select(User.id, User.email).where(User.id.in_(user_ids)).order_by(User.email)
+    )
+    return dict(found.tuples().all())
+
+
+async def _emails_for_admin(user_ids: list[UUID]) -> dict[UUID, str] | None:
+    """``_emails_of`` once the caller's admin session survives a re-check, or
+    None after telling the admin why the emails could not be read."""
+    access = await admin_access()
+    if access is None:
+        return None
+    try:
+        async with access.session() as session:
+            return await _emails_of(session, user_ids)
+    except Exception as ex:
+        logger.error("Error reading the emails of users %s: %s", user_ids, ex, exc_info=True)
+        ui.notify("Failed to read the accounts. Check server logs.", color="negative")
+        return None
+
+
 async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable[None]]) -> None:
     """Delete ``user_ids`` once the caller's admin session survives a re-check,
     telling the admin how many went and why any stayed."""
@@ -1014,14 +1037,24 @@ async def render_users_panel(
             run=partial(_change_ticked, reject_users, user_ids, changed),
         )
 
-    def delete_ticked(ticked: list[str]) -> None:
-        user_ids = [UUID(key) for key in ticked]
+    async def delete_ticked(ticked: list[str]) -> None:
+        emails = await _emails_for_admin([UUID(key) for key in ticked])
+        if emails is None:
+            return
+        if not emails:
+            await changed()
+            return
+        one = len(emails) == 1
         open_confirm_dialog(
-            title="Delete Users",
-            question=f"Delete {account_count(len(user_ids))}?",
-            detail="This removes the accounts. Their jobs become orphaned.",
-            confirm_label=f"Delete {account_count(len(user_ids))}",
-            run=partial(_delete_users, user_ids, changed),
+            title="Delete account" if one else "Delete accounts",
+            question=f"Delete {account_count(len(emails))}?",
+            items=list(emails.values()),
+            detail=f"The jobs of {'this account' if one else 'these accounts'} stay without an "
+            "owner. Only admins can see them, except for jobs that were shared or made public, "
+            "which stay visible to the same people. This cannot be undone.",
+            confirm_label=f"Delete {account_count(len(emails))}",
+            run=partial(_delete_users, list(emails), changed),
+            typed=next(iter(emails.values())) if one else str(len(emails)),
         )
 
     async def export_ticked(ticked: list[str]) -> None:

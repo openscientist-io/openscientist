@@ -828,9 +828,7 @@ async def test_owner_with_deleted_session_cannot_delete_or_cancel(
         await _delete_session(db, owner["session_id"])
 
     job_manager = _job_manager_mock()
-    await dialogs_module.confirm_delete_job(
-        str(job_actors["job_id"]), job_manager, None, MagicMock()
-    )
+    await dialogs_module.confirm_delete_job(str(job_actors["job_id"]), job_manager, None)
 
     job_manager.cancel_job.assert_not_awaited()
     job_manager.delete_job.assert_not_awaited()
@@ -849,9 +847,7 @@ async def test_live_owner_can_delete_and_cancel(
     monkeypatch.setattr(dialogs_module, "ui", mock_ui)
 
     job_manager = _job_manager_mock()
-    await dialogs_module.confirm_delete_job(
-        str(job_actors["job_id"]), job_manager, None, MagicMock()
-    )
+    await dialogs_module.confirm_delete_job(str(job_actors["job_id"]), job_manager, None)
 
     job_manager.cancel_job.assert_awaited_once()
     job_manager.delete_job.assert_awaited_once()
