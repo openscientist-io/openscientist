@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.admin.approvals import ApprovalWait, PendingSummary
 from openscientist.database.models import Administrator, OAuthAccount, Session, User
+from openscientist.job_manager import JobManager
 from openscientist.webapp_components.components import paged_table
 from openscientist.webapp_components.pages import admin as admin_page
 from openscientist.webapp_components.pages.admin import pending_summary_text, render_users_panel
@@ -588,12 +589,14 @@ async def test_an_outage_between_two_deletions_keeps_the_first_and_reports_the_f
     delete_user = admin_page.delete_user
     calls = 0
 
-    async def outage_before_second(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
+    async def outage_before_second(
+        session: AsyncSession, user_id: UUID, job_manager: JobManager
+    ) -> tuple[bool, str]:
         nonlocal calls
         calls += 1
         if calls == 2:
             database.down()
-        return await delete_user(session, user_id)
+        return await delete_user(session, user_id, job_manager)
 
     try:
         async with user_simulation(root=_users_tab(world)) as browser:
