@@ -31,6 +31,7 @@ from openscientist_launcher.catalog import (
     Kind,
     PinnedFile,
     genome_fasta_name,
+    pinned_relative_path,
 )
 
 OXIGRAPH_DIR = "oxigraph"
@@ -71,7 +72,9 @@ def _transfer(session: requests.Session, pinned: PinnedFile, partial: Path) -> N
         have = 0
     if have == pinned.size:
         return
-    headers = {"Range": f"bytes={have}-"} if have else {}
+    headers = {"Accept-Encoding": "identity"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
     with session.get(pinned.url, headers=headers, stream=True, timeout=TIMEOUT_SECONDS) as reply:
         if reply.status_code >= 500 or reply.status_code == 429:
             raise _InterruptedError(f"HTTP {reply.status_code}")
@@ -104,12 +107,15 @@ def download(
     pinned: PinnedFile,
     directory: Path,
     *,
+    target: Path | None = None,
     attempts: int = ATTEMPTS,
     backoff_seconds: float = FIRST_BACKOFF_SECONDS,
 ) -> Path:
     """Fetch ``pinned`` into ``directory``, retrying a refused or broken
     connection with backoff, and return the verified file."""
-    partial = directory / f"{pinned.name}{PARTIAL_SUFFIX}"
+    target = target or directory / pinned.name
+    partial = target.with_name(f"{target.name}{PARTIAL_SUFFIX}")
+    target.parent.mkdir(parents=True, exist_ok=True)
     _say(f"downloading {pinned.url}")
     for attempt in range(1, attempts + 1):
         try:
@@ -125,7 +131,6 @@ def download(
     if digest != pinned.sha256:
         partial.unlink()
         raise FetchError(f"{pinned.name} has SHA-256 {digest}, expected {pinned.sha256}")
-    target = directory / pinned.name
     partial.rename(target)
     return target
 
@@ -220,7 +225,14 @@ def fetch(
     with session or requests.Session() as client:
         client.headers["User-Agent"] = USER_AGENT
         for pinned in entry.files:
-            download(client, pinned, directory, attempts=attempts, backoff_seconds=backoff_seconds)
+            download(
+                client,
+                pinned,
+                directory,
+                target=directory / pinned_relative_path(entry, pinned),
+                attempts=attempts,
+                backoff_seconds=backoff_seconds,
+            )
     for pinned in entry.files:
         if entry.kind is Kind.GENOME:
             _prepare_genome(pinned, directory)

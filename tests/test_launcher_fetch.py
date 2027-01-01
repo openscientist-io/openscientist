@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+import requests
 
 from openscientist.code_executor import execute_sparql_code
 from openscientist_launcher import fetch as fetch_module
@@ -20,6 +21,7 @@ from openscientist_launcher.catalog import (
     CatalogEntry,
     Kind,
     PinnedFile,
+    pinned_relative_path,
     received_bytes,
 )
 from openscientist_launcher.fetch import FetchError, fetch, write_fasta_index
@@ -57,6 +59,7 @@ class _Files:
     bodies: dict[str, bytes] = field(default_factory=dict)
     drop_first: set[str] = field(default_factory=set)
     ranges: list[str | None] = field(default_factory=list)
+    gzip_paths: set[str] = field(default_factory=set)
 
 
 @pytest.fixture
@@ -74,11 +77,18 @@ def served() -> Iterator[tuple[str, _Files]]:
             if body is None:
                 self.send_error(404)
                 return
+            use_gzip = self.path in files.gzip_paths and "gzip" in self.headers.get(
+                "Accept-Encoding", ""
+            )
+            if use_gzip:
+                body = gzip.compress(body)
             start = int(requested.removeprefix("bytes=").rstrip("-")) if requested else 0
             self.send_response(206 if requested else 200)
             if requested:
                 self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
             self.send_header("Content-Length", str(len(body) - start))
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             if self.path in files.drop_first:
                 files.drop_first.discard(self.path)
@@ -149,6 +159,66 @@ def test_plain_files_are_verified_and_kept_with_the_marker_last(
     assert (tmp_path / "variants.vcf.gz").read_bytes() == b"v" * 5000
     assert received_bytes(entry, tmp_path) == entry.download_bytes
     assert _modes(tmp_path) == {("dir", 0o755), ("file", 0o644)}
+
+
+def test_files_tree_preserves_paths_when_basenames_repeat(
+    served: tuple[str, _Files], tmp_path: Path
+) -> None:
+    base, files = served
+    first_body = b"first"
+    second_body = b"second"
+    first = PinnedFile(
+        url=f"{base}/one/00000000.parquet",
+        size=len(first_body),
+        sha256=hashlib.sha256(first_body).hexdigest(),
+        path="one/00000000.parquet",
+    )
+    second = PinnedFile(
+        url=f"{base}/two/00000000.parquet",
+        size=len(second_body),
+        sha256=hashlib.sha256(second_body).hexdigest(),
+        path="two/00000000.parquet",
+    )
+    files.bodies["/one/00000000.parquet"] = first_body
+    files.bodies["/two/00000000.parquet"] = second_body
+
+    entry = _entry(Kind.FILES_TREE, first, second)
+    (tmp_path / "one").mkdir()
+    (tmp_path / "one/00000000.parquet.part").write_bytes(first_body[:2])
+    assert received_bytes(entry, tmp_path) == 2
+
+    _fetch(entry, tmp_path)
+
+    assert (tmp_path / "one/00000000.parquet").read_bytes() == first_body
+    assert (tmp_path / "two/00000000.parquet").read_bytes() == second_body
+    assert received_bytes(entry, tmp_path) == entry.download_bytes
+    assert (tmp_path / COMPLETE_MARKER).exists()
+
+
+@pytest.mark.parametrize("path", ["/tmp/escape", "../escape", "one/../../escape"])
+def test_files_tree_rejects_unsafe_paths(path: str) -> None:
+    entry = _entry(
+        Kind.FILES_TREE,
+        PinnedFile(url="https://example.test/file", size=1, sha256="0" * 64, path=path),
+    )
+
+    with pytest.raises(ValueError, match="invalid pinned path"):
+        pinned_relative_path(entry, entry.files[0])
+
+
+def test_download_requests_identity_instead_of_transparent_gzip(
+    served: tuple[str, _Files], tmp_path: Path
+) -> None:
+    base, files = served
+    body = b"0123456789abcdef" * 100
+    pinned = _pinned(base, files, "encoded.owl", body)
+    files.gzip_paths.add("/encoded.owl")
+    (tmp_path / "encoded.owl.part").write_bytes(body[:10])
+
+    with requests.Session() as session:
+        result = fetch_module.download(session, pinned, tmp_path, attempts=1, backoff_seconds=0)
+
+    assert result.read_bytes() == body
 
 
 def test_a_checksum_mismatch_fails_without_the_marker(
