@@ -192,6 +192,18 @@ class TestLimits:
         assert "memory" in result["error"]
         assert "allocating" in result["output"]
 
+    def test_workers_that_run_out_of_memory_do_not_lose_the_result(self, run_r: RunR) -> None:
+        # Each worker stays smaller than the Python process that reports the result.
+        result = run_r(
+            'cat("allocating\\n")\n'
+            "x <- parallel::mclapply(1:16, function(i) {\n"
+            "  y <- rnorm(7e6); Sys.sleep(15); sum(y)\n"
+            "}, mc.cores = 16)",
+            memory_mib=512,
+        )
+        assert "allocating" in result["output"]
+        assert "did not deliver results" in result["output"]
+
 
 class TestData:
     @pytest.fixture
