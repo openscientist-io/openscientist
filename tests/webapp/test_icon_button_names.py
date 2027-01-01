@@ -297,9 +297,9 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         "admin feedback",
         lambda world: render_feedback_panel(str(world.admin)),
         {
-            "props.row.unread ? 'mark_email_read' : 'mark_email_unread'": (
-                "props.row.unread ? 'Mark as read' : 'Mark as unread'"
-            ),
+            "mark_email_read": "Mark the ticked messages, or every message listed, as read",
+            "mark_email_unread": "Mark the ticked messages as unread",
+            "delete": "Delete the ticked messages",
         },
     ),
     ("API keys", lambda world: api_keys_page(), {"block": "Revoke the ticked active keys"}),
