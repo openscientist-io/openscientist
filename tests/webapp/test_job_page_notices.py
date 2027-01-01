@@ -151,6 +151,20 @@ async def test_an_internal_error_does_not_blame_the_data_files(
 
 
 @pytest.mark.asyncio
+async def test_an_unexpected_error_suggests_a_new_job_without_requiring_the_administrator(
+    labels_of: LabelsOf,
+) -> None:
+    labels = await labels_of(status="failed", error_message="Agent container exited with code 1")
+    steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
+    assert "Unexpected Error" in labels
+    assert steps == [
+        _NEW_JOB,
+        "If the problem persists, contact your administrator with the error details below",
+    ]
+    assert _NEEDS_ADMIN not in labels
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [

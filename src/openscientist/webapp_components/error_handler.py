@@ -412,7 +412,6 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         CATEGORY_CONFIGURATION,
         CATEGORY_PROVIDER,
         CATEGORY_SERVER,
-        CATEGORY_UNKNOWN,
     ]
 
     return {
