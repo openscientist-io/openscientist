@@ -7,6 +7,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ import pytest
 import pytest_asyncio
 from nicegui import background_tasks, ui
 from nicegui.client import Client
+from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -22,7 +24,7 @@ from openscientist.auth.middleware import require_auth
 from openscientist.database.models import Job, Session, User
 from openscientist.job.types import JobInfo, JobStatus
 from openscientist.job_manager import JobManager
-from openscientist.webapp_components.components.dialogs import render_delete_dialog
+from openscientist.webapp_components.components.dialogs import open_delete_dialog
 from tests.db_outage import Forwarder
 
 
@@ -79,6 +81,30 @@ class _RedrawnWhileDeleting:
         self.client.content.clear()
 
 
+def _remove_button(job_id: UUID, manager: _RedrawnWhileDeleting, navigated: list[str]) -> None:
+    ui.button(
+        "Remove job",
+        on_click=partial(
+            open_delete_dialog,
+            str(job_id),
+            cast("JobManager", manager),
+            on_deleted=lambda: navigated.append("/jobs"),
+        ),
+    )
+
+
+async def _delete(browser: SimulatedBrowser) -> None:
+    """Choose Delete in the popup, confirm it and wait until it has run."""
+    browser.find("Remove job").click()
+    await browser.should_see("End or delete job", retries=50)
+    browser.find(marker="bin-delete").click()
+    await browser.should_see("It has not ended and will be cancelled first.", retries=50)
+    before = set(background_tasks.running_tasks)
+    browser.find(kind=ui.button, content="Delete 1 job").click()
+    for task in background_tasks.running_tasks - before:
+        await asyncio.wait_for(task, 10)
+
+
 @pytest.mark.asyncio
 async def test_deleting_a_job_whose_page_is_redrawn_confirms_the_deletion(
     owned_running_job: tuple[str, UUID],
@@ -91,21 +117,13 @@ async def test_deleting_a_job_whose_page_is_redrawn_confirms_the_deletion(
 
     async def page() -> None:
         manager.client = ui.context.client
-        dialog = render_delete_dialog(
-            str(job_id), cast("JobManager", manager), on_deleted=lambda: navigated.append("/jobs")
-        )
-        ui.button("Remove job", on_click=dialog.open)
+        _remove_button(job_id, manager, navigated)
 
     caplog.set_level(logging.ERROR)
     async with user_simulation(root=require_auth(page)) as browser:
         browser.http_client.cookies.set("session_token", token)
         await browser.open("/")
-        browser.find("Remove job").click()
-        await browser.should_see("End or delete job")
-        before = set(background_tasks.running_tasks)
-        browser.find(marker="bin-delete").click()
-        for task in background_tasks.running_tasks - before:
-            await asyncio.wait_for(task, 10)
+        await _delete(browser)
         await browser.should_see(f"Job {str(job_id)[-8:]} deleted successfully")
 
     assert manager.cancelled == [str(job_id)]
@@ -152,21 +170,13 @@ async def test_a_deletion_that_raises_reports_the_failure_and_stays_on_the_page(
 
     async def page() -> None:
         manager.client = ui.context.client
-        dialog = render_delete_dialog(
-            str(job_id), cast("JobManager", manager), on_deleted=lambda: navigated.append("/jobs")
-        )
-        ui.button("Remove job", on_click=dialog.open)
+        _remove_button(job_id, manager, navigated)
 
     caplog.set_level(logging.ERROR)
     async with user_simulation(root=require_auth(page)) as browser:
         browser.http_client.cookies.set("session_token", token)
         await browser.open("/")
-        browser.find("Remove job").click()
-        await browser.should_see("End or delete job")
-        before = set(background_tasks.running_tasks)
-        browser.find(marker="bin-delete").click()
-        for task in background_tasks.running_tasks - before:
-            await asyncio.wait_for(task, 10)
+        await _delete(browser)
         await browser.should_see(message)
         await browser.should_not_see("deleted successfully")
 

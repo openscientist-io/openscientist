@@ -21,7 +21,7 @@ ADMINISTRATOR_REFUSAL = (
 
 
 class AdministratorAccountError(Exception):
-    """An administrator asked to delete their own account."""
+    """An administrator's account was to be deleted."""
 
     def __init__(self) -> None:
         super().__init__(ADMINISTRATOR_REFUSAL)
@@ -57,34 +57,47 @@ async def delete_account(user_id: UUID, job_manager: "JobManager") -> None:
         AdministratorAccountError: The user is an administrator.
     """
     async with get_admin_session() as session:
-        await _refuse_administrator(session, user_id)
+        user = await lock_user_without_jobs(session, user_id, job_manager)
+        if user is None:
+            return
+        await session.execute(delete(UserFeedback).where(UserFeedback.user_id == user_id))
+        await remove_user(session, user)
+        await session.commit()
+    await job_manager.stop_dataset_runs("Stopped because its user was deleted", user_id=user_id)
+
+
+async def lock_user_without_jobs(
+    session: AsyncSession, user_id: UUID, job_manager: "JobManager"
+) -> User | None:
+    """Delete the user's jobs with their files and containers, cancelling those
+    that have not ended, and lock the user row in ``session``, so no job can be
+    created for them until it commits. None when the user is gone.
+
+    Raises:
+        AdministratorAccountError: The user is an administrator.
+    """
+    await _refuse_administrator(session, user_id)
     while True:
-        for job_id, status in await _owned_jobs(user_id):
+        jobs = (
+            await session.execute(select(Job.id, Job.status).where(Job.owner_id == user_id))
+        ).all()
+        await session.commit()  # holds no transaction or lock while jobs are torn down
+        for job_id, status in jobs:
             if JobStatus(status) in job_manager.ACTIVE_STATUSES:
                 with suppress(ValueError):  # the job ended meanwhile
-                    await job_manager.cancel_job(job_id)
-            await job_manager.delete_job(job_id)
-        async with get_admin_session() as session:
-            # A job insert checks its owner key under a lock this row lock holds back.
-            user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
-            if user is None:
-                return
-            if await session.scalar(select(exists().where(Job.owner_id == user_id))):
-                continue  # a job was created while the others were deleted
+                    await job_manager.cancel_job(str(job_id))
+            await job_manager.delete_job(str(job_id))
+        # A job insert checks its owner key under a lock this row lock holds back.
+        user: User | None = await session.scalar(
+            select(User).where(User.id == user_id).with_for_update()
+        )
+        if user is None:
+            return None
+        if not await session.scalar(select(exists().where(Job.owner_id == user_id))):
             await _refuse_administrator(session, user_id)
-            await session.execute(delete(UserFeedback).where(UserFeedback.user_id == user_id))
-            await remove_user(session, user)
-            await session.commit()
-        await job_manager.stop_dataset_runs("Stopped because its user was deleted", user_id=user_id)
-        return
+            return user
 
 
 async def _refuse_administrator(session: AsyncSession, user_id: UUID) -> None:
     if await session.scalar(select(exists().where(Administrator.user_id == user_id))):
         raise AdministratorAccountError
-
-
-async def _owned_jobs(user_id: UUID) -> list[tuple[str, str]]:
-    async with get_admin_session() as session:
-        rows = await session.execute(select(Job.id, Job.status).where(Job.owner_id == user_id))
-        return [(str(job_id), status) for job_id, status in rows]

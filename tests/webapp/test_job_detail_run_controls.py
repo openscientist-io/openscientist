@@ -129,6 +129,62 @@ async def _open_popup(client: Client, monkeypatch: pytest.MonkeyPatch) -> dict[s
     return _rows(client)
 
 
+def _dialog_button(client: Client, text: str) -> ui.button:
+    """The button reading ``text`` in the one open dialog."""
+    [dialog] = _open_dialogs(client)
+    [button] = [e for e in dialog.descendants() if isinstance(e, ui.button) and e.text == text]
+    return button
+
+
+def _dialog_text(client: Client) -> str:
+    [dialog] = _open_dialogs(client)
+    return "\n".join(
+        e.text for e in dialog.descendants() if isinstance(e, (ui.label, ui.item_label))
+    )
+
+
+async def _exists(test_engine: AsyncEngine, job: dict[str, str]) -> bool:
+    async with AsyncSession(test_engine) as db:
+        return await db.get(Job, UUID(job["job_id"])) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "running"])
+async def test_a_job_is_deleted_from_its_page_only_once_the_question_is_confirmed(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    make_job: MakeJob,
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+) -> None:
+    job = await make_job(status)
+    client = await _served(served_page, job)
+
+    async def ask() -> None:
+        await fire_clicks(_bin(client), client, monkeypatch)
+        if status == "running":
+            await fire_clicks(_rows(client)[DELETE], client, monkeypatch)
+
+    await ask()
+    assert (await _row(test_engine, job)).status == status
+    text = _dialog_text(client)
+    assert "Stop question" in text
+    assert "deleted for everyone who can see the job. This cannot be undone." in text
+    assert ("It has not ended and will be cancelled first." in text) is (status == "running")
+
+    [cancel] = _dialog_button(client, "Cancel")._event_listeners.values()
+    assert cancel.handler is not None
+    with client:
+        cancel.handler(None)
+    assert _open_dialogs(client) == []
+    assert (await _row(test_engine, job)).status == status
+
+    await ask()
+    await fire_clicks(_dialog_button(client, "Delete 1 job"), client, monkeypatch)
+    assert not await _exists(test_engine, job)
+
+
 async def _row(test_engine: AsyncEngine, job: dict[str, str]) -> Job:
     async with AsyncSession(test_engine) as db:
         return (await db.execute(select(Job).where(Job.id == UUID(job["job_id"])))).scalar_one()
@@ -248,7 +304,7 @@ async def test_stop_while_awaiting_feedback_ends_the_wait_and_asks_for_the_repor
 
 
 @pytest.mark.asyncio
-async def test_an_ended_job_s_bin_popup_only_deletes(
+async def test_an_ended_job_s_bin_asks_at_once(
     database: Forwarder,
     make_job: MakeJob,
     served_page: ServedPage,
@@ -257,7 +313,7 @@ async def test_an_ended_job_s_bin_popup_only_deletes(
     client = await _served(served_page, await make_job("completed"))
     rows = await _open_popup(client, monkeypatch)
 
-    assert list(rows) == [DELETE]
+    assert list(rows) == ["Stop question"]
     with client:
         titles = {e.text for e in client.elements.values() if isinstance(e, ui.label)}
     assert "Delete job" in titles

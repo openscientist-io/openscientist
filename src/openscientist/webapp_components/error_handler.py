@@ -29,6 +29,10 @@ _PROJECT_LIMIT_PATTERN = r"project (?:monthly|24-hour) spend limit|the project r
 _UNPRICED_MODEL_PATTERN = r"has no known price"
 _REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
 _JOB_TIMEOUT = AGENT_TIMEOUT_PREFIX.lower()
+_TOO_LONG_PATTERN = (
+    r"prompt (?:is|was) too long|(?:room in the model's|exceeds the) context window"
+    r"|context_length_exceeded|maximum context length|available context size"
+)
 _SERVER_FAULT_PATTERN = (
     r"agent image could not be pulled|the launcher at \S+ could not be reached"
     r"|the jobs filesystem|no space left on device"
@@ -168,6 +172,9 @@ def categorize_error(error_msg: str) -> str:
     """
     error_lower = error_msg.lower()
 
+    if re.search(_TOO_LONG_PATTERN, error_lower):
+        return CATEGORY_RUNTIME
+
     # Configuration errors: missing files, paths, permissions
     config_patterns = [
         "does not exist",
@@ -297,6 +304,11 @@ def _provider_steps(error_lower: str) -> list[str]:
 
 def _runtime_steps(error_lower: str) -> list[str]:
     """Get actionable steps for runtime errors."""
+    if re.search(_TOO_LONG_PATTERN, error_lower):
+        return [
+            "Start a new job with a simpler question or fewer iterations",
+            "If the problem persists, contact your administrator about a model with a larger context window",
+        ]
     if _JOB_TIMEOUT in error_lower:
         return [
             "Start a new job with a simpler question or fewer iterations",
@@ -385,6 +397,9 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     elif _JOB_TIMEOUT in error_msg.lower():
         title = "Job Timed Out"
         message = "The job ran longer than its time limit."
+    elif re.search(_TOO_LONG_PATTERN, error_msg, re.IGNORECASE):
+        title = "Job Too Long for the Model"
+        message = "The job gathered more text than its model can read at once."
     elif category == CATEGORY_RUNTIME:
         title = "Runtime Error"
         message = "OpenScientist encountered an error during execution. This may be temporary - try running the job again."
@@ -397,7 +412,6 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         CATEGORY_CONFIGURATION,
         CATEGORY_PROVIDER,
         CATEGORY_SERVER,
-        CATEGORY_UNKNOWN,
     ]
 
     return {

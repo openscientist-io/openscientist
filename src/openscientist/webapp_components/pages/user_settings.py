@@ -55,15 +55,13 @@ def _open_delete_account_dialog(user_id: str, email: str) -> None:
             "This permanently deletes your account, every job you own with its files and "
             "findings, your API keys and the feedback you sent. It cannot be undone."
         ).classes("text-sm")
-        confirmation = ui.input(label=f"Type {email} to confirm").props("outlined dense")
-        confirmation.classes("w-full")
-        confirm = render_dialog_actions(
+        render_dialog_actions(
             on_confirm=do_delete,
             on_cancel=dialog.close,
             confirm_label="Delete account permanently",
             confirm_props="color=negative",
+            typed=email,
         )
-        confirm.bind_enabled_from(confirmation, "value", backward=lambda typed: typed == email)
     dialog.open()
 
 
@@ -89,11 +87,11 @@ def _render_account_tab(user_id: str, email: str, is_admin: bool) -> None:
 async def user_settings_page() -> None:
     """The settings page of the signed-in user."""
     ui.page_title("Settings - OpenScientist")
-    render_navigator(active_page="settings")
+    render_navigator(active_page="settings", narrow=True)
     render_page_title("Settings")
     user = app.storage.user
 
-    with ui.column().classes("w-full max-w-5xl mx-auto px-4 gap-4"):
+    with ui.column().classes("w-full gap-4"):
         with ui.tabs().classes("w-full") as tabs:
             account_tab = ui.tab("Account", icon="person")
         with ui.tab_panels(tabs, value=account_tab).classes("w-full"):

@@ -10,6 +10,7 @@ from functools import partial
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -36,7 +37,7 @@ from openscientist.job_manager import JobManager
 from openscientist.webapp_components.components.banners import render_error_card
 from openscientist.webapp_components.components.dialogs import (
     _render_selected_share_user,
-    render_delete_dialog,
+    open_delete_dialog,
     render_share_dialog,
 )
 from openscientist.webapp_components.components.notifications import _render_ntfy_topic_details
@@ -229,7 +230,15 @@ async def _selected_share_user(world: _World) -> None:
 
 
 async def _delete_dialog(world: _World) -> None:
-    await render_delete_dialog(world.job, web_app.get_job_manager()).open()
+    job = JobInfo(
+        job_id=world.job,
+        research_question="Q?",
+        status=JobStatus.QUEUED,
+        created_at="2026-01-01T00:00:00",
+    )
+    manager = web_app.get_job_manager()
+    with patch.object(manager, "get_job", AsyncMock(return_value=job)):
+        await open_delete_dialog(world.job, manager)
 
 
 async def _share_dialog(world: _World) -> None:

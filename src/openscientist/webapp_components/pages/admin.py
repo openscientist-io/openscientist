@@ -37,7 +37,11 @@ from openscientist.admin.orphan_jobs import (
     count_orphaned_jobs,
     list_orphaned_jobs,
 )
-from openscientist.auth.account import remove_user
+from openscientist.auth.account import (
+    AdministratorAccountError,
+    lock_user_without_jobs,
+    remove_user,
+)
 from openscientist.auth.fastapi_routes import _hash_token, generate_review_token
 from openscientist.auth.middleware import get_current_user_id, require_admin, require_auth
 from openscientist.budget import format_spend
@@ -91,6 +95,7 @@ from openscientist.webapp_components.utils.address import PageAddress
 from openscientist.webapp_components.utils.permissions import admin_access, admin_user_id
 
 if TYPE_CHECKING:
+    from openscientist.job_manager import JobManager
     from openscientist.webapp_components.utils.container_dashboard import (
         ContainerInfo,
         DashboardData,
@@ -137,7 +142,7 @@ async def admin_page() -> None:
     render_navigator(active_page="admin")
     render_page_title("Admin")
 
-    with ui.column().classes("w-full max-w-7xl mx-auto px-4 gap-0"):
+    with ui.column().classes("w-full gap-0"):
         # Tabs for different admin functions
         with ui.tabs().props("outside-arrows").classes("w-full mb-4") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
@@ -424,13 +429,16 @@ async def _assign_jobs(
     await on_assigned()
 
 
-async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
+async def delete_user(
+    session: AsyncSession, user_id: UUID, job_manager: "JobManager"
+) -> tuple[bool, str]:
     """
-    Delete a user from the system.
+    Delete a user and their jobs from the system.
 
     Args:
         session: Admin database session
         user_id: User to delete
+        job_manager: Cancels and deletes the user's jobs
 
     Returns:
         Tuple of (success, message)
@@ -444,9 +452,10 @@ async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
     if current_user_id == str(user_id):
         return False, "You cannot delete your own account"
 
-    stmt = select(User).where(User.id == user_id)
-    result = await session.execute(stmt)
-    user = result.scalar_one_or_none()
+    try:
+        user = await lock_user_without_jobs(session, user_id, job_manager)
+    except AdministratorAccountError:
+        return False, "Remove an administrator's admin rights before deleting their account"
 
     if not user:
         return False, "User not found"
@@ -897,9 +906,34 @@ def pending_summary_text(summary: PendingSummary, now: datetime) -> str:
     )
 
 
+async def _emails_of(session: AsyncSession, user_ids: list[UUID]) -> dict[UUID, str]:
+    """The emails of those of ``user_ids`` that still exist, in order."""
+    found = await session.execute(
+        select(User.id, User.email).where(User.id.in_(user_ids)).order_by(User.email)
+    )
+    return dict(found.tuples().all())
+
+
+async def _emails_for_admin(user_ids: list[UUID]) -> dict[UUID, str] | None:
+    """``_emails_of`` once the caller's admin session survives a re-check, or
+    None after telling the admin why the emails could not be read."""
+    access = await admin_access()
+    if access is None:
+        return None
+    try:
+        async with access.session() as session:
+            return await _emails_of(session, user_ids)
+    except Exception as ex:
+        logger.error("Error reading the emails of users %s: %s", user_ids, ex, exc_info=True)
+        ui.notify("Failed to read the accounts. Check server logs.", color="negative")
+        return None
+
+
 async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable[None]]) -> None:
-    """Delete ``user_ids`` once the caller's admin session survives a re-check,
-    telling the admin how many went and why any stayed."""
+    """Delete ``user_ids`` and their jobs once the caller's admin session survives
+    a re-check, telling the admin how many went and why any stayed."""
+    from openscientist.web_app import get_job_manager
+
     access = await admin_access()
     if access is None:
         return
@@ -908,7 +942,7 @@ async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable
     try:
         async with access.session() as session:
             for user_id in user_ids:
-                success, message = await delete_user(session, user_id)
+                success, message = await delete_user(session, user_id, get_job_manager())
                 if success:
                     deleted.append(user_id)
                 else:
@@ -1040,14 +1074,24 @@ async def render_users_panel(
             run=partial(_change_ticked, reject_users, user_ids, changed),
         )
 
-    def delete_ticked(ticked: list[str]) -> None:
-        user_ids = [UUID(key) for key in ticked]
+    async def delete_ticked(ticked: list[str]) -> None:
+        emails = await _emails_for_admin([UUID(key) for key in ticked])
+        if emails is None:
+            return
+        if not emails:
+            await changed()
+            return
+        one = len(emails) == 1
         open_confirm_dialog(
-            title="Delete Users",
-            question=f"Delete {account_count(len(user_ids))}?",
-            detail="This removes the accounts. Their jobs become orphaned.",
-            confirm_label=f"Delete {account_count(len(user_ids))}",
-            run=partial(_delete_users, user_ids, changed),
+            title="Delete account" if one else "Delete accounts",
+            question=f"Delete {account_count(len(emails))}?",
+            items=list(emails.values()),
+            detail=f"This deletes the {'account and all its' if one else 'accounts and all their'} "
+            "jobs, with their reports, findings, chats and files, for everyone who can see them. "
+            "This cannot be undone.",
+            confirm_label=f"Delete {account_count(len(emails))}",
+            run=partial(_delete_users, list(emails), changed),
+            typed=next(iter(emails.values())) if one else str(len(emails)),
         )
 
     async def export_ticked(ticked: list[str]) -> None:

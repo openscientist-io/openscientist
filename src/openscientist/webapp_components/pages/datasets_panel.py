@@ -605,7 +605,7 @@ async def _open_delete_dialog(dataset_id: UUID, name: str, slug: str, on_changed
     with ui.dialog() as dialog, ui.card().classes("w-[560px]"):
         render_dialog_title(dialog, "Delete Dataset").classes("text-h6")
         ui.label(f"Delete {name}?")
-        with ui.column().classes("gap-1 mt-2 text-sm text-gray-700"):
+        with ui.column().classes("gap-1 mt-2 mb-3 text-sm text-gray-700"):
             ui.label(
                 f"• {holders} user{'' if holders == 1 else 's'} lose it from their Datasets "
                 "tab, and no new job can use it."
@@ -615,11 +615,8 @@ async def _open_delete_dialog(dataset_id: UUID, name: str, slug: str, on_changed
                 "so remove them there if they should go. Their directories can be registered "
                 "again."
             )
-        confirm = ui.input(f"Type {slug} to confirm").props("outlined dense").classes("w-full mt-3")
 
         async def delete() -> None:
-            if confirm.value != slug:
-                return
             actor = await admin_actor()
             if actor is None:
                 return
@@ -637,13 +634,13 @@ async def _open_delete_dialog(dataset_id: UUID, name: str, slug: str, on_changed
             ui.notify(f"{name} deleted", type="positive")
             await on_changed()
 
-        button = render_dialog_actions(
+        render_dialog_actions(
             on_confirm=delete,
             on_cancel=dialog.close,
             confirm_label="Delete dataset",
             confirm_props="color=negative",
+            typed=slug,
         )
-        button.bind_enabled_from(confirm, "value", backward=lambda value: value == slug)
     dialog.open()
 
 

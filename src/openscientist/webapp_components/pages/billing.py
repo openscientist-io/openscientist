@@ -284,7 +284,7 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
 
 async def _render_project_budget_section() -> None:
     """The project spend and the verdict the budget enforcement acts on."""
-    with ui.card().classes("w-full max-w-4xl os-density-card"):
+    with ui.card().classes("w-full os-density-card"):
         ui.label("Project Budget").classes("text-h6 mb-2")
 
         try:

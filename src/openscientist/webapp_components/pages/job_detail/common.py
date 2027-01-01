@@ -1,6 +1,7 @@
 """Shared context, knowledge-state loaders and the poll's snapshot for the job detail page."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -188,6 +189,6 @@ class _JobDetailContext:
     direct_access: bool
     state: dict[str, Any]
     share_dialog: PreparedDialog | None
-    delete_dialog: PreparedDialog | None
+    open_delete_dialog: Callable[[], Awaitable[None]] | None
     notifications_dialog: ui.dialog
     costs: CostView = NO_COSTS

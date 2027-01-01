@@ -106,9 +106,9 @@ DOCS_PAGE_CONTENT_MARKDOWN = dedent(
 async def docs_page() -> None:
     """Documentation page with user guide."""
     ui.page_title("Docs - OpenScientist")
-    render_navigator(active_page="docs")
+    render_navigator(active_page="docs", narrow=True)
 
-    with ui.column().classes("w-full max-w-4xl mx-auto gap-4"), ui.card().classes("w-full"):
+    with ui.card().classes("w-full"):
         render_page_title("OpenScientist documentation", visible=True)
         ui.markdown("**Scientific Hypothesis Agent for Novel Discovery**")
         render_project_resource_links()

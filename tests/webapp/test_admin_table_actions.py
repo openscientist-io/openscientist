@@ -102,7 +102,8 @@ async def test_deleting_a_user_keeps_the_other_users_listed(admin_world: AdminWo
             "selection", {"added": True, "rows": doomed, "keys": [admin_world.doomed_user]}
         )
         browser.find(marker="delete-ticked").click()
-        await browser.should_see("Delete 1 account?")
+        await browser.should_see("Delete 1 account?", retries=50)
+        browser.find(kind=ui.input, content="to confirm").type(doomed[0]["email"])
         browser.find(kind=ui.button, content="Delete 1 account").click()
         await browser.should_see("Deleted 1 account", retries=50)
         rows = await _rows_once(browser, lambda rows: admin_world.doomed_user not in rows)

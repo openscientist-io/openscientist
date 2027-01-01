@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.admin.approvals import ApprovalWait, PendingSummary
 from openscientist.database.models import Administrator, OAuthAccount, Session, User
+from openscientist.job_manager import JobManager
 from openscientist.webapp_components.components import paged_table
 from openscientist.webapp_components.pages import admin as admin_page
 from openscientist.webapp_components.pages.admin import pending_summary_text, render_users_panel
@@ -397,12 +398,122 @@ async def test_deleting_an_account_another_admin_deleted_names_why_nothing_went(
     async with user_simulation(root=_users_tab(world)) as browser:
         await _open(browser, world)
         _tick(browser, [world.oldest])
-        async with AsyncSession(test_engine) as db:
-            await db.execute(delete(User).where(User.id == UUID(world.oldest)))
-            await db.commit()
-        browser.find(marker="delete-ticked").click()
-        browser.find(kind=ui.button, content="Delete 1 account").click()
+        confirm, field = await _ask_to_delete(browser, "Delete 1 account")
+        await _remove(test_engine, world.oldest)
+        field.set_value(f"oldest@{world.tag}.test")
+        browser.find(kind=ui.button, content=confirm.text).click()
         await browser.should_see("User not found", retries=50)
+
+
+async def _remove(test_engine: AsyncEngine, user_id: str) -> None:
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(User).where(User.id == UUID(user_id)))
+        await db.commit()
+
+
+async def _ask_to_delete(browser: SimulatedBrowser, label: str) -> tuple[ui.button, ui.input]:
+    """The button and the field of the question about the ticked accounts."""
+    browser.find(marker="delete-ticked").click()
+    await browser.should_see(kind=ui.button, content=label, retries=50)
+    [button] = browser.find(kind=ui.button, content=label).elements
+    [field] = browser.find(kind=ui.input, content="to confirm").elements
+    return button, field
+
+
+def _tick_ids(browser: SimulatedBrowser, *user_ids: str) -> None:
+    """Tick ``user_ids``, on the page shown or on another."""
+    browser.find(ui.table).trigger(
+        "selection",
+        {
+            "added": True,
+            "rows": [{"id": key, "is_approved": False, "is_rejected": False} for key in user_ids],
+            "keys": list(user_ids),
+        },
+    )
+
+
+def _listed(browser: SimulatedBrowser) -> list[str]:
+    return [
+        label.text
+        for label in sorted(browser.find(ui.item_label).elements, key=lambda label: label.id)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_one_account_is_deleted_only_once_its_own_email_is_typed(
+    pending_world: PendingWorld, test_engine: AsyncEngine
+) -> None:
+    world = pending_world
+    everyone = {UUID(key) for key in (world.oldest, world.middle, world.newest)}
+    async with user_simulation(root=_users_tab(world)) as browser:
+        await _open(browser, world)
+        _tick(browser, [world.oldest])
+        confirm, field = await _ask_to_delete(browser, "Delete 1 account")
+        assert _listed(browser) == [f"oldest@{world.tag}.test"]
+        for wrong in ("", "1", f"middle@{world.tag}.test"):
+            field.set_value(wrong)
+            assert not confirm.enabled
+            # A browser can send the click of a disabled button all the same.
+            confirm.enable()
+            browser.find(kind=ui.button, content="Delete 1 account").click()
+            await asyncio.sleep(0.1)
+        assert set(await _approved_by(test_engine, world)) == everyone
+
+        field.set_value(f"  OLDEST@{world.tag}.test ")
+        assert confirm.enabled
+        browser.find(kind=ui.button, content="Delete 1 account").click()
+        await browser.should_see("Deleted 1 account", retries=50)
+    assert set(await _approved_by(test_engine, world)) == everyone - {UUID(world.oldest)}
+
+
+@pytest.mark.asyncio
+async def test_several_accounts_are_listed_across_pages_and_deleted_once_counted(
+    pending_world: PendingWorld, test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(paged_table, "ROWS_PER_PAGE_OPTIONS", (1,))
+    world = pending_world
+    async with user_simulation(root=_users_tab(world)) as browser:
+        browser.http_client.cookies.set("session_token", world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        _tick_ids(browser, world.oldest, world.newest, str(uuid4()))
+        confirm, field = await _ask_to_delete(browser, "Delete 2 accounts")
+        assert _listed(browser) == [f"newest@{world.tag}.test", f"oldest@{world.tag}.test"]
+        for wrong in ("", "3", f"oldest@{world.tag}.test"):
+            field.set_value(wrong)
+            assert not confirm.enabled
+        browser.find(kind=ui.button, content="Cancel").click()
+        assert len(await _approved_by(test_engine, world)) == 3
+
+    async with user_simulation(root=_users_tab(world)) as browser:
+        browser.http_client.cookies.set("session_token", world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        _tick_ids(browser, world.oldest, world.newest)
+        confirm, field = await _ask_to_delete(browser, "Delete 2 accounts")
+        field.set_value("2")
+        assert confirm.enabled
+        browser.find(kind=ui.button, content="Delete 2 accounts").click()
+        await browser.should_see("Deleted 2 accounts", retries=50)
+    assert set(await _approved_by(test_engine, world)) == {UUID(world.middle)}
+
+
+@pytest.mark.asyncio
+async def test_ticked_accounts_that_are_all_gone_ask_nothing_and_leave_the_table(
+    pending_world: PendingWorld, test_engine: AsyncEngine
+) -> None:
+    world = pending_world
+    async with user_simulation(root=_users_tab(world)) as browser:
+        await _open(browser, world)
+        _tick(browser, [world.oldest])
+        await _remove(test_engine, world.oldest)
+        browser.find(marker="delete-ticked").click()
+        table = browser.find(ui.table).elements.pop()
+        deadline = time.monotonic() + 5
+        while world.oldest in {row["id"] for row in [*table.rows, *table.selected]}:
+            assert time.monotonic() < deadline, "the account never left the table"
+            await asyncio.sleep(0.02)
+        await browser.should_not_see("to confirm")
 
 
 @pytest.mark.asyncio
@@ -427,6 +538,7 @@ async def test_an_export_after_losing_admin_rights_is_refused(
     [
         ("approve-ticked", None, "approve_users", "Failed to change the approval."),
         ("export-csv", None, "users_csv", "Failed to export users."),
+        ("delete-ticked", None, "_emails_of", "Failed to read the accounts."),
     ],
 )
 async def test_a_database_outage_during_an_action_tells_the_admin_it_failed(
@@ -477,27 +589,31 @@ async def test_an_outage_between_two_deletions_keeps_the_first_and_reports_the_f
     delete_user = admin_page.delete_user
     calls = 0
 
-    async def outage_before_second(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
+    async def outage_before_second(
+        session: AsyncSession, user_id: UUID, job_manager: JobManager
+    ) -> tuple[bool, str]:
         nonlocal calls
         calls += 1
         if calls == 2:
             database.down()
-        return await delete_user(session, user_id)
+        return await delete_user(session, user_id, job_manager)
 
     try:
         async with user_simulation(root=_users_tab(world)) as browser:
             await _open(browser, world)
             _tick(browser, [world.oldest, world.middle])
             monkeypatch.setattr(admin_page, "delete_user", outage_before_second)
-            browser.find(marker="delete-ticked").click()
+            _, field = await _ask_to_delete(browser, "Delete 2 accounts")
+            field.set_value("2")
             browser.find(kind=ui.button, content="Delete 2 accounts").click()
             await browser.should_see("Failed to delete users. Check server logs.", retries=50)
             await browser.should_see("Error loading users", retries=50)
     finally:
         database.up()
 
+    # The accounts go in the order of their emails.
     assert set(await _approved_by(test_engine, world)) == {
-        UUID(world.middle),
+        UUID(world.oldest),
         UUID(world.newest),
     }
 
