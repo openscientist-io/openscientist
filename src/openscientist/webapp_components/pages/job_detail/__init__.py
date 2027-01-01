@@ -253,12 +253,13 @@ def _tab_pane(tabs: ui.tabs, tab: ui.tab) -> ui.element:
     Quasar's tab panels detach a hidden panel from the document, and a
     detached iframe reloads when it returns, so the report would be fetched
     and rendered again on every visit. A hidden pane stays in the document,
-    and NiceGUI's tab panel class gives it the same padding and section gap.
+    and NiceGUI's tab panel class gives it the same section gap and padding,
+    the sides excepted, since nothing cuts off what reaches past a pane.
     """
     name = tab.props["name"]
     return (
         ui.element("div")
-        .classes("nicegui-tab-panel w-full")
+        .classes("nicegui-tab-panel w-full px-0")
         .bind_visibility_from(tabs, "value", backward=lambda value: value in (tab, name))
     )
 
