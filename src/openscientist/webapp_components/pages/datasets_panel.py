@@ -6,13 +6,15 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from uuid import UUID
 
 from nicegui import background_tasks, ui
 from nicegui.events import GenericEventArguments
+from sqlalchemy import String, select
 
 from openscientist.admin_settings import current_admin_settings
+from openscientist.database.models import Dataset
 from openscientist.dataset_downloads import (
     catalog_offered,
     catalog_rows,
@@ -55,11 +57,13 @@ from openscientist.webapp_components.components.dialogs import render_dialog_tit
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    TickedAction,
     list_page,
     shown_from,
 )
 from openscientist.webapp_components.pages.settings_panel import DATASET_ACCESS_LABELS
 from openscientist.webapp_components.utils.permissions import (
+    AdminAccess,
     admin_access,
     admin_actor,
     admin_user_id,
@@ -128,7 +132,6 @@ _COLUMNS: list[dict[str, object]] = [
         "align": "center",
         **shown_from("tablet"),
     },
-    {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
 
 _CATALOG_COLUMNS: list[dict[str, object]] = [
@@ -279,15 +282,6 @@ _MOUNT_SLOT = r"""
 <q-td :props="props"><code class="text-xs">{{ props.value }}</code></q-td>
 """
 
-_ACTIONS_SLOT = f"""
-<q-td :props="props">
-  {_row_button("grants", "group", "Who has access")}
-  {_row_button("version", "library_add", "Add a version")}
-  {_row_button("edit", "edit", "Edit what the agent reads")}
-  {_row_button("delete", "delete", "Delete dataset", "negative")}
-</q-td>
-"""
-
 
 def _dataset_sources() -> tuple[bool, list[str]]:
     sources = LauncherClient().dataset_sources()
@@ -418,12 +412,24 @@ class _MeasureStatus:
         return None
 
 
-def _row_id(event: GenericEventArguments) -> tuple[UUID, str, str] | None:
-    """The id, name and path name of the row an action button sent."""
-    row = event.args
-    if not isinstance(row, dict):
-        return None
-    return UUID(str(row["id"])), str(row["name"]), str(row["slug"])
+@dataclass(frozen=True)
+class _TickedDataset:
+    id: UUID
+    slug: str
+    name: str
+
+
+async def _ticked_dataset(access: AdminAccess, ticked: list[str]) -> _TickedDataset | None:
+    """The dataset with the one id in ``ticked``, None once it is deleted."""
+    async with access.session() as session:
+        found = (
+            await session.execute(
+                select(Dataset.id, Dataset.slug, Dataset.name).where(
+                    Dataset.id.cast(String).in_(ticked), Dataset.deleted_at.is_(None)
+                )
+            )
+        ).one_or_none()
+    return None if found is None else _TickedDataset(*found.tuple())
 
 
 def _text_fields(
@@ -901,7 +907,70 @@ async def render_datasets_panel() -> None:
         "then register each one here. Every version is one directory of the source."
     ).classes("text-sm text-gray-600 mb-2")
     offered = await catalog_offered()
+
+    async def changed() -> None:
+        datasets.clear_selection()
+        await datasets.reload()
+
+    def on_ticked(
+        act: Callable[[_TickedDataset, Reload], Awaitable[None]],
+    ) -> Callable[[list[str]], Awaitable[None]]:
+        async def run(ticked: list[str]) -> None:
+            access = await admin_access()
+            if access is None:
+                return
+            dataset = await _ticked_dataset(access, ticked)
+            if dataset is None:
+                ui.notify("The dataset was deleted", type="warning")
+                await changed()
+                return
+            await act(dataset, changed)
+
+        return run
+
     with render_search_actions() as actions:
+        ticked_actions = [
+            TickedAction(
+                "dataset-access",
+                "group",
+                "primary",
+                "Who has access to the ticked dataset",
+                on_ticked(
+                    lambda dataset, done: _open_grants_dialog(dataset.id, dataset.name, done)
+                ),
+                unless_one="Tick exactly one dataset to see who has access",
+            ),
+            TickedAction(
+                "add-version",
+                "library_add",
+                "primary",
+                "Add a version to the ticked dataset",
+                on_ticked(
+                    lambda dataset, done: _open_version_dialog(dataset.id, dataset.name, done)
+                ),
+                unless_one="Tick exactly one dataset to add a version",
+            ),
+            TickedAction(
+                "edit-dataset",
+                "edit",
+                "primary",
+                "Edit what the agent reads about the ticked dataset",
+                on_ticked(lambda dataset, done: _open_edit_dialog(dataset.id, dataset.slug, done)),
+                unless_one="Tick exactly one dataset to edit what the agent reads",
+            ),
+            TickedAction(
+                "delete-dataset",
+                "delete",
+                "negative",
+                "Delete the ticked dataset",
+                on_ticked(
+                    lambda dataset, done: _open_delete_dialog(
+                        dataset.id, dataset.name, dataset.slug, done
+                    )
+                ),
+                unless_one="Tick exactly one dataset to delete it",
+            ),
+        ]
         if offered:
             render_search_action(
                 "catalog",
@@ -943,28 +1012,6 @@ async def render_datasets_panel() -> None:
     def setup(table: ui.table) -> None:
         table.add_slot("body-cell-name", _NAME_SLOT)
         table.add_slot("body-cell-mount", _MOUNT_SLOT)
-        table.add_slot("body-cell-actions", _ACTIONS_SLOT)
-
-        async def grants(event: GenericEventArguments) -> None:
-            if picked := _row_id(event):
-                await _open_grants_dialog(picked[0], picked[1], datasets.reload)
-
-        async def version(event: GenericEventArguments) -> None:
-            if picked := _row_id(event):
-                await _open_version_dialog(picked[0], picked[1], datasets.reload)
-
-        async def edit(event: GenericEventArguments) -> None:
-            if picked := _row_id(event):
-                await _open_edit_dialog(picked[0], picked[2], datasets.reload)
-
-        async def delete(event: GenericEventArguments) -> None:
-            if picked := _row_id(event):
-                await _open_delete_dialog(*picked, datasets.reload)
-
-        table.on("grants", grants)
-        table.on("version", version)
-        table.on("edit", edit)
-        table.on("delete", delete)
 
     datasets = PagedTable(
         load_page,
@@ -975,6 +1022,9 @@ async def render_datasets_panel() -> None:
         error_message="Couldn't load the datasets. Check server logs.",
         marker="datasets",
         setup=setup,
+        dense=True,
+        selection="multiple",
+        ticked_actions=ticked_actions,
         beside_search=actions,
     )
     await datasets.show_first_page()

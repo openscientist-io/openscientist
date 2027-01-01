@@ -274,10 +274,10 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         "admin datasets",
         lambda world: render_datasets_panel(),
         {
-            "group": "'Who has access'",
-            "library_add": "'Add a version'",
-            "edit": "'Edit what the agent reads'",
-            "delete": "'Delete dataset'",
+            "group": "Tick exactly one dataset to see who has access",
+            "library_add": "Tick exactly one dataset to add a version",
+            "edit": "Tick exactly one dataset to edit what the agent reads",
+            "delete": "Tick exactly one dataset to delete it",
         },
     ),
     (

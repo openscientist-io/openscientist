@@ -17,7 +17,7 @@ import pytest_asyncio
 from nicegui import ui
 from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import dataset_downloads
@@ -45,6 +45,7 @@ from openscientist.webapp_components.pages import datasets_panel
 from openscientist.webapp_components.pages.datasets_panel import render_datasets_panel
 from tests.db_outage import Forwarder
 from tests.fake_catalog import FakeCatalog, catalog_entry
+from tests.webapp.conftest import tick
 
 
 @pytest_asyncio.fixture
@@ -191,7 +192,8 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
         [row] = [row for row in rows if row.get("slug") == slug]
         assert (row["version"], row["size"], row["users"]) == (1, "4.0 MB", 0)
 
-        browser.find(kind=ui.table, marker="datasets").trigger("delete", row)
+        tick(browser, "datasets", row)
+        browser.find(marker="delete-dataset").click()
         await browser.should_see("Delete Dataset", retries=50)
         delete_button = browser.find(kind=ui.button, content="Delete dataset").elements.pop()
         assert not delete_button.enabled
@@ -216,7 +218,8 @@ async def test_an_admin_gives_a_user_access_and_removes_it(
 ) -> None:
     async with _panel(admin) as browser:
         row = await _row_of(browser, registered.slug)
-        browser.find(kind=ui.table, marker="datasets").trigger("grants", row)
+        tick(browser, "datasets", row)
+        browser.find(marker="dataset-access").click()
         await browser.should_see(f"Access to {registered.name}", retries=50)
         browser.find(kind=ui.table, marker="dataset-candidates").trigger(
             "give", {"id": str(grace), "name": "Grace"}
@@ -245,13 +248,60 @@ async def test_an_admin_gives_a_user_access_and_removes_it(
     assert grants == 0
 
 
+_DATASET_BUTTONS = ("dataset-access", "add-version", "edit-dataset", "delete-dataset")
+
+
+@pytest.mark.asyncio
+async def test_the_dataset_buttons_need_exactly_one_ticked_dataset(
+    admin: tuple[UUID, str], registered: _Registered
+) -> None:
+    async with _panel(admin) as browser:
+        row = await _row_of(browser, registered.slug)
+
+        def enabled() -> set[bool]:
+            return {
+                browser.find(kind=ui.button, marker=marker).elements.pop().enabled
+                for marker in _DATASET_BUTTONS
+            }
+
+        assert enabled() == {False}
+        tick(browser, "datasets", row, {**row, "id": str(uuid4())})
+        assert enabled() == {False}
+        tick(browser, "datasets", row)
+        assert enabled() == {True}
+
+
+@pytest.mark.parametrize("marker", _DATASET_BUTTONS)
+@pytest.mark.asyncio
+async def test_acting_on_a_dataset_deleted_meanwhile_says_so(
+    admin: tuple[UUID, str], registered: _Registered, test_engine: AsyncEngine, marker: str
+) -> None:
+    async with _panel(admin) as browser:
+        row = await _row_of(browser, registered.slug)
+        tick(browser, "datasets", row)
+        async with AsyncSession(test_engine) as db:
+            await db.execute(
+                update(Dataset)
+                .where(Dataset.id == registered.id)
+                .values(deleted_at=datetime.now(UTC), deleted_by=admin[0])
+            )
+            await db.commit()
+        browser.find(marker=marker).click()
+        await browser.should_see("The dataset was deleted", retries=50)
+        await browser.should_not_see(kind=ui.dialog)
+        await _rows_once(
+            browser, "datasets", lambda rows: all(row["slug"] != registered.slug for row in rows)
+        )
+
+
 @pytest.mark.asyncio
 async def test_an_admin_adds_a_free_directory_as_the_next_version(
     admin: tuple[UUID, str], registered: _Registered, source: str
 ) -> None:
     async with _panel(admin) as browser:
         row = await _row_of(browser, registered.slug)
-        browser.find(kind=ui.table, marker="datasets").trigger("version", row)
+        tick(browser, "datasets", row)
+        browser.find(marker="add-version").click()
         await browser.should_see(f"New Version of {registered.name}", retries=50)
         browser.find(kind=ui.button, content="Add version").click()
         await browser.should_see("Pick a directory", retries=50)
@@ -278,7 +328,8 @@ async def test_an_admin_edits_the_text_and_cannot_save_an_empty_name(
 ) -> None:
     async with _panel(admin) as browser:
         row = await _row_of(browser, registered.slug)
-        browser.find(kind=ui.table, marker="datasets").trigger("edit", row)
+        tick(browser, "datasets", row)
+        browser.find(marker="edit-dataset").click()
         await browser.should_see(f"Edit {registered.name}", retries=50)
         browser.find("Name").clear()
         browser.find(kind=ui.button, content="Save").click()
@@ -501,7 +552,8 @@ async def test_cancelling_while_the_directory_is_measured_adds_no_version(
     try:
         async with _panel(admin) as browser:
             row = await _row_of(browser, registered.slug)
-            browser.find(kind=ui.table, marker="datasets").trigger("version", row)
+            tick(browser, "datasets", row)
+            browser.find(marker="add-version").click()
             directory = await _measured_directory(browser, key)
             browser.find(kind=ui.table, marker="dataset-directories").trigger(
                 "selection", {"added": True, "rows": [directory], "keys": [key]}
