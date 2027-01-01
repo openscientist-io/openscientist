@@ -38,6 +38,13 @@ body {
   padding: 0;
 }
 
+/* On paper the @page margins do this. */
+@media screen {
+  body {
+    padding: 16px;
+  }
+}
+
 .report {
   padding: 0;
 }
