@@ -302,6 +302,31 @@ async def test_a_reached_project_limit_asks_to_raise_it(
     assert _NEEDS_ADMIN in labels
 
 
+_UNPRICED_MODEL = "Model gpt-5.9 has no known price, so the budget cannot be enforced."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        _UNPRICED_MODEL,
+        f"Report generation failed: API Error: 403 {_UNPRICED_MODEL}",
+        _REFUSED_CALL.format(_UNPRICED_MODEL),
+    ],
+)
+async def test_a_model_without_a_price_does_not_ask_for_a_larger_budget(
+    labels_of: LabelsOf, error: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
+    assert _UNPRICED_MODEL in labels
+    assert steps == [
+        "Contact your administrator to choose a model with a known price or remove the budget limits",
+        f"{_NEW_JOB} once this is fixed",
+    ]
+    assert _NEEDS_ADMIN in labels
+
+
 @pytest.mark.asyncio
 async def test_a_job_out_of_time_does_not_ask_to_repeat_it(labels_of: LabelsOf) -> None:
     labels = await labels_of(status="failed", error_message=f"{AGENT_TIMEOUT_PREFIX} 6.0 hours")
