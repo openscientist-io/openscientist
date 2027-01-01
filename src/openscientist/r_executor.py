@@ -84,6 +84,10 @@ def _run(command: list[str], *, cwd: Path, output: Path, timeout: int) -> int | 
             },
             start_new_session=True,
         )
+        if sys.platform == "linux":
+            # Out of memory, the kernel then ends R or its workers and never the
+            # process that reports the result.
+            Path(f"/proc/{process.pid}/oom_score_adj").write_text("1000", encoding="ascii")
         try:
             return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
