@@ -717,6 +717,48 @@ async def test_imports_load_precompiled_bytecode_via_subprocess(
 
 
 @pytest.mark.requires_executor_image
+async def test_umap_runs_on_the_prebuilt_numba_cache_via_subprocess(
+    tmp_path: Path,
+    server_env: Callable[..., dict[str, str]],
+    server_params: Callable[[dict[str, str]], StdioServerParameters],
+    test_database_url: str,
+    exec_broker_url: str,
+    _apply_migrations_once: None,
+) -> None:
+    """Without the cache umap-learn takes most of the executor's time limit to
+    compile, and numba drops a cache whose sources or CPU do not match."""
+    job_id = uuid4()
+    job_dir = tmp_path / "jobs" / str(job_id)
+    job_dir.mkdir(parents=True)
+    code = (
+        "import sys\n"
+        "import numpy as np, umap\n"
+        "from numba.core.registry import CPUDispatcher\n"
+        "umap.UMAP(random_state=0).fit(np.random.default_rng(1).normal(size=(300, 10)))\n"
+        "stats = {\n"
+        "    f'{name}.{attribute}': value.stats\n"
+        "    for name, module in list(sys.modules.items())\n"
+        "    if name.split('.')[0] in ('umap', 'pynndescent')\n"
+        "    for attribute, value in list(vars(module).items())\n"
+        "    if isinstance(value, CPUDispatcher) and value.stats.cache_path\n"
+        "}\n"
+        "print('loaded:', any(s.cache_hits for s in stats.values()))\n"
+        "print('recompiled:', sorted(n for n, s in stats.items() if s.cache_misses))\n"
+    )
+    async with _spawned_for_job(
+        server_env,
+        server_params,
+        job_dir,
+        test_database_url,
+        job_id,
+        env_overrides=_broker_env(job_id, exec_broker_url),
+    ) as mcp:
+        text = _text(await mcp.call_tool("execute_code", {"code": code}))
+        assert "loaded: True" in text
+        assert "recompiled: []" in text
+
+
+@pytest.mark.requires_executor_image
 async def test_execute_rust_via_subprocess(
     tmp_path: Path,
     server_env: Callable[..., dict[str, str]],

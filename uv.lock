@@ -4015,18 +4015,20 @@ wheels = [
 
 [[package]]
 name = "pynndescent"
-version = "0.6.0"
+version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "joblib" },
     { name = "llvmlite" },
     { name = "numba" },
+    { name = "numpy" },
     { name = "scikit-learn" },
     { name = "scipy" },
+    { name = "threadpoolctl" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4a/fb/7f58c397fb31666756457ee2ac4c0289ef2daad57f4ae4be8dec12f80b03/pynndescent-0.6.0.tar.gz", hash = "sha256:7ffde0fb5b400741e055a9f7d377e3702e02250616834231f6c209e39aac24f5", size = 2992987, upload-time = "2026-01-08T21:29:58.943Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/e4/5558a43e5b53ab4bdd7e8ef85945bc2d2aedc6e85a80354a95ad4d45a351/pynndescent-0.8.2.tar.gz", hash = "sha256:98948cccf3dae8664b026cf95c457e45eb71e8dff813117cc45472a8f75a5601", size = 3259445, upload-time = "2026-12-20T02:47:09.745Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b2/e6/94145d714402fd5ade00b5661f2d0ab981219e07f7db9bfa16786cdb9c04/pynndescent-0.6.0-py3-none-any.whl", hash = "sha256:dc8c74844e4c7f5cbd1e0cd6909da86fdc789e6ff4997336e344779c3d5538ef", size = 73511, upload-time = "2026-01-08T21:29:57.306Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/c6/aa54345b227d179ae233cc2a33aaf07ac7532b8363311c5e050328bf95ed/pynndescent-0.8.2-py3-none-any.whl", hash = "sha256:e599763d1d98da7605c3800478be88b8a85d184be62ced9b184d04df64bd0698", size = 226618, upload-time = "2026-12-20T02:47:08.207Z" },
 ]
 
 [[package]]
@@ -5096,7 +5098,7 @@ wheels = [
 
 [[package]]
 name = "umap-learn"
-version = "0.5.11"
+version = "0.6.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numba" },
@@ -5104,11 +5106,12 @@ dependencies = [
     { name = "pynndescent" },
     { name = "scikit-learn" },
     { name = "scipy" },
+    { name = "threadpoolctl" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/94/9a/a1e4a257a9aa979dac4f6d5781dac929cbb0949959e2003ed82657d10b0f/umap_learn-0.5.11.tar.gz", hash = "sha256:31566ffd495fbf05d7ab3efcba703861c0f5e6fc6998a838d0e2becdd00e54f5", size = 96409, upload-time = "2026-01-12T20:44:47.553Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b6/e8/e8eba153ac4a90bcfdc47b7218753b0ed5fb0c07e0c524d4a3a03b890ca7/umap_learn-0.6.1.tar.gz", hash = "sha256:967fa6538cb24b1146eb2c95fe38c706bba28cdf07ff1a6db0908e534cb6e94d", size = 200713, upload-time = "2026-12-18T20:07:32.066Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/d2/fcf7192dd1cd8c090b6cfd53fa223c4fb2887a17c47e06bc356d44f40dfb/umap_learn-0.5.11-py3-none-any.whl", hash = "sha256:cb17adbde9d544ba79481b3ab4d81ac222e940f3d9219307bea6044f869af3cc", size = 90890, upload-time = "2026-01-12T20:44:46.511Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/a2/dcfcf0e4862789aa98f35f9281f6c3365b1ebb4ce82534ee912dbce6d0f4/umap_learn-0.6.1-py3-none-any.whl", hash = "sha256:b17d34992b2183bfc2feab050c624a533482f11859cc0443040cef0b5a319398", size = 197346, upload-time = "2026-12-18T20:07:30.636Z" },
 ]
 
 [[package]]

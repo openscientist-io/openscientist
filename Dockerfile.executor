@@ -98,7 +98,22 @@ RUN uv export --locked --no-dev --extra executor --no-emit-project --format requ
         -o /tmp/requirements.txt \
     && uv pip install --system -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt \
+    # Numba's cache records the time of each source file, and a pushed image
+    # keeps whole seconds only.
+    && find /usr/local/lib/python3.12/site-packages/umap \
+        /usr/local/lib/python3.12/site-packages/pynndescent \
+        /usr/local/lib/python3.12/site-packages/scanpy \
+        /usr/local/lib/python3.12/site-packages/fast_array_utils \
+        -name '*.py' -exec touch -d "@$(date +%s)" {} + \
     && python -m compileall -q -j 0 -x '/tests/' /usr/local/lib/python3.12
+
+# Numba code compiled for a generic CPU, so the cache serves any host.
+ENV NUMBA_CPU_NAME=generic
+COPY docker/seed_numba_cache.py /tmp/seed_numba_cache.py
+RUN NUMBA_CACHE_DIR=/usr/local/share/numba-cache python /tmp/seed_numba_cache.py \
+    && chmod -R a+rX /usr/local/share/numba-cache \
+    && rm /tmp/seed_numba_cache.py
+ENV NUMBA_CACHE_DIR=/tmp/numba-cache
 
 # Copy executor module
 COPY src/openscientist_executor /app/openscientist_executor

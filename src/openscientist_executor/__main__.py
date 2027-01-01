@@ -6,6 +6,7 @@ Reads execution requests from stdin JSON and writes execution results to stdout 
 
 import json
 import os
+import shutil
 import sys
 import traceback
 from pathlib import Path
@@ -21,6 +22,18 @@ from openscientist.code_executor import (  # noqa: E402
     load_data,
 )
 from openscientist.r_executor import execute_r_code  # noqa: E402
+
+PREBUILT_NUMBA_CACHE = Path("/usr/local/share/numba-cache")
+
+
+def link_prebuilt_numba_cache() -> None:
+    """Link the image's compiled numba code into ``NUMBA_CACHE_DIR``, because
+    numba ignores a cache directory it cannot write to."""
+    cache_dir = os.environ.get("NUMBA_CACHE_DIR")
+    if cache_dir and PREBUILT_NUMBA_CACHE.is_dir():
+        shutil.copytree(
+            PREBUILT_NUMBA_CACHE, cache_dir, copy_function=os.symlink, dirs_exist_ok=True
+        )
 
 
 def main():
@@ -67,6 +80,8 @@ def main():
                 data_files=data_files,
             )
         else:
+            link_prebuilt_numba_cache()
+
             # Load data if path provided (only relevant for Python)
             data = load_data(data_path)
 
