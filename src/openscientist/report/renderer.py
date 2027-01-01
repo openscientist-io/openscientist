@@ -2,7 +2,7 @@
 
 Converts markdown report (with figure tags) to styled HTML via:
 1. Convert markdown → HTML via the ``markdown`` library (with FigureExtension),
-   with PMIDs outside code and diagrams turned into badges
+   with PMIDs outside code, links and raw HTML blocks turned into badges
 2. Wrap in Jinja2 template with professional CSS
 """
 
@@ -16,7 +16,7 @@ from pathlib import Path
 import jinja2
 import markdown as md  # type: ignore[import-untyped]
 from markdown.extensions import Extension  # type: ignore[import-untyped]
-from markdown.preprocessors import Preprocessor  # type: ignore[import-untyped]
+from markdown.inlinepatterns import InlineProcessor  # type: ignore[import-untyped]
 from markdown.treeprocessors import Treeprocessor  # type: ignore[import-untyped]
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
@@ -25,37 +25,33 @@ from openscientist.report.diagrams import DiagramExtension
 from openscientist.report.icons import icon_css, uses_icons
 from openscientist.report.md_figure_ext import FigureExtension
 from openscientist.report.processor import isolate_figure_tags
-from openscientist.webapp_components.components.badges import transform_pmid_references
+from openscientist.webapp_components.components.badges import (
+    PMID_REFERENCE,
+    transform_pmid_references,
+)
 
 logger = logging.getLogger(__name__)
 
 _TEMPLATE_DIR = Path(__file__).parent / "templates"
 
-# A figure tag, or an image's alt text with links in it. The bounds keep a
-# report full of unclosed brackets from taking quadratic time.
-_CAPTION_RE = re.compile(
-    r"(\{\{figure:[^}]{0,5000}\}\}|!\[(?:[^\[\]]|\[[^\[\]]{0,500}\]){0,5000}\])"
-)
 
+class _PmidBadgeProcessor(InlineProcessor):  # type: ignore[misc]
+    ANCESTOR_EXCLUDES = ("a",)
 
-def _badge_pmids_outside_captions(markdown: str) -> str:
-    """Badge the PMIDs of the report's text. A caption also becomes an alt
-    text, which holds no markup, so FigureExtension badges the captions."""
-    parts = _CAPTION_RE.split(markdown)
-    parts[::2] = [transform_pmid_references(part) for part in parts[::2]]
-    return "".join(parts)
-
-
-class _PmidBadgePreprocessor(Preprocessor):  # type: ignore[misc]
-    def run(self, lines: list[str]) -> list[str]:
-        return _badge_pmids_outside_captions("\n".join(lines)).split("\n")
+    def handleMatch(  # noqa: N802
+        self, match: re.Match[str], data: str
+    ) -> tuple[str, int, int]:
+        badges = transform_pmid_references(match[0], wrap=self.md.htmlStash.store)
+        return badges, match.start(), match.end()
 
 
 class _PmidBadgeExtension(Extension):  # type: ignore[misc]
     def extendMarkdown(self, markdown: md.Markdown) -> None:  # noqa: N802
-        # Behind fenced_code (25) and the diagrams, whose source a badge would
-        # break, and ahead of html_block (20), which takes in the badges.
-        markdown.preprocessors.register(_PmidBadgePreprocessor(markdown), "pmid_badges", 22)
+        # Behind backtick (190), link (160) and html (90), whose code, addresses
+        # and attributes a badge would break.
+        markdown.inlinePatterns.register(
+            _PmidBadgeProcessor(PMID_REFERENCE, markdown), "pmid_badges", 85
+        )
 
 
 class _TableScrollTreeprocessor(Treeprocessor):  # type: ignore[misc]
