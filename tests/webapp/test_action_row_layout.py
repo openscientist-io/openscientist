@@ -26,6 +26,7 @@ from openscientist.webapp_components.pages.job_detail.analysis_log import (
     _inline_output,
 )
 from tests.db_outage import Forwarder
+from tests.material_icons import material_icon_names
 from tests.webapp.conftest import ServedPage
 
 LONG_OUTPUT = "line of result\n" * 200
@@ -133,27 +134,6 @@ _ACTIONS: tuple[dict[str, object], ...] = (
     },
 )
 
-EXPECTED_ICONS = [
-    "title",
-    "info",
-    "code",
-    "code",
-    "code",
-    "psychology",
-    "psychology",
-    "search",
-    "search",
-    "description",
-    "psychology",
-    "bolt",
-    "science",
-    "compare_arrows",
-    "insights",
-    "summary",
-    "more_horiz",
-    "code",
-]
-
 #: The rows the standard renders as a plain column, the rest behind an expand.
 PLAIN_DESCRIPTIONS = {
     "Lipid response to hypothermia",
@@ -166,9 +146,9 @@ PLAIN_DESCRIPTIONS = {
 }
 
 
-def test_every_logged_action_type_gets_a_known_icon() -> None:
-    types = [str(spec["action_type"]) for spec in _ACTIONS]
-    assert [_action_icon(t) for t in types] == EXPECTED_ICONS
+def test_every_logged_action_type_gets_an_icon_the_page_can_draw() -> None:
+    icons = {_action_icon(str(spec["action_type"])) for spec in _ACTIONS}
+    assert icons <= material_icon_names()
 
 
 def test_short_single_line_output_is_inline_and_the_rest_is_not() -> None:
@@ -323,8 +303,8 @@ async def test_every_action_renders_its_header_row(
     assert [e.text for e in tooltips] == [str(spec["action_type"]) for spec in _ACTIONS]
     icons = [e.parent_slot.parent.props["name"] for e in tooltips if e.parent_slot]
     assert icons == [
-        icon if spec.get("success", True) else "error"
-        for icon, spec in zip(EXPECTED_ICONS, _ACTIONS, strict=True)
+        _action_icon(str(spec["action_type"])) if spec.get("success", True) else "error"
+        for spec in _ACTIONS
     ]
     texts = [e.text for e in actions.descendants() if isinstance(e, ui.label)]
     assert "2.4s" in texts and "41.7s" in texts

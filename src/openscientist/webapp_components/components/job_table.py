@@ -44,7 +44,7 @@ def render_status_cell_slot() -> str:
                     text-color="white"
                     class="px-1.5 py-0.5 font-bold cursor-pointer"
                 >
-                    <span class="row items-center whitespace-nowrap">✗&nbsp;{{ props.row.status }}</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="error" size="12px" class="mr-0.5" />{{ props.row.status }}</span>
                     <q-tooltip
                         v-if="props.row.error"
                         class="bg-red-800 text-white text-sm"
@@ -64,7 +64,7 @@ def render_status_cell_slot() -> str:
                     color="green"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">✓&nbsp;{{ props.row.status }}</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="check_circle" size="12px" class="mr-0.5" />{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Running status: Teal badge -->
@@ -73,7 +73,7 @@ def render_status_cell_slot() -> str:
                     color="teal"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">▶&nbsp;{{ props.row.status }}</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="play_circle" size="12px" class="mr-0.5" />{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Queued status: Blue badge -->
@@ -82,7 +82,7 @@ def render_status_cell_slot() -> str:
                     color="blue"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">⟳&nbsp;{{ props.row.status }}</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="hourglass_top" size="12px" class="mr-0.5" />{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Awaiting feedback: Orange badge -->
@@ -91,7 +91,7 @@ def render_status_cell_slot() -> str:
                     color="orange"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">⏸&nbsp;{{ props.row.status }}</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="pause_circle" size="12px" class="mr-0.5" />{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Generating report status: Teal badge -->
@@ -100,7 +100,7 @@ def render_status_cell_slot() -> str:
                     color="teal"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">⟳&nbsp;generating report</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="edit_note" size="12px" class="mr-0.5" />generating report</span>
                 </q-badge>
 
                 <!-- Cancelled status: Gray badge -->
@@ -109,7 +109,7 @@ def render_status_cell_slot() -> str:
                     color="grey"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">⊗&nbsp;{{ props.row.status }}</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="cancel" size="12px" class="mr-0.5" />{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Default: Gray badge -->
@@ -118,7 +118,7 @@ def render_status_cell_slot() -> str:
                     color="grey"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">○&nbsp;{{ props.row.status }}</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="pending" size="12px" class="mr-0.5" />{{ props.row.status }}</span>
                 </q-badge>
 
                 <!-- Public: teal badge when the owner has opened the job up -->
@@ -127,7 +127,7 @@ def render_status_cell_slot() -> str:
                     color="teal"
                     class="px-1.5 py-0.5"
                 >
-                    <span class="row items-center whitespace-nowrap">◎&nbsp;public</span>
+                    <span class="row no-wrap items-center whitespace-nowrap"><q-icon name="public" size="12px" class="mr-0.5" />public</span>
                 </q-badge>
 
                 <span

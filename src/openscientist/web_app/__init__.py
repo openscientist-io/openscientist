@@ -67,7 +67,7 @@ ASSETS_DIR = _PACKAGE_DIR / "assets"
 # Pinned Swagger UI and ReDoc bundles, served same-origin by the docs pages.
 DOCS_ASSETS_DIR = _PACKAGE_DIR / "docs_assets"
 # Pinned Font Awesome Free 7.3.1 solid stylesheets and webfonts, served
-# same-origin for the admin settings field icons.
+# same-origin for the file type icons and the icons the agent writes.
 FA_ASSETS_DIR = _PACKAGE_DIR / "fa_assets"
 # Path to built-in skills directory at project root
 BUILTIN_SKILLS_DIR = _PACKAGE_DIR.parent.parent / "skills"
@@ -766,8 +766,8 @@ def _configure_host_app(host_app: FastAPI, jobs_dir: Path) -> None:
     register_security_headers_middleware(host_app)
     register_scanner_block_middleware(host_app)
     _register_openapi_docs(host_app)
-    # The admin settings icons load the vendored Font Awesome stylesheets and
-    # webfonts same-origin, the way the docs pages load their bundles.
+    # The job page loads the vendored Font Awesome stylesheets and webfonts
+    # same-origin, the way the docs pages load their bundles.
     # The web image has no /etc/mime.types, and Python's built-in map lacks these.
     mimetypes.add_type("font/woff2", ".woff2")
     mimetypes.add_type("font/woff", ".woff")

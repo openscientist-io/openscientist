@@ -262,7 +262,7 @@ def _row_button(event: str, icon: str, name: str, color: str = "primary") -> str
 
 
 _REVOKE_SLOT = f"""
-<q-td :props="props" auto-width>{_row_button("revoke", "delete", "Remove access", "negative")}</q-td>
+<q-td :props="props" auto-width>{_row_button("revoke", "block", "Remove access", "negative")}</q-td>
 """
 
 _GIVE_SLOT = f"""

@@ -40,6 +40,7 @@ from openscientist.webapp_components.components.navigation import (
     _build_navigation_items,
     render_navigator,
 )
+from tests.material_icons import material_icon_names
 
 
 class TestStatusConstants:
@@ -116,15 +117,12 @@ class TestRenderStatusCellSlot:
         assert "props.row.status === 'awaiting_feedback'" in template
         assert "props.row.status === 'cancelled'" in template
 
-    def test_contains_status_icons(self):
-        """Test that template includes status icons."""
-        template = render_status_cell_slot()
-        assert "✗" in template  # Failed
-        assert "✓" in template  # Completed
-        assert "▶" in template  # Running
-        assert "⟳" in template  # Queued
-        assert "⏸" in template  # Awaiting feedback
-        assert "⊗" in template  # Cancelled
+    def test_status_icons_can_be_drawn(self):
+        """Every badge has an icon of the font the page loads."""
+        badges = re.findall(r"<q-badge.*?</q-badge>", render_status_cell_slot(), re.S)
+        icons = [re.search(r'<q-icon name="([a-z_]+)"', badge) for badge in badges]
+        assert badges
+        assert {icon[1] if icon else None for icon in icons} <= material_icon_names()
 
     def test_contains_error_tooltip(self):
         """Test that template includes error tooltip for failed status."""

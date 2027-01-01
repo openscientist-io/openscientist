@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from openscientist.database.models import CostRecord
 from openscientist.providers.base import CostInfo
+from openscientist.webapp_components.components import banners
 from openscientist.webapp_components.pages import billing
 from openscientist.webapp_components.utils import permissions
 from openscientist.webapp_components.utils.permissions import AdminAccess
@@ -260,6 +261,7 @@ async def _render_panel_labels(
         patch.object(billing, "get_provider", return_value=provider),
         patch.object(budget, "get_provider", return_value=provider),
         patch.object(billing, "ui", mock_ui),
+        patch.object(banners, "ui", mock_ui),
         patch.object(billing, "PagedTable", MagicMock(return_value=MagicMock(reload=AsyncMock()))),
     ):
         await billing.render_billing_panel()
