@@ -91,16 +91,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the `executor` extra from the lock. The base image already carries
-# the main dependencies.
+# the main dependencies. Executors run on a read-only root, so bytecode missing
+# from the image is compiled again in every run.
 COPY pyproject.toml uv.lock README.md ./
 RUN uv export --locked --no-dev --extra executor --no-emit-project --format requirements-txt \
         -o /tmp/requirements.txt \
     && uv pip install --system -r /tmp/requirements.txt \
-    && rm /tmp/requirements.txt
+    && rm /tmp/requirements.txt \
+    && python -m compileall -q -j 0 -x '/tests/' /usr/local/lib/python3.12
 
 # Copy executor module
 COPY src/openscientist_executor /app/openscientist_executor
 COPY src/openscientist /app/openscientist
+RUN python -m compileall -q /app/openscientist_executor /app/openscientist
 
 # Switch to non-root user
 USER executor
