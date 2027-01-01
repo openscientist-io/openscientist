@@ -89,11 +89,11 @@ def _render_account_tab(user_id: str, email: str, is_admin: bool) -> None:
 async def user_settings_page() -> None:
     """The settings page of the signed-in user."""
     ui.page_title("Settings - OpenScientist")
-    render_navigator(active_page="settings")
+    render_navigator(active_page="settings", narrow=True)
     render_page_title("Settings")
     user = app.storage.user
 
-    with ui.column().classes("w-full max-w-5xl mx-auto px-4 gap-4"):
+    with ui.column().classes("w-full gap-4"):
         with ui.tabs().classes("w-full") as tabs:
             account_tab = ui.tab("Account", icon="person")
         with ui.tab_panels(tabs, value=account_tab).classes("w-full"):

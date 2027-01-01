@@ -31,6 +31,20 @@ def get_project_resource_links() -> list[tuple[str, str]]:
     return links
 
 
+def set_page_width(*, narrow: bool = False) -> None:
+    """Centre the page's content, 768px wide when ``narrow`` and 1280px otherwise.
+
+    NiceGUI's page content holds everything below the header, and its 16px of
+    padding on each side comes on top of the width. Tab panels reach into that
+    padding with their own, so what they hold lines up with the rest of the
+    page and a badge on a button at the edge is not cut off.
+    """
+    ui.context.client.content.classes(
+        f"mx-auto {'max-w-[calc(48rem+2rem)]' if narrow else 'max-w-[calc(80rem+2rem)]'} "
+        "[&_.q-tab-panels]:-mx-4 [&_.q-tab-panels]:w-[calc(100%+2rem)]"
+    )
+
+
 def render_page_title(title: str, *, visible: bool = False) -> ui.label:
     """The page's one main heading, which only screen readers get unless ``visible``."""
     label = ui.label(title).classes("text-2xl font-bold tracking-normal" if visible else "sr-only")

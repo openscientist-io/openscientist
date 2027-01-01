@@ -481,7 +481,7 @@ async def api_keys_page() -> None:
     user_id = get_current_user_id()
     assert user_id is not None
 
-    with ui.column().classes("w-full max-w-5xl mx-auto px-4 gap-6"):
+    with ui.column().classes("w-full gap-6"):
         render_page_title("API keys", visible=True)
         ui.markdown(_api_keys_intro(is_admin))
 

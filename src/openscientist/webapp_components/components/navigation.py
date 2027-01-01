@@ -2,7 +2,10 @@
 
 from nicegui import app, ui
 
-from openscientist.webapp_components.components.common import OPENSCIENTIST_DOCS_URL
+from openscientist.webapp_components.components.common import (
+    OPENSCIENTIST_DOCS_URL,
+    set_page_width,
+)
 from openscientist.webapp_components.utils.job_draft import CLEAR_DRAFT
 
 
@@ -122,8 +125,12 @@ def _render_desktop_navigation(
 def render_navigator(
     active_page: str | None = None,
     show_new_job: bool = True,
+    *,
+    narrow: bool = False,
 ) -> None:
-    """Render the standard navigation header for all authenticated pages."""
+    """Render the standard navigation header for all authenticated pages and
+    give the page its width, the one for forms when ``narrow``."""
+    set_page_width(narrow=narrow)
     show_admin = app.storage.user.get("is_admin", False)
     can_start_jobs = app.storage.user.get("can_start_jobs", False)
     active_style = "color=white text-color=primary"

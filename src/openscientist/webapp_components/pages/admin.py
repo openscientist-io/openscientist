@@ -136,7 +136,7 @@ async def admin_page() -> None:
     render_navigator(active_page="admin")
     render_page_title("Admin")
 
-    with ui.column().classes("w-full max-w-7xl mx-auto px-4 gap-0"):
+    with ui.column().classes("w-full gap-0"):
         # Tabs for different admin functions
         with ui.tabs().props("outside-arrows").classes("w-full mb-4") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")

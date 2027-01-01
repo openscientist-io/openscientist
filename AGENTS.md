@@ -178,6 +178,10 @@ A button showing only an icon needs a name for screen readers, which is its tool
 
 Fields and the buttons acting on them sit in `render_field_row()` from `openscientist.webapp_components.components.common`, with every field `outlined dense`. The row lines its children up with the top of the field boxes and gives its buttons the field height, so the space a field with `validation` keeps for its message never pushes a button down. Never align such a row with `items-end` or `items-center`.
 
+### Page Width
+
+A page takes one of two widths from `render_navigator`, 1280px for lists, job pages and Admin, and 768px with `narrow=True` for forms. It applies through `set_page_width` in `openscientist.webapp_components.components.common` to everything below the header, the error and not found states included, and adds the 16px of padding on each side. Never give a page's outer column, a banner or a tab panel a `max-w-*`, `mx-auto` or `px-*` of its own.
+
 ### Page Titles
 
 Every page has exactly one `h1`, which screen readers use to tell what the page is. Render it with `render_page_title(title, visible=True)` from `openscientist.webapp_components.components.common`. Leave `visible` out on a page with tabs, where the open tab names the content and a title above it would only repeat the navigation, so that only screen readers get the title. A page about one item, such as a skill or a dataset, has the item's name as its title.

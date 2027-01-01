@@ -24,11 +24,7 @@ def render_error_card(error_info: dict[str, Any], job_info: JobInfo, job_dir: Pa
     ``error_info`` is the dict from ``get_user_friendly_error()`` (category, title,
     message, extracted_error, steps, raw, contact_admin).
     """
-    # Wrapper div with padding avoids the w-full + margin overflow on mobile
-    with (
-        ui.element("div").classes("w-full px-4 mt-4 box-border"),
-        ui.card().classes("w-full bg-red-50 border-l-4 border-l-red-500"),
-    ):
+    with ui.card().classes("w-full mt-4 bg-red-50 border-l-4 border-l-red-500"):
         with ui.row().classes("items-start gap-3 flex-wrap"):
             ui.icon("error", color="red", size="md").classes("flex-shrink-0 mt-1")
             with ui.column().classes("gap-1 flex-1 min-w-0"):
@@ -118,11 +114,7 @@ def render_config_error_banner(
     show_back_button: bool = False,
 ) -> None:
     """Render a configuration error banner for a misconfigured provider."""
-    # Wrapper div with padding avoids the w-full + margin overflow on mobile
-    with (
-        ui.element("div").classes("w-full px-4 mt-4 box-border"),
-        ui.card().classes("w-full bg-red-50 border-l-4 border-l-red-500"),
-    ):
+    with ui.card().classes("w-full mt-4 bg-red-50 border-l-4 border-l-red-500"):
         with ui.row().classes("items-start gap-3 flex-wrap"):
             ui.icon("error", color="red", size="md").classes("flex-shrink-0 mt-1")
             with ui.column().classes("gap-1 flex-1 min-w-0"):
@@ -161,7 +153,7 @@ def render_alert_banner(
 ) -> None:
     """Render a generic alert banner for error, warning or info severity.
 
-    ``inset=False`` drops the outer spacing, for a banner that fills its container.
+    ``inset=False`` drops the space above it.
     """
     colors = {
         "error": {
@@ -192,11 +184,7 @@ def render_alert_banner(
     c = colors.get(severity, colors["error"])
     icon_name = {"error": "error", "warning": "warning", "info": "info"}.get(severity, "error")
 
-    # Wrapper div with padding avoids the w-full + margin overflow on mobile
-    with (
-        ui.element("div").classes("w-full px-4 mt-4 box-border" if inset else "w-full"),
-        ui.card().classes(f"w-full {c['bg']} border-l-4 {c['border']}"),
-    ):
+    with ui.card().classes(f"w-full {'mt-4 ' if inset else ''}{c['bg']} border-l-4 {c['border']}"):
         with ui.row().classes("items-start gap-3 flex-wrap"):
             ui.icon(icon_name, color=c["icon_color"], size="md").classes("flex-shrink-0 mt-1")
             with ui.column().classes("gap-1 flex-1 min-w-0"):
