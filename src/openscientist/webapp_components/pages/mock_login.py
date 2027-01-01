@@ -33,7 +33,7 @@ def _login_form_html(email: str, name: str, username: str) -> str:
             <button type="submit"
                     style="padding: 8px 16px; background: #0891b2; color: white;
                            border: none; border-radius: 8px; cursor: pointer;">
-                Sign In
+                Sign in
             </button>
         </form>
     """
@@ -47,7 +47,7 @@ def mock_login_form() -> None:
     settings = get_settings()
     if not settings.dev.dev_mode:
         render_page_title("Mock authentication is not enabled", visible=True)
-        ui.button("Back to Login", on_click=lambda: ui.navigate.to("/login")).classes("mt-4")
+        ui.button("Back to login", on_click=lambda: ui.navigate.to("/login")).classes("mt-4")
         return
 
     # Generate random default values for convenience
@@ -57,8 +57,8 @@ def mock_login_form() -> None:
     default_username = f"devuser{random_id}"
 
     with ui.column().classes("absolute-center items-center"):
-        render_page_title("🧪 Mock OAuth Login", visible=True)
-        ui.markdown("_Development Testing Only_").classes("text-sm text-gray-600 mb-4")
+        render_page_title("🧪 Mock OAuth login", visible=True)
+        ui.markdown("_Development testing only_").classes("text-sm text-gray-600 mb-4")
 
         ui.label("Enter test user information:").classes("text-lg mb-2")
 

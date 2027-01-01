@@ -55,7 +55,7 @@ async def test_new_job_submits_picked_earlier_jobs(visitors: _Visitors, tmp_path
             )
             browser.find(kind=ui.button, content="Done").click()
             await browser.should_see("1 earlier job picked")
-            browser.find(kind=ui.button, content="Start Discovery").click()
+            browser.find(kind=ui.button, content="Start discovery").click()
             await browser.should_see("created and started!", retries=50)
     async with get_admin_session() as session:
         [job] = await session.scalars(

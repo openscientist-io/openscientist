@@ -458,7 +458,7 @@ async def _open_register_dialog(on_changed: Reload) -> None:
     if free is None:
         return
     with ui.dialog() as dialog, ui.card().classes("w-[640px]"):
-        render_dialog_title(dialog, "Register Dataset").classes("text-h6")
+        render_dialog_title(dialog, "Register dataset").classes("text-h6")
         ui.label("Directories in the dataset source that no dataset uses yet").classes(
             "text-subtitle2"
         )
@@ -522,7 +522,7 @@ async def _open_version_dialog(dataset_id: UUID, name: str, on_changed: Reload) 
     if free is None:
         return
     with ui.dialog() as dialog, ui.card().classes("w-[560px]"):
-        render_dialog_title(dialog, f"New Version of {name}").classes("text-h6")
+        render_dialog_title(dialog, f"New version of {name}").classes("text-h6")
         ui.label("Directory of the new version").classes("text-subtitle2")
         directory = _directory_picker(dialog, free)
         ui.label(
@@ -603,7 +603,7 @@ async def _open_delete_dialog(dataset_id: UUID, name: str, slug: str, on_changed
         return
     holders = await holder_count(admin_id, dataset_id)
     with ui.dialog() as dialog, ui.card().classes("w-[560px]"):
-        render_dialog_title(dialog, "Delete Dataset").classes("text-h6")
+        render_dialog_title(dialog, "Delete dataset").classes("text-h6")
         ui.label(f"Delete {name}?")
         with ui.column().classes("gap-1 mt-2 mb-3 text-sm text-gray-700"):
             ui.label(
@@ -776,7 +776,7 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
                 await changed()
 
         ui.separator()
-        ui.label("Give Access").classes("text-subtitle2 font-bold")
+        ui.label("Give access").classes("text-subtitle2 font-bold")
 
         async def give(ticked: list[str]) -> None:
             actor = await admin_actor()
@@ -896,7 +896,7 @@ async def _open_catalog_dialog(on_changed: Reload) -> None:
         table.on("register", register)
 
     with ui.dialog() as dialog, ui.card().classes("w-[1100px] max-w-full"):
-        render_dialog_title(dialog, "Dataset Catalog").classes("text-h6")
+        render_dialog_title(dialog, "Dataset catalog").classes("text-h6")
         ui.label(
             "Public reference datasets the launcher downloads into the dataset source. "
             "A finished download is registered with no users granted."

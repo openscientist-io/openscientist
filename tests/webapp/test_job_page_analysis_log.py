@@ -1,4 +1,4 @@
-"""The Research Log of a job page, built in a real signed-in NiceGUI client,
+"""The Research log of a job page, built in a real signed-in NiceGUI client,
 against an analysis log too long to show at once.
 
 Iteration 1 holds 110 code runs, each with a result longer than the page

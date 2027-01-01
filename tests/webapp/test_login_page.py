@@ -171,8 +171,8 @@ def sign_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[dict
             "Continue with Keycloak",
             "/auth/oidc/login",
         ),
-        ({"OPENSCIENTIST_DEV_MODE": "true"}, "Mock Login (Dev Only)", "/auth/mock/login"),
-        ({"OPENSCIENTIST_DEV_MODE": "true"}, "Mock Admin Login", "/auth/mock/admin-login"),
+        ({"OPENSCIENTIST_DEV_MODE": "true"}, "Mock login (dev only)", "/auth/mock/login"),
+        ({"OPENSCIENTIST_DEV_MODE": "true"}, "Mock admin login", "/auth/mock/admin-login"),
     ],
 )
 async def test_each_sign_in_button_leads_to_its_route_with_the_asked_page(
@@ -189,7 +189,7 @@ async def test_each_sign_in_button_leads_to_its_route_with_the_asked_page(
             ui.label(f"Signing in for {next}")
 
         await browser.open("/?next=/jobs")
-        await browser.should_not_see("No Authentication Configured")
+        await browser.should_not_see("No authentication configured")
         (label,) = browser.find(button).elements
         clickable = next(e for e in label.ancestors() if isinstance(e, ui.button))
         UserInteraction(browser, {clickable}, button).click()
@@ -204,6 +204,6 @@ async def test_a_refused_account_and_missing_sign_in_settings_are_both_shown(
     sign_in_settings({})
     async with user_simulation(root=login_page) as browser:
         await browser.open("/?error=account_rejected")
-        await browser.should_see("Account Not Approved")
-        await browser.should_see("No Authentication Configured")
+        await browser.should_see("Account not approved")
+        await browser.should_see("No authentication configured")
         await browser.should_not_see("Continue with")

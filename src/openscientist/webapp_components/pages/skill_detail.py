@@ -56,7 +56,7 @@ async def skill_detail_page(category: str, slug: str) -> None:
                         render_not_found_state(
                             title="Skill not found",
                             message=f"The skill '{category}/{slug}' does not exist or has been disabled.",
-                            back_label="Back to Skills",
+                            back_label="Back to skills",
                             back_url="/skills",
                         )
                     return
@@ -142,7 +142,7 @@ async def skill_detail_page(category: str, slug: str) -> None:
                     # Back button
                     with ui.row().classes("w-full justify-start mt-4"):
                         ui.button(
-                            "Back to Skills",
+                            "Back to skills",
                             on_click=lambda: ui.navigate.to("/skills"),
                             icon="arrow_back",
                         ).props("flat color=primary")
@@ -154,7 +154,7 @@ async def skill_detail_page(category: str, slug: str) -> None:
                 render_error_state(
                     title="Failed to load skill",
                     message="An unexpected error occurred. Please try again.",
-                    back_label="Back to Skills",
+                    back_label="Back to skills",
                     back_url="/skills",
                 )
 

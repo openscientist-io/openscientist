@@ -110,11 +110,11 @@ async def test_totals_badges_cover_every_priced_bucket(test_engine: AsyncEngine)
     )
 
     assert dict((label, value) for label, value, _color in badges) == {
-        "Total Cost": "$43.5000",
-        "Input Tokens": "500,001",
-        "Output Tokens": "100,002",
-        "Cache Read": "2,000,003",
-        "Cache Write": "200,004",
+        "Total cost": "$43.5000",
+        "Input tokens": "500,001",
+        "Output tokens": "100,002",
+        "Cache read": "2,000,003",
+        "Cache write": "200,004",
         "Reasoning": "45",
     }
 
@@ -284,7 +284,7 @@ async def test_project_section_shows_the_enforcement_figures_and_verdict(
         labels = await _render_panel_labels(_fake_provider(total=500.0, recent=50.0))
         assert "$500.00" in labels
         assert "$50.00" in labels
-        assert "Budget Limit Reached" in labels
+        assert "Budget limit reached" in labels
         assert any("Project monthly spend limit of $100.00" in label for label in labels)
         assert "Provider: Fake" in labels
     finally:
@@ -308,9 +308,9 @@ async def test_project_section_shows_the_24h_warning_card(test_engine: AsyncEngi
             test_engine, max_project_spend_24h_usd=100.0, warn_project_spend_24h_usd=40.0
         )
         labels = await _render_panel_labels(_fake_provider(total=60.0, recent=50.0))
-        assert "Budget Warning" in labels
+        assert "Budget warning" in labels
         assert any("warning threshold $40.00" in label for label in labels)
-        assert "Budget Limit Reached" not in labels
+        assert "Budget limit reached" not in labels
     finally:
         budget._billed = None
         await reset_admin_settings_row(test_engine)
@@ -331,8 +331,8 @@ async def test_project_section_counts_the_ledger_when_the_billing_reports_none(
         await set_admin_settings_row(test_engine)
         labels = await _render_panel_labels(_fake_provider(total=None, recent=None))
         assert "$10.00" in labels
-        assert "Budget Limit Reached" not in labels
-        assert "Budget Warning" not in labels
+        assert "Budget limit reached" not in labels
+        assert "Budget warning" not in labels
     finally:
         budget._billed = None
         await reset_admin_settings_row(test_engine)

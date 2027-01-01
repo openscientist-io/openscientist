@@ -82,7 +82,7 @@ def _render_ntfy_test_button(ntfy_topic: str) -> None:
     async def send_test() -> None:
         success = await send_notification(
             topic=ntfy_topic,
-            title="OpenScientist Test",
+            title="OpenScientist test",
             message="Test notification - if you see this, it works!",
             tags=["white_check_mark"],
         )
@@ -92,7 +92,7 @@ def _render_ntfy_test_button(ntfy_topic: str) -> None:
         )
 
     ui.button(
-        "Send Test Notification",
+        "Send test notification",
         on_click=send_test,
         icon="notifications_active",
     ).props("color=primary")
@@ -164,7 +164,7 @@ def render_notifications_dialog(job_id: str, user_id: str | None = None) -> ui.d
     """Create and return a notifications dialog for a job."""
     with ui.dialog() as dialog, ui.card().classes("w-[500px]"):
         with ui.row().classes("items-center gap-2 mb-4"):
-            render_dialog_title(dialog, "Push Notifications").classes("text-h6")
+            render_dialog_title(dialog, "Push notifications").classes("text-h6")
             if job_id and job_id != "notifications" and len(job_id) > 10:
                 render_job_id_badge(job_id)
 

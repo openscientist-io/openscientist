@@ -33,7 +33,7 @@ async def test_public_switch_explains_dataset_restriction(
 
     async with user_simulation(root=root) as browser:
         await browser.open("/")
-        await browser.should_see("Share Job", retries=50)
+        await browser.should_see("Share job", retries=50)
         public_switch = browser.find(ui.switch).elements.pop()
         assert public_switch.enabled == (access != "picked" or not holds_dataset)
         if access == "picked" and holds_dataset:
@@ -63,7 +63,7 @@ async def test_lookup_explains_missing_datasets(
     async with user_simulation(root=root) as browser:
         browser.http_client.cookies.set("session_token", token)
         await browser.open("/")
-        await browser.should_see("Share Job", retries=50)
+        await browser.should_see("Share job", retries=50)
         browser.find(kind=ui.input, content="Email").type(email)
         browser.find(kind=ui.button, content="Add").click()
         await browser.should_see("Mouse liver atlas", retries=50)

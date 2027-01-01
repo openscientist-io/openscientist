@@ -64,7 +64,7 @@ async def test_every_entry_but_logout_is_a_link() -> None:
         assert [(e.text, e.props.get("href"), e.props.get("target")) for e in entries] == [
             ("Skills", "/skills", None),
             ("Datasets", "/datasets", None),
-            ("API Keys", "/api-keys", None),
+            ("API keys", "/api-keys", None),
             ("Settings", "/settings", None),
             ("Docs", OPENSCIENTIST_DOCS_URL, "_blank"),
             ("Logout", None, None),

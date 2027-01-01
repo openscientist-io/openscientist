@@ -23,7 +23,7 @@ def _build_navigation_items(
         [
             ("Skills", "school", "/skills", active_page == "skills"),
             ("Datasets", "dataset", "/datasets", active_page == "datasets"),
-            ("API Keys", "vpn_key", "/api-keys", active_page == "api-keys"),
+            ("API keys", "vpn_key", "/api-keys", active_page == "api-keys"),
             ("Settings", "settings", "/settings", active_page == "settings"),
             ("Docs", "description", OPENSCIENTIST_DOCS_URL, active_page == "docs"),
         ]

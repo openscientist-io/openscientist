@@ -66,7 +66,7 @@ def _render_job_not_found() -> None:
     render_not_found_state(
         title="Job not found",
         message="It does not exist or you have no access to it.",
-        back_label="Back to Jobs",
+        back_label="Back to jobs",
         back_url="/jobs",
     )
 
@@ -224,7 +224,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
 
 def _render_cancelled_notice(job_info: JobInfo) -> None:
     render_alert_banner(
-        title="Job Cancelled",
+        title="Job cancelled",
         message=job_info.cancellation_reason or "No reason provided",
         severity="warning",
     )
@@ -270,7 +270,7 @@ async def _render_job_tabs(context: _JobDetailContext) -> None:
     report_tooltip = _report_tab_tooltip(context.job_info.status)
     chat_tooltip = _chat_tab_tooltip(context.job_info.status)
     with ui.tabs().classes("w-full") as tabs:
-        timeline_tab = ui.tab("Research Log")
+        timeline_tab = ui.tab("Research log")
         report_tab = ui.tab("Report")
         if report_tooltip is not None:
             report_tab.props("disable").classes("os-tab-disabled")

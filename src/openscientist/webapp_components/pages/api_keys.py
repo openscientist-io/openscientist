@@ -1,4 +1,4 @@
-"""API Keys management page."""
+"""API keys management page."""
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -91,7 +91,7 @@ def _api_key_columns(is_admin: bool) -> list[dict[str, Any]]:
             },
             {
                 "name": "last_used_at",
-                "label": "Last Used",
+                "label": "Last used",
                 "field": "last_used_at",
                 "align": "left",
                 **shown_from("tablet"),
@@ -323,7 +323,7 @@ def _add_status_slot(table: ui.table) -> None:
 async def _show_key_created_dialog(full_key: str) -> None:
     """Show one-time dialog containing newly generated API key."""
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg"):
-        render_dialog_title(dialog, "API Key Created").classes("text-lg font-bold mb-2")
+        render_dialog_title(dialog, "API key created").classes("text-lg font-bold mb-2")
         with ui.row().classes("w-full bg-amber-100 border-l-4 border-amber-500 p-3 mb-4"):
             ui.icon("warning", color="amber-700").classes("mr-2")
             ui.label("Copy this key now. You won't be able to see it again!").classes(
@@ -436,10 +436,10 @@ def _make_create_key_handler(
 def _create_key_dialog(user_id: str, load_keys: Callable[[], Awaitable[None]]) -> ui.dialog:
     """The closed dialog naming and creating an API key."""
     with ui.dialog() as dialog, ui.card().classes("w-96"):
-        render_dialog_title(dialog, "Create API Key").classes("text-lg font-bold")
+        render_dialog_title(dialog, "Create API key").classes("text-lg font-bold")
         key_name_input = (
             ui.input(
-                label="Key Name",
+                label="Key name",
                 placeholder="e.g., my-script, ci-pipeline",
                 validation={
                     "Required": lambda value: bool(value and value.strip()),
@@ -466,8 +466,8 @@ def _create_key_dialog(user_id: str, load_keys: Callable[[], Awaitable[None]]) -
 @ui.page("/api-keys")
 @require_auth
 async def api_keys_page() -> None:
-    """API Keys management page."""
-    ui.page_title("API Keys - OpenScientist")
+    """API keys management page."""
+    ui.page_title("API keys - OpenScientist")
     is_admin = is_current_user_admin()
     render_navigator(active_page="api-keys")
 
@@ -481,7 +481,7 @@ async def api_keys_page() -> None:
         with ui.row().classes("w-full items-center gap-2 text-sm text-gray-600"):
             ui.icon("info", size="sm").classes("text-blue-500")
             ui.markdown(
-                "See the [API Reference](/docs#api-reference) for endpoint documentation, "
+                "See the [API reference](/docs#api-reference) for endpoint documentation, "
                 "or try the interactive [Swagger UI](/api-docs) and [ReDoc](/api-redoc)."
             ).classes("m-0")
 

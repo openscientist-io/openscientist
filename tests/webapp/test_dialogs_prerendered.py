@@ -116,7 +116,7 @@ async def _fire_click(button: ui.button, client: Client, monkeypatch: pytest.Mon
 
 
 def _owned_table(client: Client) -> ui.table:
-    """The My Jobs table, which is the one without an Owner column."""
+    """The My jobs table, which is the one without an Owner column."""
     for table in (e for e in client.elements.values() if isinstance(e, ui.table)):
         if not any(column["name"] == "owner" for column in table.columns):
             return table
@@ -215,8 +215,8 @@ async def test_the_jobs_list_share_dialog_opens_with_its_share_list(
 
     assert len(snaps) == 1, f"expected one opened dialog, saw {len(snaps)}"
     snap = snaps[0]
-    assert "Share Job" in snap.labels
-    assert "Add New Share" in snap.labels
+    assert "Share job" in snap.labels
+    assert "Add new share" in snap.labels
     assert [(row["name"], row["email"], row["permission"]) for row in snap.rows] == [
         (dialog_world["holder_name"], dialog_world["holder_email"], "view")
     ]
@@ -271,7 +271,7 @@ async def test_the_job_detail_share_dialog_opens_with_its_empty_state(
 
     assert len(snaps) == 1, f"expected one opened dialog, saw {len(snaps)}"
     snap = snaps[0]
-    assert "Share Job" in snap.labels
+    assert "Share job" in snap.labels
     assert "No shares yet" in snap.labels
     assert snap.switches == [False]
 

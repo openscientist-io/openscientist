@@ -169,7 +169,7 @@ def _render_access_lost() -> None:
     """The page body once the caller can no longer view the job."""
     with ui.column().classes("w-full items-center mt-16 gap-4"):
         render_page_title("Access to this job has been revoked.", visible=True)
-        ui.button("Back to Jobs", on_click=lambda: ui.navigate.to("/jobs"))
+        ui.button("Back to jobs", on_click=lambda: ui.navigate.to("/jobs"))
 
 
 @dataclass

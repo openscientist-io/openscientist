@@ -66,7 +66,7 @@ async def _open_dialog(browser: Browser, token: str) -> ui.switch:
     browser.http_client.cookies.set("session_token", token)
     await browser.open("/")
     browser.find("Open share dialog").click()
-    await browser.should_see("Share Job", retries=50)
+    await browser.should_see("Share job", retries=50)
     (dialog,) = browser.find(kind=ui.dialog).elements
     for _ in range(100):
         if dialog.value:

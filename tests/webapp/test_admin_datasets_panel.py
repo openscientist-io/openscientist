@@ -176,7 +176,7 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
         await browser.open("/")
         await browser.should_see(kind=ui.button, marker="open-register", retries=50)
         browser.find(kind=ui.button, marker="open-register").click()
-        await browser.should_see("Register Dataset", retries=50)
+        await browser.should_see("Register dataset", retries=50)
         directory = await _measured_directory(browser, source)
         assert (directory["size"], directory["files"]) == ("4.0 MB", 7)
         browser.find(kind=ui.table, marker="dataset-directories").trigger(
@@ -194,7 +194,7 @@ async def test_an_admin_registers_a_directory_and_deletes_the_dataset(
 
         tick(browser, "datasets", row)
         browser.find(marker="delete-dataset").click()
-        await browser.should_see("Delete Dataset", retries=50)
+        await browser.should_see("Delete dataset", retries=50)
         delete_button = browser.find(kind=ui.button, content="Delete dataset").elements.pop()
         assert not delete_button.enabled
         browser.find(f"Type {slug} to confirm").type(slug)
@@ -494,7 +494,7 @@ async def test_an_admin_adds_a_free_directory_as_the_next_version(
         row = await _row_of(browser, registered.slug)
         tick(browser, "datasets", row)
         browser.find(marker="add-version").click()
-        await browser.should_see(f"New Version of {registered.name}", retries=50)
+        await browser.should_see(f"New version of {registered.name}", retries=50)
         browser.find(kind=ui.button, content="Add version").click()
         await browser.should_see("Pick a directory", retries=50)
         directory = await _measured_directory(browser, source)
@@ -545,7 +545,7 @@ async def test_registering_refuses_a_missing_directory_and_a_bad_path_name(
 ) -> None:
     async with _panel(admin) as browser:
         browser.find(kind=ui.button, marker="open-register").click()
-        await browser.should_see("Register Dataset", retries=50)
+        await browser.should_see("Register dataset", retries=50)
         browser.find(marker="register-dataset").click()
         await browser.should_see("Pick a directory", retries=50)
         directory = await _measured_directory(browser, source)
@@ -590,7 +590,7 @@ async def test_no_dialog_opens_without_a_readable_dataset_source(
     async with _panel(admin) as browser:
         browser.find(kind=ui.button, marker="open-register").click()
         await browser.should_see(told, retries=50)
-        await browser.should_not_see("Register Dataset")
+        await browser.should_not_see("Register dataset")
 
 
 @pytest.mark.asyncio
@@ -792,7 +792,7 @@ async def _catalog_rows(
 
 async def _open_catalog(browser: SimulatedBrowser) -> None:
     browser.find(kind=ui.button, marker="catalog").click()
-    await browser.should_see("Dataset Catalog", retries=50)
+    await browser.should_see("Dataset catalog", retries=50)
 
 
 async def _downloads_of(key: str) -> list[DatasetDownload]:

@@ -129,7 +129,7 @@ def _card(client: Client) -> ui.card:
             if not isinstance(element, ui.card):
                 continue
             labels = [d.text for d in element.descendants() if isinstance(d, ui.label)]
-            if "Research Question" in labels:
+            if "Research question" in labels:
                 return element
     raise AssertionError("no research question card on the page")
 
@@ -174,7 +174,7 @@ async def test_the_consensus_block_sits_in_the_card_below_the_prompt(
     title = _title_row(card)
 
     consensus_labels = [
-        d for d in card.descendants() if isinstance(d, ui.label) and d.text == "Consensus Answer"
+        d for d in card.descendants() if isinstance(d, ui.label) and d.text == "Consensus answer"
     ]
     assert len(consensus_labels) == 1
     assert consensus_labels[0] not in title.default_slot.children
@@ -206,7 +206,7 @@ async def test_the_prompt_body_spans_the_card_at_every_width(
     fragment = (
         f'<div id="card" class="{" ".join(card.classes)}">'
         f'<div id="title" class="{" ".join(title.classes)}">'
-        f'<div id="label" class="{" ".join(label.classes)}">Research Question</div>'
+        f'<div id="label" class="{" ".join(label.classes)}">Research question</div>'
         f'<div id="buttons" class="{" ".join(buttons.classes)}">'
         + "".join(
             _BUTTON_PLACEHOLDER for c in buttons.default_slot.children if isinstance(c, ui.button)

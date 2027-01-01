@@ -96,10 +96,10 @@ def _render_report_actions(context: _JobDetailContext) -> None:
                 icon="picture_as_pdf",
             ).props("color=primary")
         else:
-            ui.button("PDF Unavailable", icon="picture_as_pdf").props("color=grey outline disabled")
+            ui.button("PDF unavailable", icon="picture_as_pdf").props("color=grey outline disabled")
 
         ui.button(
-            "Download All Artifacts",
+            "Download all artifacts",
             on_click=lambda: _download_artifacts_zip(context.job_id),
             icon="folder_zip",
         ).props("color=accent outline")
@@ -110,7 +110,7 @@ def _render_report_actions(context: _JobDetailContext) -> None:
 
 def _render_regenerate_button(context: _JobDetailContext) -> None:
     with ui.button(
-        "Regenerate Report",
+        "Regenerate report",
         on_click=lambda: _confirm_regenerate_report(context),
         icon="refresh",
     ).props("color=warning outline"):
@@ -236,7 +236,7 @@ def _render_report_problem(context: _JobDetailContext, *, title: str, reason: st
     render_alert_banner(
         title=title,
         message=(
-            f"{reason} The findings are still in the Research Log tab. "
+            f"{reason} The findings are still in the Research log tab. "
             f"{_regeneration_step(context)}"
         ),
         severity="error",

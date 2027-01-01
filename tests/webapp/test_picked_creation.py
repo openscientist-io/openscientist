@@ -58,7 +58,7 @@ async def test_new_job_submits_picked_datasets(
                 if revoke:
                     async with get_admin_session() as session:
                         await revoke_dataset(session, dataset_id, visitors.reader_id)
-                browser.find(kind=ui.button, content="Start Discovery").click()
+                browser.find(kind=ui.button, content="Start discovery").click()
                 await browser.should_see(
                     "You no longer have access to Mouse liver atlas"
                     if revoke
@@ -89,12 +89,12 @@ async def test_picker_pick_shown_clear_and_cancel(visitors: _Visitors) -> None:
         browser.find(kind=ui.button, content="Add datasets").click()
         [row] = await _rows_once(browser, "dataset-picker", lambda rows: len(rows) == 1)
         browser.find(kind=ui.button, content="Pick all shown").click()
-        await browser.should_see("Add Datasets")
+        await browser.should_see(kind=ui.label, content="Add datasets")
         browser.find(kind=ui.button, content="Done").click()
         await browser.should_see("1 dataset picked")
         assert list(selected) == [row["id"]]
         browser.find(kind=ui.button, content="Change datasets").click()
-        await browser.should_see("Add Datasets")
+        await browser.should_see(kind=ui.label, content="Add datasets")
         browser.find(kind=ui.switch, content="Picked only").click()
         await _rows_once(browser, "dataset-picker", lambda rows: len(rows) == 1)
         browser.find(kind=ui.button, content="Clear").click()

@@ -212,7 +212,7 @@ async def test_a_key_created_from_the_dialog_is_shown_once_and_listed(
         await browser.open("/")
         await browser.should_see(kind=ui.table, retries=50)
         browser.find(marker="open-create-key").click()
-        [name] = browser.find(kind=ui.input, content="Key Name").elements
+        [name] = browser.find(kind=ui.input, content="Key name").elements
         dialog = next(e for e in name.ancestors() if isinstance(e, ui.dialog))
         assert dialog.value
 
@@ -222,9 +222,9 @@ async def test_a_key_created_from_the_dialog_is_shown_once_and_listed(
 
         name.set_value("ci-pipeline")
         browser.find(marker="create-key").click()
-        await browser.should_see("API Key Created", retries=50)
+        await browser.should_see("API key created", retries=50)
         assert not dialog.value
-        [created] = browser.find("API Key Created").elements
+        [created] = browser.find("API key created").elements
         # A dialog inside a closed one never shows.
         assert dialog not in created.ancestors()
         [table] = browser.find(ui.table).elements
@@ -244,7 +244,7 @@ async def test_the_create_dialog_always_opens_empty_and_without_an_error(
         await browser.should_see(kind=ui.table, retries=50)
         opener = browser.find(marker="open-create-key")
         opener.click()
-        [name] = browser.find(kind=ui.input, content="Key Name").elements
+        [name] = browser.find(kind=ui.input, content="Key name").elements
         dialog = next(e for e in name.ancestors() if isinstance(e, ui.dialog))
         create = browser.find(marker="create-key")
 
@@ -269,7 +269,7 @@ async def test_the_create_dialog_always_opens_empty_and_without_an_error(
 
         name.set_value("ci-pipeline")
         create.click()
-        await browser.should_see("API Key Created", retries=50)
+        await browser.should_see("API key created", retries=50)
         assert not dialog.value
         assert reopened() == (True, "", None)
 

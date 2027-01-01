@@ -221,5 +221,5 @@ def render_research_question(research_question: str) -> None:
             ).mark("prompt-question")
         if len(research_question) > _COLLAPSE_CHARS:
             body.classes(add=_COLLAPSED_CLASSES)
-            more = ui.button("Show more").props("flat dense no-caps color=primary")
+            more = ui.button("Show more").props("flat dense color=primary")
             more.on_click(lambda: _toggle_collapsed(body, more))

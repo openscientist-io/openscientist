@@ -417,7 +417,7 @@ async def test_a_signout_before_the_deferred_containers_render_renders_nothing(
 def _token_dialog(client: Client) -> tuple[ui.input, ui.button, ui.dialog]:
     """The label field, the Create button and the dialog holding both."""
     page = list(client.layout.descendants())
-    label = next(e for e in page if isinstance(e, ui.input) and e.label == "Reviewer Label")
+    label = next(e for e in page if isinstance(e, ui.input) and e.label == "Reviewer label")
     create = next(e for e in page if isinstance(e, ui.button) and e.text == "Create")
     return label, create, next(e for e in create.ancestors() if isinstance(e, ui.dialog))
 
@@ -535,7 +535,7 @@ async def test_the_token_dialog_always_opens_empty_and_without_an_error(
 
         label.set_value("Reviewer 1")
         create.click()
-        await browser.should_see("Review Token Created", retries=50)
+        await browser.should_see("Review token created", retries=50)
         assert not dialog.value
         assert reopened() == (True, "", None)
 

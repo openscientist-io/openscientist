@@ -192,11 +192,11 @@ async def _render_db_cost_section(access: AdminAccess) -> None:
     # reads as nonsense: cached reads usually dominate an agentic run.
     render_stat_badges(
         [
-            ("Total Cost", f"${cost:.4f}", "green"),
-            ("Input Tokens", f"{total_input:,}", "blue"),
-            ("Output Tokens", f"{total_output:,}", "orange"),
-            ("Cache Read", f"{total_cache_read:,}", "purple"),
-            ("Cache Write", f"{total_cache_write:,}", "teal"),
+            ("Total cost", f"${cost:.4f}", "green"),
+            ("Input tokens", f"{total_input:,}", "blue"),
+            ("Output tokens", f"{total_output:,}", "orange"),
+            ("Cache read", f"{total_cache_read:,}", "purple"),
+            ("Cache write", f"{total_cache_write:,}", "teal"),
             ("Reasoning", f"{total_reasoning:,}", "pink"),
         ]
     )
@@ -261,7 +261,7 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
         spenders = await count_rows(session, _expenditure_by_user())
     if not spenders:
         return
-    ui.label("Lifetime Expenditure by User").classes("text-h6")
+    ui.label("Lifetime expenditure by user").classes("text-h6")
     expenditure = PagedTable(
         _expenditure_page,
         columns=[
@@ -286,7 +286,7 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
 async def _render_project_budget_section() -> None:
     """The project spend and the verdict the budget enforcement acts on."""
     with ui.card().classes("w-full os-density-card"):
-        ui.label("Project Budget").classes("text-h6 mb-2")
+        ui.label("Project budget").classes("text-h6 mb-2")
 
         try:
             provider = get_provider()
@@ -300,16 +300,16 @@ async def _render_project_budget_section() -> None:
                 # This calendar month
                 with ui.card().classes("flex-1 min-w-40 os-density-card"):
                     ui.label(f"${spend.month:.2f}").classes("text-2xl text-primary")
-                    ui.label("This Month (UTC)").classes("text-subtitle2 text-grey")
+                    ui.label("This month (UTC)").classes("text-subtitle2 text-grey")
 
                 # Last 24h
                 with ui.card().classes("flex-1 min-w-40 os-density-card"):
                     ui.label(f"${spend.last_24h:.2f}").classes("text-2xl")
-                    ui.label("Last 24 Hours").classes("text-subtitle2 text-grey")
+                    ui.label("Last 24 hours").classes("text-subtitle2 text-grey")
 
             # Provider info
             with ui.card().classes("w-full bg-gray-50 os-density-card"):
-                ui.label("Provider Information").classes("text-subtitle2 font-bold mb-2")
+                ui.label("Provider information").classes("text-subtitle2 font-bold mb-2")
                 provider_name = (
                     spend.billed.provider_name
                     if spend.billed is not None
@@ -321,7 +321,7 @@ async def _render_project_budget_section() -> None:
 
             if not verdict.ok:
                 render_alert_banner(
-                    "Budget Limit Reached",
+                    "Budget limit reached",
                     verdict.message or "A budget limit is reached",
                     inset=False,
                 )
@@ -331,7 +331,7 @@ async def _render_project_budget_section() -> None:
                 admin.max_project_spend_24h_usd,
             ):
                 render_alert_banner(
-                    "Budget Warning",
+                    "Budget warning",
                     f"Last 24 h spend ${spend.last_24h:.2f} is at or above the "
                     f"warning threshold ${admin.warn_project_spend_24h_usd:.2f}",
                     severity="warning",
@@ -341,7 +341,7 @@ async def _render_project_budget_section() -> None:
         except Exception as e:
             logger.warning("Cost tracking unavailable: %s", e)
             with ui.card().classes("w-full bg-yellow-50 border border-yellow-300 p-4"):
-                ui.label("Cost Tracking Unavailable").classes(
+                ui.label("Cost tracking unavailable").classes(
                     "text-subtitle2 font-bold text-yellow-800 mb-2"
                 )
                 ui.label("Check provider configuration in .env").classes("text-sm text-gray-600")

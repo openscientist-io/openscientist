@@ -166,7 +166,7 @@ def test_the_table_fits_the_viewport_and_the_question_wraps(page_width: int) -> 
             "Created",
         }
         assert not hidden_labels & headers, "the hidden columns are gone at a phone width"
-        assert {"Research Question", "Status"} <= headers
+        assert {"Research question", "Status"} <= headers
     else:
         assert headers == {c["label"] for c in _OWNED_COLUMNS}, "every column stays at 1440"
 

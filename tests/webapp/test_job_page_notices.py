@@ -74,7 +74,7 @@ async def test_a_cancelled_job_tells_why(
     labels_of: LabelsOf, reason: str | None, shown: str
 ) -> None:
     labels = await labels_of(status="cancelled", cancellation_reason=reason)
-    assert "Job Cancelled" in labels
+    assert "Job cancelled" in labels
     assert shown in labels
 
 
@@ -146,7 +146,7 @@ async def test_an_internal_error_does_not_blame_the_data_files(
     labels_of: LabelsOf, error: str
 ) -> None:
     labels = await labels_of(status="failed", error_message=error)
-    assert "Unexpected Error" in labels
+    assert "Unexpected error" in labels
     assert not [text for text in labels if "data files" in text]
 
 
@@ -181,7 +181,7 @@ async def test_the_file_an_error_was_raised_in_does_not_choose_the_card(
     labels_of: LabelsOf, frame: str
 ) -> None:
     labels = await labels_of(status="failed", error_message=f"KeyError: 'x' (raised in {frame})")
-    assert "Unexpected Error" in labels
+    assert "Unexpected error" in labels
 
 
 @pytest.mark.asyncio
@@ -190,7 +190,7 @@ async def test_an_unexpected_error_suggests_a_new_job_without_requiring_the_admi
 ) -> None:
     labels = await labels_of(status="failed", error_message="Agent container exited with code 1")
     steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
-    assert "Unexpected Error" in labels
+    assert "Unexpected error" in labels
     assert steps == [
         _NEW_JOB,
         "If the problem persists, contact your administrator with the error details below",
@@ -215,7 +215,7 @@ async def test_a_server_fault_asks_for_the_administrator_before_a_new_job(
 ) -> None:
     labels = await labels_of(status="failed", error_message=error)
     steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
-    assert "Server Error" in labels
+    assert "Server error" in labels
     assert steps == [
         "Contact your administrator with the error details below",
         f"{_NEW_JOB} once this is fixed",
@@ -235,7 +235,7 @@ async def test_a_provider_error_does_not_send_the_owner_to_the_admin_billing_tab
     labels_of: LabelsOf,
 ) -> None:
     labels = await labels_of(status="failed", error_message="Billing is disabled")
-    assert "Cloud Provider Error" in labels
+    assert "Cloud provider error" in labels
     assert not [text for text in labels if "billing page" in text.lower()]
 
 
@@ -251,7 +251,7 @@ async def test_a_provider_error_does_not_send_the_owner_to_the_admin_billing_tab
 )
 async def test_a_rejected_api_key_asks_for_new_credentials(labels_of: LabelsOf, error: str) -> None:
     labels = await labels_of(status="failed", error_message=error)
-    assert "Cloud Provider Error" in labels
+    assert "Cloud provider error" in labels
     assert "Contact your administrator to update the API credentials" in labels
     assert _NEEDS_ADMIN in labels
 
@@ -268,7 +268,7 @@ async def test_a_rejected_api_key_asks_for_new_credentials(labels_of: LabelsOf, 
 )
 async def test_a_reached_rate_limit_asks_to_wait(labels_of: LabelsOf, error: str) -> None:
     labels = await labels_of(status="failed", error_message=error)
-    assert "Cloud Provider Error" in labels
+    assert "Cloud provider error" in labels
     assert f"Wait a few minutes, then {_NEW_JOB[0].lower()}{_NEW_JOB[1:]}" in labels
     assert _NEEDS_ADMIN not in labels
 
@@ -282,25 +282,25 @@ async def test_a_reached_rate_limit_asks_to_wait(labels_of: LabelsOf, error: str
             '{"type":"error","error":{"type":"invalid_request_error",'
             '"message":"Your credit balance is too low. Please go to Plans & Billing."}}',
             "invalid_request_error: Your credit balance is too low. Please go to Plans & Billing.",
-            "Cloud Provider Error",
+            "Cloud provider error",
         ),
         (
             404,
             '{"type":"error","error":{"type":"not_found_error","message":"model: unknown-1"}}',
             "not_found_error: model: unknown-1",
-            "Configuration Error",
+            "Configuration error",
         ),
         (
             500,
             '{"error":{"message":"Internal server error"}} Try again later.',
             "Internal server error",
-            "Runtime Error",
+            "Runtime error",
         ),
         (
             400,
             '{"error":{"type":"invalid_request_error","message":"The JSON schema is invalid"}}',
             "invalid_request_error: The JSON schema is invalid",
-            "Unexpected Error",
+            "Unexpected error",
         ),
     ],
 )
@@ -395,7 +395,7 @@ async def test_a_job_too_long_for_its_model_does_not_ask_to_repeat_it(
 ) -> None:
     labels = await labels_of(status="failed", error_message=error)
     steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
-    assert "Job Too Long for the Model" in labels
+    assert "Job too long for the model" in labels
     assert steps == [
         "Start a new job with a simpler question or fewer iterations",
         "If the problem persists, contact your administrator about a model with a larger "
@@ -407,7 +407,7 @@ async def test_a_job_too_long_for_its_model_does_not_ask_to_repeat_it(
 @pytest.mark.asyncio
 async def test_a_job_out_of_time_does_not_ask_to_repeat_it(labels_of: LabelsOf) -> None:
     labels = await labels_of(status="failed", error_message=f"{AGENT_TIMEOUT_PREFIX} 6.0 hours")
-    assert "Job Timed Out" in labels
+    assert "Job timed out" in labels
     assert "The job ran longer than its time limit." in labels
     assert "Start a new job with a simpler question or fewer iterations" in labels
     assert "Contact your administrator about a longer time limit" in labels
@@ -420,5 +420,5 @@ async def test_a_connection_out_of_time_still_asks_to_repeat_the_job(labels_of: 
     labels = await labels_of(
         status="failed", error_message="Iteration 1 failed: Connection timed out"
     )
-    assert "Runtime Error" in labels
+    assert "Runtime error" in labels
     assert _NEW_JOB in labels

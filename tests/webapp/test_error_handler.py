@@ -245,7 +245,7 @@ class TestGetUserFriendlyError:
         """Test handling of empty error."""
         result = get_user_friendly_error("")
         assert result["category"] == CATEGORY_UNKNOWN
-        assert result["title"] == "Unknown Error"
+        assert result["title"] == "Unknown error"
         assert result["contact_admin"] is True
 
     def test_configuration_error_workflow(self):
@@ -254,7 +254,7 @@ class TestGetUserFriendlyError:
         result = get_user_friendly_error(raw_error)
 
         assert result["category"] == CATEGORY_CONFIGURATION
-        assert result["title"] == "Configuration Error"
+        assert result["title"] == "Configuration error"
         assert "configuration" in result["message"].lower()
         assert len(result["steps"]) > 0
         assert result["contact_admin"] is True
@@ -266,7 +266,7 @@ class TestGetUserFriendlyError:
         result = get_user_friendly_error(raw_error)
 
         assert result["category"] == CATEGORY_PROVIDER
-        assert result["title"] == "Cloud Provider Error"
+        assert result["title"] == "Cloud provider error"
         assert "provider" in result["message"].lower()
         assert len(result["steps"]) > 0
         assert result["contact_admin"] is True
@@ -277,7 +277,7 @@ class TestGetUserFriendlyError:
         result = get_user_friendly_error(raw_error)
 
         assert result["category"] == CATEGORY_RUNTIME
-        assert result["title"] == "Runtime Error"
+        assert result["title"] == "Runtime error"
         assert "execution" in result["message"].lower() or "runtime" in result["message"].lower()
         assert len(result["steps"]) > 0
         assert result["contact_admin"] is False
@@ -288,7 +288,7 @@ class TestGetUserFriendlyError:
         result = get_user_friendly_error(raw_error)
 
         assert result["category"] == CATEGORY_UNKNOWN
-        assert result["title"] == "Unexpected Error"
+        assert result["title"] == "Unexpected error"
         assert len(result["steps"]) > 0
         assert result["contact_admin"] is False
 

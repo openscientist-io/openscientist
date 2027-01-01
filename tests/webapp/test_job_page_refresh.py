@@ -723,8 +723,8 @@ async def test_a_new_plot_file_rerenders_the_open_cards_visualizations(
     assert job_manager is not None
     plot_dir = job_manager.jobs_dir / job["job_id"] / "provenance"
     plot_dir.mkdir(parents=True)
-    (plot_dir / "iter_1_plot.png").write_bytes(b"\x89PNG")
-    (plot_dir / "iter_1_plot.json").write_text(
+    (plot_dir / "pca_of_RNA.png").write_bytes(b"\x89PNG")
+    (plot_dir / "pca_of_RNA.json").write_text(
         json.dumps({"iteration": 1, "description": "The runs", "code": "import numpy"})
     )
 
@@ -733,6 +733,7 @@ async def test_a_new_plot_file_rerenders_the_open_cards_visualizations(
     assert card1.value is True
     assert _shown_actions(card1) == shown1
     assert _section_label(card1, "Visualizations") == "Visualizations (1)"
+    assert "Pca of RNA" in _body_text(card1)
     assert "The runs" in _body_text(card1)
     assert _stats_badge_ids(client) == stats_ids, "the stats card was refreshed for a plot"
 

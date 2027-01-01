@@ -54,7 +54,7 @@ _SKILL_COLUMNS: list[dict[str, str]] = [
     },
     {
         "name": "last_synced",
-        "label": "Last Synced",
+        "label": "Last synced",
         "field": "last_synced",
         "align": "left",
         **shown_from("laptop"),

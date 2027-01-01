@@ -1,4 +1,4 @@
-"""Research Log tab: stats badges, timeline content and polling."""
+"""Research log tab: stats badges, timeline content and polling."""
 
 from collections.abc import Callable
 from functools import partial
@@ -185,7 +185,7 @@ def _open_dialog(dialog: ui.dialog) -> None:
 async def _render_research_question_card(context: _JobDetailContext) -> None:
     with ui.card().classes("w-full mb-4"):
         with ui.row().classes("w-full items-center justify-between gap-2"):
-            ui.label("Research Question").classes("text-subtitle2 font-bold")
+            ui.label("Research question").classes("text-subtitle2 font-bold")
             on_share = (
                 context.share_dialog.open
                 if context.is_owner and context.share_dialog is not None
@@ -211,9 +211,7 @@ async def _render_research_question_card(context: _JobDetailContext) -> None:
             with ui.element("div").classes(
                 "mt-3 p-3 bg-emerald-50 border-l-4 border-emerald-500 rounded"
             ):
-                ui.label("Consensus Answer").classes(
-                    "text-xs font-bold text-emerald-700 uppercase tracking-wide"
-                )
+                ui.label("Consensus answer").classes("text-xs font-bold text-emerald-700")
                 ui.label(consensus).classes("text-emerald-900 mt-1")
 
 
@@ -354,7 +352,7 @@ async def _render_timeline_tab(context: _JobDetailContext) -> Callable[[], None]
     render_job_stats()
     start_queue_polling = await render_queue_panel(context)
     await _render_research_question_card(context)
-    ui.label("Investigation Timeline").classes("text-h6 font-bold mb-2")
+    ui.label("Investigation timeline").classes("text-h6 font-bold mb-2")
     timeline = _Timeline(context)
     timeline.build_initial()
 

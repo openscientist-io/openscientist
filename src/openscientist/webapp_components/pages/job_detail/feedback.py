@@ -130,7 +130,7 @@ def _render_feedback_panel(
         feedback_container,
         ui.card().classes("w-full mt-2 bg-yellow-50 border-2 border-yellow-400 p-6"),
     ):
-        ui.label(f"Iteration {completed_iter} Complete - Awaiting Your Input").classes(
+        ui.label(f"Iteration {completed_iter} complete - awaiting your input").classes(
             "text-h6 font-bold text-yellow-800"
         )
         if can_edit:
@@ -138,7 +138,7 @@ def _render_feedback_panel(
                 "Provide guidance for the next iteration, or continue without feedback."
             ).classes("text-sm text-gray-700 mb-4")
             feedback_input = ui.textarea(
-                label="Your Feedback (optional)",
+                label="Your feedback (optional)",
                 placeholder="e.g., Focus on metabolic pathways, or investigate the correlation with gene X...",
             ).classes("w-full")
 
@@ -166,12 +166,12 @@ def _render_feedback_panel(
 
             with ui.row().classes("w-full gap-2 mt-2"):
                 submit_button = ui.button(
-                    "Submit & Continue",
+                    "Submit & continue",
                     on_click=submit_feedback,
                     icon="send",
                 ).props("color=primary")
                 continue_button = ui.button(
-                    "Continue Without Feedback",
+                    "Continue without feedback",
                     on_click=submit_feedback,
                     icon="arrow_forward",
                 ).props("color=secondary outline")

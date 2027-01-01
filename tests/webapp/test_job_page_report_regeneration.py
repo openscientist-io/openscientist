@@ -107,7 +107,7 @@ async def test_an_admin_can_regenerate_a_report_that_failed(page_for: PageFor) -
     client = await page_for(
         admin=True, status="failed", failed_phase="report", error=_REPORT_FAILURE
     )
-    assert "Regenerate Report" in _texts(client)
+    assert "Regenerate report" in _texts(client)
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_regeneration_is_not_offered_without_admin_rights_or_findings(
     client = await page_for(
         admin=admin, status="failed", failed_phase=failed_phase, error=_REPORT_FAILURE
     )
-    assert "Regenerate Report" not in _texts(client)
+    assert "Regenerate report" not in _texts(client)
 
 
 @pytest.mark.asyncio
@@ -176,6 +176,6 @@ async def test_a_completed_job_without_a_report_names_a_next_step_its_reader_has
     client = await page_for(admin=admin, status="completed", owned=owned)
     texts = _texts(client)
     assert "This job has no report" in texts
-    [message] = [text for text in texts if "Research Log" in text]
+    [message] = [text for text in texts if "Research log" in text]
     assert message.endswith(next_step)
-    assert ("Regenerate Report" in texts) is admin
+    assert ("Regenerate report" in texts) is admin
