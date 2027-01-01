@@ -19,7 +19,9 @@ CATEGORY_SERVER = "server"
 CATEGORY_UNKNOWN = "unknown"
 
 _TEXT_PATTERN = r'"text"\s*:\s*"([^"]+)"'
-_ERROR_PATTERN = r'(?:API Error|Error):\s*(.+?)(?:\.|$|")'
+_SENTENCE_END_PATTERN = r"\.(?=\s|$)"
+_ERROR_PATTERN = rf'(?:API Error|Error):\s*(.+?)(?:{_SENTENCE_END_PATTERN}|(?=\n)|$|")'
+_RAISED_IN_PATTERN = r" \(raised in \S+ at \S+:\d+\)"
 _API_ERROR_BODY_PATTERN = r"(API Error: \d{3}) (?={)"
 _RESULT_PATTERN = r'"result"\s*:\s*"([^"]+)"'
 _CREDENTIALS_PATTERN = r"authentication|api[ _-]key"
@@ -29,6 +31,10 @@ _PROJECT_LIMIT_PATTERN = r"project (?:monthly|24-hour) spend limit|the project r
 _UNPRICED_MODEL_PATTERN = r"has no known price"
 _REFUSED_CALL_PATTERN = f"{_CREDENTIALS_PATTERN}|{_RATE_LIMIT_PATTERN}"
 _JOB_TIMEOUT = AGENT_TIMEOUT_PREFIX.lower()
+_TOO_LONG_PATTERN = (
+    r"prompt (?:is|was) too long|(?:room in the model's|exceeds the) context window"
+    r"|context_length_exceeded|maximum context length|available context size"
+)
 _SERVER_FAULT_PATTERN = (
     r"agent image could not be pulled|the launcher at \S+ could not be reached"
     r"|the jobs filesystem|no space left on device"
@@ -111,7 +117,7 @@ def _extract_common_indicator_error(raw_error: str) -> str | None:
     for indicator in _COMMON_ERROR_INDICATORS:
         if indicator not in lowered:
             continue
-        for sentence in raw_error.split("."):
+        for sentence in re.split(_SENTENCE_END_PATTERN, raw_error):
             if indicator in sentence.lower():
                 return sentence.strip()
     return None
@@ -167,6 +173,9 @@ def categorize_error(error_msg: str) -> str:
         Category constant (CATEGORY_*)
     """
     error_lower = error_msg.lower()
+
+    if re.search(_TOO_LONG_PATTERN, error_lower):
+        return CATEGORY_RUNTIME
 
     # Configuration errors: missing files, paths, permissions
     config_patterns = [
@@ -297,6 +306,11 @@ def _provider_steps(error_lower: str) -> list[str]:
 
 def _runtime_steps(error_lower: str) -> list[str]:
     """Get actionable steps for runtime errors."""
+    if re.search(_TOO_LONG_PATTERN, error_lower):
+        return [
+            "Start a new job with a simpler question or fewer iterations",
+            "If the problem persists, contact your administrator about a model with a larger context window",
+        ]
     if _JOB_TIMEOUT in error_lower:
         return [
             "Start a new job with a simpler question or fewer iterations",
@@ -358,17 +372,20 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
 
     # Extract the actual error message from JSON/CLI output
     error_msg = extract_error_message(raw_error)
+    # A function or file name, such as budget.py, says nothing about the kind of error
+    cause = re.sub(_RAISED_IN_PATTERN, "", raw_error)
+    cause_msg = extract_error_message(cause)
 
     # The extracted message can end before the words naming a server fault
     if re.search(_SERVER_FAULT_PATTERN, raw_error, re.IGNORECASE):
         category = CATEGORY_SERVER
     else:
-        category = categorize_error(error_msg)
-    steps = get_actionable_steps(category, error_msg)
+        category = categorize_error(cause_msg)
+    steps = get_actionable_steps(category, cause_msg)
     # The extracted message can leave out the part of an API error naming its type
-    if category == CATEGORY_UNKNOWN and re.search(_REFUSED_CALL_PATTERN, raw_error, re.IGNORECASE):
+    if category == CATEGORY_UNKNOWN and re.search(_REFUSED_CALL_PATTERN, cause, re.IGNORECASE):
         category = CATEGORY_PROVIDER
-        steps = get_actionable_steps(category, raw_error)
+        steps = get_actionable_steps(category, cause)
 
     # Generate user-friendly title and message based on category
     if category == CATEGORY_CONFIGURATION:
@@ -385,6 +402,9 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
     elif _JOB_TIMEOUT in error_msg.lower():
         title = "Job Timed Out"
         message = "The job ran longer than its time limit."
+    elif re.search(_TOO_LONG_PATTERN, error_msg, re.IGNORECASE):
+        title = "Job Too Long for the Model"
+        message = "The job gathered more text than its model can read at once."
     elif category == CATEGORY_RUNTIME:
         title = "Runtime Error"
         message = "OpenScientist encountered an error during execution. This may be temporary - try running the job again."
@@ -397,7 +417,6 @@ def get_user_friendly_error(raw_error: str) -> dict[str, Any]:
         CATEGORY_CONFIGURATION,
         CATEGORY_PROVIDER,
         CATEGORY_SERVER,
-        CATEGORY_UNKNOWN,
     ]
 
     return {

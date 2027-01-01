@@ -225,22 +225,29 @@ async def test_an_admin_marks_feedback_read_and_unread(
 ) -> None:
     feedback = await _add(db_session, test_user.id, "Please add a dark mode", 1, read=False)
 
-    assert await set_feedback_read(db_session, feedback.id, read=True, admin_id=test_admin_user.id)
+    this = UserFeedback.id == feedback.id
+    assert await set_feedback_read(db_session, this, read=True, admin_id=test_admin_user.id) == 1
     await db_session.refresh(feedback)
     assert feedback.read_at is not None
     assert feedback.read_by == test_admin_user.id
 
-    assert await set_feedback_read(db_session, feedback.id, read=False, admin_id=test_admin_user.id)
+    assert await set_feedback_read(db_session, this, read=False, admin_id=test_admin_user.id) == 1
     await db_session.refresh(feedback)
     assert feedback.read_at is None
     assert feedback.read_by is None
 
 
 @pytest.mark.asyncio
-async def test_marking_missing_feedback_reports_failure(
-    db_session: AsyncSession, test_admin_user: User
+async def test_marking_counts_only_the_messages_it_changed(
+    db_session: AsyncSession, test_user: User, test_admin_user: User
 ) -> None:
-    assert not await set_feedback_read(db_session, uuid4(), read=True, admin_id=test_admin_user.id)
+    feedback = await _add(db_session, test_user.id, "Read by another admin", 1, read=True)
+    await db_session.refresh(feedback)
+    read_at = feedback.read_at
+    chosen = UserFeedback.id.in_([feedback.id, uuid4()])
+    assert await set_feedback_read(db_session, chosen, read=True, admin_id=test_admin_user.id) == 0
+    await db_session.refresh(feedback)
+    assert feedback.read_at == read_at
 
 
 @pytest.mark.asyncio

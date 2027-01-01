@@ -108,7 +108,7 @@ async def test_agent_markdown_removes_active_html_and_preserves_markdown(
                 direct_access=False,
                 state={},
                 share_dialog=None,
-                delete_dialog=None,
+                open_delete_dialog=None,
                 notifications_dialog=ui.dialog(),
             )
             _ChatTabController(context)._render_message_bubble(message.role, message.content)

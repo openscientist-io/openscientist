@@ -157,7 +157,10 @@ async def test_ended_and_running_jobs_are_deleted_together(
         for question in ("Ended question", "Running question", "Waiting question"):
             await browser.should_see(kind=ui.item_label, content=question)
         await browser.should_see("2 of them have not ended and will be cancelled first.")
-        await browser.should_see("This cannot be undone.")
+        await browser.should_see(
+            "Their reports, findings, chats and files are deleted for everyone who can see "
+            "them. This cannot be undone."
+        )
         assert await _left(test_engine, world) >= {world.ended, world.running, world.waiting}
 
         browser.find("Delete 3 jobs").click()

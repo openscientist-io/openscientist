@@ -29,7 +29,7 @@ from openscientist.webapp_components.components.common import (
     render_search_actions,
 )
 from openscientist.webapp_components.components.dialogs import (
-    notify_outcome,
+    change_each,
     open_confirm_dialog,
     render_dialog_title,
 )
@@ -363,18 +363,11 @@ async def _open_revoke_dialog(
 
     @in_page_client
     async def revoke() -> None:
-        stayed = []
-        for key_id, name in names.items():
-            try:
-                revoked = await _revoke_key(key_id, user_id, is_admin)
-            except Exception:
-                logger.exception("Failed to revoke API key %s", key_id)
-                revoked = False
-            if not revoked:
-                stayed.append(name)
-        done = len(names) - len(stayed)
-        notify_outcome(
-            f"Revoked {counted(done, 'API key')}" if done else "", "Could not revoke", stayed
+        await change_each(
+            names,
+            lambda key_id: _revoke_key(key_id, user_id, is_admin),
+            done=lambda revoked: f"Revoked {counted(revoked, 'API key')}",
+            undone="Could not revoke",
         )
         await on_revoked()
 
@@ -481,7 +474,7 @@ async def api_keys_page() -> None:
     user_id = get_current_user_id()
     assert user_id is not None
 
-    with ui.column().classes("w-full max-w-5xl mx-auto px-4 gap-6"):
+    with ui.column().classes("w-full gap-6"):
         render_page_title("API keys", visible=True)
         ui.markdown(_api_keys_intro(is_admin))
 

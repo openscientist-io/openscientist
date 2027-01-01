@@ -38,6 +38,23 @@ body {
   padding: 0;
 }
 
+/* On paper the @page margins do this. */
+@media screen {
+  body {
+    padding: 16px;
+    overflow-wrap: break-word;
+  }
+
+  .table-scroll {
+    overflow: auto;
+    margin: 1em 0;
+  }
+
+  .table-scroll table {
+    margin: 0;
+  }
+}
+
 .report {
   padding: 0;
 }

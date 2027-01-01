@@ -130,7 +130,7 @@ def _render_report_regeneration_notices(context: _JobDetailContext) -> None:
             severity="warning",
         )
     elif job_info.status is JobStatus.FAILED and job_info.report_regenerable:
-        with ui.row().classes("w-full justify-end px-4"):
+        with ui.row().classes("w-full justify-end"):
             _render_regenerate_button(context)
 
 

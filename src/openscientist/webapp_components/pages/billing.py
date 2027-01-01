@@ -285,7 +285,7 @@ async def _render_user_cost_section(access: AdminAccess) -> None:
 
 async def _render_project_budget_section() -> None:
     """The project spend and the verdict the budget enforcement acts on."""
-    with ui.card().classes("w-full max-w-4xl os-density-card"):
+    with ui.card().classes("w-full os-density-card"):
         ui.label("Project Budget").classes("text-h6 mb-2")
 
         try:
@@ -320,7 +320,11 @@ async def _render_project_budget_section() -> None:
                     ui.label(spend.billed.data_lag_note).classes("text-sm text-grey-6")
 
             if not verdict.ok:
-                render_alert_banner("Budget Limit Reached", verdict.message, inset=False)
+                render_alert_banner(
+                    "Budget Limit Reached",
+                    verdict.message or "A budget limit is reached",
+                    inset=False,
+                )
             elif warning_limit_reached(
                 spend.last_24h,
                 admin.warn_project_spend_24h_usd,

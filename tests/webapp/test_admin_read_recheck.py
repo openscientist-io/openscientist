@@ -124,8 +124,7 @@ async def test_the_assign_user_search_reads_nothing_once_admin_rights_are_gone(
     holder: list[PagedTable] = []
 
     async def build() -> None:
-        with ui.dialog() as dialog:
-            holder.append(admin_page.assignee_table(str(admin_records.orphan.id), dialog))
+        holder.append(admin_page.assignee_table(lambda picked: None))
 
     client = await signed_in_page(admin_records.token, build)
     with client:

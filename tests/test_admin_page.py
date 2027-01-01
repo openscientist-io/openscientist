@@ -6,6 +6,7 @@ Tests orphaned job management, user assignment, and job claiming.
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openscientist.auth.fastapi_routes import _hash_token, generate_review_token
 from openscientist.database.models import Job, ReviewToken, Session, User
 from openscientist.database.rls import set_current_user
+from openscientist.job_manager import JobManager
 from openscientist.webapp_components.pages.admin import (
     _admin_user_page,
     _build_admin_user_rows,
@@ -531,7 +533,7 @@ async def test_the_users_table_hides_the_admin_viewing_it(db_session: AsyncSessi
 
 
 @pytest.mark.asyncio
-async def test_delete_user_removes_user(db_session: AsyncSession):
+async def test_delete_user_removes_user(db_session: AsyncSession, tmp_path: Path):
     """delete_user should remove the user from the database."""
 
     user = User(email="deleteme@example.com", name="Delete Me")
@@ -539,7 +541,7 @@ async def test_delete_user_removes_user(db_session: AsyncSession):
     await db_session.commit()
     await db_session.refresh(user)
 
-    success, message = await delete_user(db_session, user.id)
+    success, message = await delete_user(db_session, user.id, JobManager(jobs_dir=tmp_path))
 
     assert success is True
     assert message == "User deleted successfully"
@@ -550,7 +552,7 @@ async def test_delete_user_removes_user(db_session: AsyncSession):
 
 @pytest.mark.asyncio
 async def test_delete_user_rejects_self_delete(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    db_session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """delete_user should prevent admins from deleting themselves."""
 
@@ -564,7 +566,7 @@ async def test_delete_user_rejects_self_delete(
         lambda: str(user.id),
     )
 
-    success, message = await delete_user(db_session, user.id)
+    success, message = await delete_user(db_session, user.id, JobManager(jobs_dir=tmp_path))
 
     assert success is False
     assert message == "You cannot delete your own account"
@@ -574,40 +576,12 @@ async def test_delete_user_rejects_self_delete(
 
 
 @pytest.mark.asyncio
-async def test_delete_user_handles_missing_user(db_session: AsyncSession):
+async def test_delete_user_handles_missing_user(db_session: AsyncSession, tmp_path: Path):
     """delete_user should return not found for unknown user IDs."""
-    success, message = await delete_user(db_session, uuid4())
+    success, message = await delete_user(db_session, uuid4(), JobManager(jobs_dir=tmp_path))
 
     assert success is False
     assert message == "User not found"
-
-
-@pytest.mark.asyncio
-async def test_delete_user_orphans_jobs(db_session: AsyncSession):
-    """Deleting a user should orphan their jobs (SET NULL on owner_id)."""
-
-    user = User(email="jobowner@example.com", name="Job Owner")
-    db_session.add(user)
-    await db_session.commit()
-    await db_session.refresh(user)
-
-    job = Job(
-        owner_id=user.id,
-        research_question="User's Job",
-        description="Should become orphaned",
-        status="completed",
-    )
-    db_session.add(job)
-    await db_session.commit()
-    await db_session.refresh(job)
-    job_id = job.id
-
-    success, _ = await delete_user(db_session, user.id)
-    assert success is True
-
-    result = await db_session.execute(select(Job).where(Job.id == job_id))
-    orphaned_job = result.scalar_one()
-    assert orphaned_job.owner_id is None
 
 
 async def _create_redeemed_reviewer(
@@ -661,12 +635,13 @@ async def test_revoke_review_token_ends_the_reviewer_sessions(
 @pytest.mark.asyncio
 async def test_delete_user_revokes_their_review_token(
     db_session: AsyncSession,
+    tmp_path: Path,
     test_admin_user: User,
 ) -> None:
     """Deleting a redeemed reviewer revokes the token, so it cannot mint a new account."""
     reviewer, token = await _create_redeemed_reviewer(db_session, test_admin_user)
 
-    success, _ = await delete_user(db_session, reviewer.id)
+    success, _ = await delete_user(db_session, reviewer.id, JobManager(jobs_dir=tmp_path))
 
     assert success is True
     await db_session.refresh(token)

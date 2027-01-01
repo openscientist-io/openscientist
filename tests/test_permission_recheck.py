@@ -344,9 +344,7 @@ async def test_demoted_admin_cannot_assign_orphaned_job(
     async with _session(test_engine) as db:
         await _demote_admin(db, admin_actor["user_id"])
 
-    await admin_page._confirm_assign_orphaned_job(
-        str(orphan.id), str(recipient.id), dialog=MagicMock()
-    )
+    await admin_page._assign_jobs({orphan.id: "Question?"}, recipient.id, "Recipient", _noop)
 
     async with _session(test_engine) as db:
         row = await db.get(Job, orphan.id)
@@ -362,13 +360,10 @@ async def test_live_admin_can_assign_orphaned_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _page_cookie(monkeypatch, admin_actor["session_id"])
-    mock_ui = MagicMock()
-    monkeypatch.setattr(admin_page, "ui", mock_ui)
+    monkeypatch.setattr(dialogs_module, "ui", MagicMock())
     recipient, orphan = orphan_pair
 
-    await admin_page._confirm_assign_orphaned_job(
-        str(orphan.id), str(recipient.id), dialog=MagicMock()
-    )
+    await admin_page._assign_jobs({orphan.id: "Question?"}, recipient.id, "Recipient", _noop)
 
     async with _session(test_engine) as db:
         row = await db.get(Job, orphan.id)
@@ -391,9 +386,7 @@ async def test_demoted_admin_cannot_revoke_review_token(
     async with _session(test_engine) as db:
         await _demote_admin(db, admin_actor["user_id"])
 
-    await admin_page._confirm_revoke_review_token(
-        str(token.id), dialog=MagicMock(), on_revoked=_noop
-    )
+    await admin_page._revoke_review_tokens({token.id: token.label}, _noop)
 
     async with _session(test_engine) as db:
         row = await db.get(ReviewToken, token.id)
@@ -828,9 +821,7 @@ async def test_owner_with_deleted_session_cannot_delete_or_cancel(
         await _delete_session(db, owner["session_id"])
 
     job_manager = _job_manager_mock()
-    await dialogs_module.confirm_delete_job(
-        str(job_actors["job_id"]), job_manager, None, MagicMock()
-    )
+    await dialogs_module.confirm_delete_job(str(job_actors["job_id"]), job_manager, None)
 
     job_manager.cancel_job.assert_not_awaited()
     job_manager.delete_job.assert_not_awaited()
@@ -849,9 +840,7 @@ async def test_live_owner_can_delete_and_cancel(
     monkeypatch.setattr(dialogs_module, "ui", mock_ui)
 
     job_manager = _job_manager_mock()
-    await dialogs_module.confirm_delete_job(
-        str(job_actors["job_id"]), job_manager, None, MagicMock()
-    )
+    await dialogs_module.confirm_delete_job(str(job_actors["job_id"]), job_manager, None)
 
     job_manager.cancel_job.assert_awaited_once()
     job_manager.delete_job.assert_awaited_once()

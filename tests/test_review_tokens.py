@@ -3,6 +3,7 @@
 import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from openscientist.auth.fastapi_routes import (
     review_confirmation_page,
 )
 from openscientist.database.models import ReviewToken, Session, User
+from openscientist.job_manager import JobManager
 
 
 def _make_app() -> FastAPI:
@@ -510,6 +512,7 @@ async def test_revoke_a_redeemed_token_ends_the_reviewer_session(
 
 @pytest.mark.asyncio
 async def test_deleting_the_reviewer_refuses_the_next_use(
+    tmp_path: Path,
     db_session: AsyncSession,
     test_admin_user: User,
 ):
@@ -537,7 +540,7 @@ async def test_deleting_the_reviewer_refuses_the_next_use(
     reviewer_id = token.redeemed_by_id
     assert reviewer_id is not None
 
-    success, _ = await delete_user(db_session, reviewer_id)
+    success, _ = await delete_user(db_session, reviewer_id, JobManager(jobs_dir=tmp_path))
     assert success is True
 
     with patch(
@@ -561,7 +564,7 @@ async def test_deleting_the_reviewer_refuses_the_next_use(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cutoff", ["revoked", "expired", "creator_deleted"])
 async def test_review_cutoff_refuses_existing_credentials(
-    db_session: AsyncSession, test_admin_user: User, cutoff: str
+    tmp_path: Path, db_session: AsyncSession, test_admin_user: User, cutoff: str
 ) -> None:
     from fastapi import HTTPException
     from fastapi.security import HTTPAuthorizationCredentials
@@ -599,7 +602,9 @@ async def test_review_cutoff_refuses_existing_credentials(
                 delete(Administrator).where(Administrator.user_id == test_admin_user.id)
             )
             await db_session.commit()
-            assert (await delete_user(db_session, test_admin_user.id))[0]
+            assert (
+                await delete_user(db_session, test_admin_user.id, JobManager(jobs_dir=tmp_path))
+            )[0]
         else:
             token.expires_at = datetime.now(UTC) - timedelta(seconds=1)
             await db_session.commit()

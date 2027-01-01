@@ -10,6 +10,7 @@ from functools import partial
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -36,7 +37,7 @@ from openscientist.job_manager import JobManager
 from openscientist.webapp_components.components.banners import render_error_card
 from openscientist.webapp_components.components.dialogs import (
     _render_selected_share_user,
-    render_delete_dialog,
+    open_delete_dialog,
     render_share_dialog,
 )
 from openscientist.webapp_components.components.notifications import _render_ntfy_topic_details
@@ -45,7 +46,6 @@ from openscientist.webapp_components.pages.admin import (
     render_orphaned_jobs_panel,
     render_review_tokens_panel,
     render_users_panel,
-    show_assign_dialog,
 )
 from openscientist.webapp_components.pages.api_keys import _show_key_created_dialog, api_keys_page
 from openscientist.webapp_components.pages.datasets_list import dataset_detail_page
@@ -230,7 +230,15 @@ async def _selected_share_user(world: _World) -> None:
 
 
 async def _delete_dialog(world: _World) -> None:
-    await render_delete_dialog(world.job, web_app.get_job_manager()).open()
+    job = JobInfo(
+        job_id=world.job,
+        research_question="Q?",
+        status=JobStatus.QUEUED,
+        created_at="2026-01-01T00:00:00",
+    )
+    manager = web_app.get_job_manager()
+    with patch.object(manager, "get_job", AsyncMock(return_value=job)):
+        await open_delete_dialog(world.job, manager)
 
 
 async def _share_dialog(world: _World) -> None:
@@ -262,7 +270,7 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         },
     ),
     ("delete dialog", _delete_dialog, {"close": "Close"}),
-    ("share dialog", _share_dialog, {"block": "'Revoke'"}),
+    ("share dialog", _share_dialog, {"block": "Revoke the ticked shares"}),
     ("selected share user", _selected_share_user, {"close": "Remove selected user"}),
     ("error card", _error_card, {"content_copy": "Copy to clipboard"}),
     ("notification topic", _ntfy_topic, {"content_copy": "Copy topic"}),
@@ -275,16 +283,19 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         "admin datasets",
         lambda world: render_datasets_panel(),
         {
-            "group": "'Who has access'",
-            "library_add": "'Add a version'",
-            "edit": "'Edit what the agent reads'",
-            "delete": "'Delete dataset'",
+            "group": "Tick exactly one dataset to see who has access",
+            "library_add": "Tick exactly one dataset to add a version",
+            "edit": "Tick exactly one dataset to edit what the agent reads",
+            "delete": "Tick exactly one dataset to delete it",
         },
     ),
     (
         "dataset access",
         lambda world: _open_grants_dialog(world.dataset, "Liver atlas", _nothing),
-        {"block": "'Remove access'", "person_add": "'Give access'"},
+        {
+            "block": "Remove the access of the ticked users",
+            "person_add": "Give the ticked users access",
+        },
     ),
     (
         "dataset catalog",
@@ -295,16 +306,23 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         "admin feedback",
         lambda world: render_feedback_panel(str(world.admin)),
         {
-            "props.row.unread ? 'mark_email_read' : 'mark_email_unread'": (
-                "props.row.unread ? 'Mark as read' : 'Mark as unread'"
-            ),
+            "mark_email_read": "Mark the ticked messages, or every message listed, as read",
+            "mark_email_unread": "Mark the ticked messages as unread",
+            "delete": "Delete the ticked messages",
         },
     ),
     ("API keys", lambda world: api_keys_page(), {"block": "Revoke the ticked active keys"}),
     ("admin users", lambda world: render_users_panel(), {}),
-    ("orphaned jobs", lambda world: render_orphaned_jobs_panel(), {"person_add": "'Assign'"}),
-    ("assign dialog", lambda world: show_assign_dialog(world.job), {"person_add": "'Assign'"}),
-    ("review tokens", lambda world: render_review_tokens_panel(), {"block": "'Revoke token'"}),
+    (
+        "orphaned jobs",
+        lambda world: render_orphaned_jobs_panel(),
+        {"person_add": "Assign the ticked jobs to a user"},
+    ),
+    (
+        "review tokens",
+        lambda world: render_review_tokens_panel(),
+        {"block": "Revoke the ticked tokens"},
+    ),
     (
         "review token created",
         lambda world: _show_token_created_dialog("https://names.test/review"),
@@ -315,7 +333,11 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         lambda world: _show_key_created_dialog("name:secret"),
         {"content_copy": "Copy to clipboard"},
     ),
-    ("admin settings", lambda world: render_settings_panel(), {"delete": "'Remove'"}),
+    (
+        "admin settings",
+        lambda world: render_settings_panel(),
+        {"delete": "Remove the ticked domains"},
+    ),
 ]
 
 

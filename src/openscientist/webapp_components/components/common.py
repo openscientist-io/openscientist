@@ -31,6 +31,20 @@ def get_project_resource_links() -> list[tuple[str, str]]:
     return links
 
 
+def set_page_width(*, narrow: bool = False) -> None:
+    """Centre the page's content, 768px wide when ``narrow`` and 1280px otherwise.
+
+    NiceGUI's page content holds everything below the header, and its 16px of
+    padding on each side comes on top of the width. Tab panels reach into that
+    padding with their own, so what they hold lines up with the rest of the
+    page and a badge on a button at the edge is not cut off.
+    """
+    ui.context.client.content.classes(
+        f"mx-auto {'max-w-[calc(48rem+2rem)]' if narrow else 'max-w-[calc(80rem+2rem)]'} "
+        "[&_.q-tab-panels]:-mx-4 [&_.q-tab-panels]:w-[calc(100%+2rem)]"
+    )
+
+
 def render_page_title(title: str, *, visible: bool = False) -> ui.label:
     """The page's one main heading, which only screen readers get unless ``visible``."""
     label = ui.label(title).classes("text-2xl font-bold tracking-normal" if visible else "sr-only")
@@ -337,11 +351,28 @@ def render_dialog_actions(
     confirm_label: str = "Confirm",
     cancel_label: str = "Cancel",
     confirm_props: str = "color=primary",
+    typed: str = "",
 ) -> ui.button:
-    """Render standard dialog action buttons (Cancel/Confirm), returning Confirm."""
+    """Render standard dialog action buttons (Cancel/Confirm), returning Confirm.
+
+    Given ``typed``, a field above them asks for that text, and Confirm works
+    only while it holds it, ignoring case and the spaces around it.
+    """
+    if typed:
+        field = ui.input(f"Type {typed} to confirm").props("outlined dense").classes("w-full")
     with ui.row().classes("w-full justify-end gap-2 mt-4"):
         ui.button(cancel_label, on_click=on_cancel).props("flat")
-        return ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
+        if not typed:
+            return ui.button(confirm_label, on_click=on_confirm).props(confirm_props)
+
+        def matches(text: str) -> bool:
+            return text.strip().casefold() == typed.casefold()
+
+        confirm = ui.button(
+            confirm_label, on_click=lambda: on_confirm() if matches(field.value) else None
+        ).props(confirm_props)
+        confirm.bind_enabled_from(field, "value", backward=matches)
+        return confirm
 
 
 def name_icon_button(button: ui.button, name: str) -> None:
@@ -394,25 +425,6 @@ def render_user_name_slot() -> str:
             <div class="md:hidden text-xs text-grey-7">{{ props.row.email }}</div>
         </q-td>
     """
-
-
-def make_action_button_slot(
-    label: str,
-    event_name: str,
-    icon: str | None = None,
-    color: str = "primary",
-) -> str:
-    """Quasar slot template for an icon-only action button whose tooltip is
-    ``label``, emitting ``event_name`` with the row."""
-    icon_attr = f'icon="{icon}"' if icon else ""
-    button = icon_button_template(
-        f'flat dense size="sm" color="{color}" {icon_attr} '
-        f"@click=\"$parent.$emit('{event_name}', props.row)\"",
-        f"'{label}'",
-    )
-    return f"""
-<q-td :props="props">{button}</q-td>
-"""
 
 
 FIELD_ROW_STYLES = """

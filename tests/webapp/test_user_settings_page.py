@@ -72,7 +72,7 @@ async def test_typing_the_email_and_confirming_deletes_the_account(
             (confirm,) = browser.find("Delete account permanently").elements
             assert isinstance(confirm, ui.button)
             assert not confirm.enabled
-            browser.find(ui.input).type(account.email)
+            browser.find(ui.input).type(f" {account.email.upper()} ")
             browser.find("Delete account permanently").click()
             deadline = time.monotonic() + 10
             while await _user_exists(test_engine, account.user_id):

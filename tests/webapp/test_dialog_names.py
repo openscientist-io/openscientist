@@ -2,16 +2,20 @@
 
 import asyncio
 import time
+from functools import partial
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 from nicegui import ui
 from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from openscientist.auth.middleware import require_auth
+from openscientist.database.models import Administrator, Job
 from openscientist.job_manager import JobManager
-from openscientist.webapp_components.components.dialogs import render_delete_dialog
+from openscientist.webapp_components.components.dialogs import open_delete_dialog
 from openscientist.webapp_components.components.feedback import render_feedback_button
 from openscientist.webapp_components.pages.api_keys import api_keys_page
 from tests.db_outage import Forwarder
@@ -56,21 +60,36 @@ async def test_the_feedback_dialog_is_named() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_dialog_redrawn_as_it_opens_keeps_its_name(
-    database: Forwarder, tmp_path: Path
+async def test_the_dialogs_deleting_a_job_are_named(
+    database: Forwarder, admin_token: str, test_engine: AsyncEngine, tmp_path: Path
 ) -> None:
-    def page() -> None:
-        dialog = render_delete_dialog(str(uuid4()), JobManager(jobs_dir=tmp_path))
-        ui.button("Remove job", on_click=dialog.open)
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        owner_id = await db.scalar(select(Administrator.user_id))
+        job = Job(owner_id=owner_id, research_question="Named?", status="running")
+        db.add(job)
+        await db.commit()
 
-    async with user_simulation(root=page) as browser:
-        await browser.open("/")
-        for _ in range(2):
-            [dialog] = browser.find(kind=ui.dialog).elements
+    async def page() -> None:
+        ui.button(
+            "Remove job",
+            on_click=partial(open_delete_dialog, str(job.id), JobManager(jobs_dir=tmp_path)),
+        )
+
+    async def names_become(names: list[str]) -> None:
+        deadline = time.monotonic() + 5
+        while _open_dialog_names(browser) != names:
+            assert time.monotonic() < deadline, _open_dialog_names(browser)
+            await asyncio.sleep(0.02)
+
+    try:
+        async with user_simulation(root=require_auth(page)) as browser:
+            browser.http_client.cookies.set("session_token", admin_token)
+            await browser.open("/")
             browser.find("Remove job").click()
-            deadline = time.monotonic() + 5
-            while not dialog.value:
-                assert time.monotonic() < deadline, "the dialog did not open"
-                await asyncio.sleep(0.02)
-            assert _open_dialog_names(browser) == ["Delete job"]
-            dialog.close()
+            await names_become(["End or delete job"])
+            browser.find(marker="bin-delete").click()
+            await names_become(["Delete job"])
+    finally:
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(Job).where(Job.id == job.id))
+            await db.commit()

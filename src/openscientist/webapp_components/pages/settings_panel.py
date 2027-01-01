@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import GenericEventArguments
 from pydantic_settings import BaseSettings
 from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
@@ -36,7 +35,6 @@ from openscientist.settings import (
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     empty_on_open,
-    make_action_button_slot,
     render_dialog_actions,
     render_search_action,
     render_search_actions,
@@ -45,6 +43,7 @@ from openscientist.webapp_components.components.dialogs import render_dialog_tit
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    TickedAction,
     list_page,
     shown_from,
 )
@@ -529,15 +528,14 @@ _DOMAIN_COLUMNS: list[dict[str, str]] = [
         "align": "left",
         **shown_from("phone", wraps=True),
     },
-    {"name": "actions", "label": "", "field": "domain", "align": "right"},
 ]
 
 
 async def _render_approved_domains(
     stored: Sequence[str], on_change: Callable[[], Awaitable[None]]
 ) -> None:
-    """The auto-approve domains in a paged table, each with a button removing
-    it and a dialog that adds one, each change saved at once, then
+    """The auto-approve domains in a paged table, with a button removing the
+    ticked ones and a dialog that adds one, each change saved at once, then
     ``on_change`` awaited."""
     domains = list(stored)
 
@@ -565,6 +563,13 @@ async def _render_approved_domains(
                 "it at once."
             ).classes("text-xs text-gray-500")
         with render_search_actions() as actions:
+            remove_button = TickedAction(
+                "remove-domains",
+                "delete",
+                "negative",
+                "Remove the ticked domains",
+                lambda ticked: remove(ticked),
+            )
             render_search_action(
                 "open-add-domain", "add", "primary", "Approve an email domain", dialog.open
             )
@@ -574,14 +579,6 @@ async def _render_approved_domains(
             listed = [{"domain": domain} for domain in domains if wanted in domain]
             return list_page(listed, offset, limit)
 
-        def setup(table: ui.table) -> None:
-            table.add_slot(
-                "body-cell-actions",
-                make_action_button_slot(
-                    label="Remove", event_name="remove", icon="delete", color="negative"
-                ),
-            )
-
         listing = PagedTable(
             load,
             columns=_DOMAIN_COLUMNS,
@@ -590,8 +587,9 @@ async def _render_approved_domains(
             empty="No domain is approved, so every new account waits for an admin.",
             error_message="Failed to load the approved domains",
             marker="approved-domains",
-            setup=setup,
             dense=True,
+            selection="multiple",
+            ticked_actions=[remove_button],
             beside_search=actions,
         )
 
@@ -622,12 +620,21 @@ async def _render_approved_domains(
             dialog.close()
             ui.notify(f"Approved {', '.join(new)}", type="positive")
 
-    async def remove(event: GenericEventArguments) -> None:
-        domain = str(event.args["domain"])
-        if await store(lambda current: [kept for kept in current if kept != domain]):
-            ui.notify(f"Removed {domain}", type="positive")
+    async def remove(ticked: list[str]) -> None:
+        removed: list[str] = []
 
-    listing.table.on("remove", remove)
+        def without_ticked(current: list[str]) -> list[str]:
+            removed[:] = [domain for domain in current if domain in ticked]
+            return [domain for domain in current if domain not in ticked]
+
+        if not await store(without_ticked):
+            return
+        listing.clear_selection()
+        if removed:
+            ui.notify(f"Removed {', '.join(removed)}", type="positive")
+        else:
+            ui.notify("No ticked domain is approved any more", type="info")
+
     entry.on("keydown.enter", add)
     await listing.reload()
 

@@ -627,7 +627,7 @@ async def new_job_page() -> None:
     picked_prior_jobs: dict[str, dict[str, object]] = {}
     max_file_size_mb = admin.max_file_size_mb
     iteration_cap = admin.max_iterations
-    render_navigator(active_page="new", show_new_job=is_configured)
+    render_navigator(active_page="new", show_new_job=is_configured, narrow=True)
 
     if not user_can_start_jobs:
         render_page_title(_TITLE)
@@ -642,10 +642,7 @@ async def new_job_page() -> None:
         render_config_error_banner(provider_name, config_errors, show_back_button=True)
         return
 
-    with (
-        ui.column().classes("w-full items-center"),
-        ui.card().classes("w-full max-w-2xl p-6 gap-4"),
-    ):
+    with ui.card().classes("w-full p-6 gap-4"):
         render_page_title(_TITLE, visible=True)
         research_question = (
             ui.textarea(

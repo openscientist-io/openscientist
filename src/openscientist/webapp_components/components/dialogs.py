@@ -3,14 +3,14 @@
 import asyncio
 import logging
 import textwrap
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from nicegui import ui
-from nicegui.events import GenericEventArguments, ValueChangeEventArguments
-from sqlalchemy import select
+from nicegui.events import ValueChangeEventArguments
+from sqlalchemy import String, delete, select
 
 from openscientist.auth import get_current_user_id
 from openscientist.database.models import Job, JobShare, User
@@ -26,13 +26,14 @@ from openscientist.share_service import (
 from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.common import (
     counted,
-    make_action_button_slot,
     render_dialog_actions,
     render_field_row,
+    render_search_actions,
 )
 from openscientist.webapp_components.components.paged_table import (
     PagedTable,
     TablePage,
+    TickedAction,
     shown_from,
 )
 from openscientist.webapp_components.utils.client_guard import in_page_client
@@ -54,6 +55,18 @@ def render_dialog_title(dialog: ui.dialog, title: str) -> ui.label:
     return label
 
 
+def render_row_names(names: Sequence[str]) -> None:
+    """The names of the rows a dialog acts on, in a list that scrolls once it is long."""
+    with (
+        ui.list()
+        .props("dense bordered separator tabindex=0")
+        .classes("w-full max-h-64 shrink-0 overflow-y-auto mb-2")
+    ):
+        for name in names:
+            with ui.item(), ui.item_section():
+                ui.item_label(name).classes("line-clamp-3 wrap-anywhere")
+
+
 def open_confirm_dialog(
     *,
     title: str,
@@ -63,8 +76,12 @@ def open_confirm_dialog(
     run: Callable[[], Awaitable[None]],
     confirm_props: str = "color=negative",
     items: Sequence[str] = (),
+    typed: str = "",
 ) -> None:
-    """Ask before ``run`` changes rows, listing ``items``, the names of those rows."""
+    """Ask before ``run`` changes rows, listing ``items``, the names of those rows.
+
+    ``typed`` is a text to type before confirming, as in ``render_dialog_actions``.
+    """
 
     async def confirm() -> None:
         dialog.close()
@@ -74,20 +91,14 @@ def open_confirm_dialog(
         render_dialog_title(dialog, title).classes("text-lg font-bold mb-2")
         ui.label(question).classes("mb-2")
         if items:
-            with (
-                ui.list()
-                .props("dense bordered separator tabindex=0")
-                .classes("w-full max-h-64 overflow-y-auto mb-2")
-            ):
-                for item in items:
-                    with ui.item(), ui.item_section():
-                        ui.item_label(item).classes("line-clamp-3 wrap-anywhere")
+            render_row_names(items)
         ui.label(detail).classes("text-sm text-gray-600 mb-4")
         render_dialog_actions(
             on_confirm=confirm,
             on_cancel=dialog.close,
             confirm_label=confirm_label,
             confirm_props=confirm_props,
+            typed=typed,
         )
     dialog.open()
 
@@ -106,6 +117,34 @@ def notify_outcome(done: str, undone: str, stayed: Sequence[str]) -> None:
         timeout=0,
         close_button="Close",
     )
+
+
+async def change_each[Key](
+    names: Mapping[Key, str],
+    change: Callable[[Key], Awaitable[bool]],
+    *,
+    done: Callable[[int], str],
+    undone: str,
+) -> int:
+    """Apply ``change`` to each row of ``names``, the rows' names by key, and
+    return how many it changed.
+
+    A row it refuses or fails on never stops the others. The outcome is told
+    with ``done`` of the number changed, and with ``undone`` before the names
+    of the rows that stayed.
+    """
+    stayed = []
+    for key, name in names.items():
+        try:
+            changed = await change(key)
+        except Exception:
+            logger.exception("Failed to change row %s", key)
+            changed = False
+        if not changed:
+            stayed.append(name)
+    count = len(names) - len(stayed)
+    notify_outcome(done(count) if count else "", undone, stayed)
+    return count
 
 
 async def owned_jobs_for_caller(job_ids: Sequence[str], current_user_id: str | None) -> list[Job]:
@@ -177,7 +216,6 @@ _SHARE_COLUMNS: list[dict[str, Any]] = [
         **shown_from("phone", wraps=True),
     },
     {"name": "permission", "label": "Permission", "field": "permission", "align": "center"},
-    {"name": "actions", "label": "", "field": "id", "align": "right"},
 ]
 
 _SHARE_USER_SLOT = r"""
@@ -197,26 +235,20 @@ _SHARE_PERMISSION_SLOT = r"""
 """
 
 
-def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> PagedTable:
-    """The paged list of the job's shares, each with a button revoking it."""
+def _share_table(job_id: str, on_revoke: Callable[[list[str]], Awaitable[None]]) -> PagedTable:
+    """The paged list of the job's shares, with a button revoking the ticked ones."""
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage:
         return await _load_job_shares(job_id, get_current_user_id(), search, offset, limit)
 
-    async def revoke(event: GenericEventArguments) -> None:
-        await on_revoke(str(event.args["id"]))
-
     def setup(table: ui.table) -> None:
         table.add_slot("body-cell-user", _SHARE_USER_SLOT)
         table.add_slot("body-cell-permission", _SHARE_PERMISSION_SLOT)
-        table.add_slot(
-            "body-cell-actions",
-            make_action_button_slot(
-                label="Revoke", event_name="revoke", icon="block", color="negative"
-            ),
-        )
-        table.on("revoke", revoke)
 
+    with render_search_actions() as actions:
+        revoke_button = TickedAction(
+            "revoke-shares", "block", "negative", "Revoke the ticked shares", on_revoke
+        )
     return PagedTable(
         load_page,
         columns=_SHARE_COLUMNS,
@@ -227,22 +259,23 @@ def _share_table(job_id: str, on_revoke: Callable[[str], Awaitable[None]]) -> Pa
         marker="share-list",
         setup=setup,
         dense=True,
+        selection="multiple",
+        ticked_actions=[revoke_button],
+        beside_search=actions,
     )
 
 
-async def _revoke_share(job_id: str, share_id: str, current_user_id: str) -> tuple[bool, str]:
-    """Revoke a share after checking ownership."""
+async def _revoke_shares(job_id: str, share_ids: Sequence[str]) -> int:
+    """Revoke the shares of the job among ``share_ids``, returning how many there were."""
     async with get_admin_session() as session:
-        job_obj = await session.get(Job, UUID(job_id))
-        if not job_obj or str(job_obj.owner_id) != current_user_id:
-            return False, "Only the job owner can revoke shares"
-        result = await session.execute(select(JobShare).where(JobShare.id == UUID(share_id)))
-        share = result.scalar_one_or_none()
-        if not share:
-            return False, "Share not found"
-        await session.delete(share)
+        revoked = await session.scalars(
+            delete(JobShare)
+            .where(JobShare.job_id == UUID(job_id), JobShare.id.cast(String).in_(share_ids))
+            .returning(JobShare.id)
+        )
+        count = len(revoked.all())
         await session.commit()
-    return True, "Share revoked successfully"
+    return count
 
 
 async def _share_with_user(
@@ -453,6 +486,7 @@ class _ShareDialogController:
     async def prepare_opening(self) -> None:
         """Forget the last typed email or selected user and load the stored shares."""
         self.clear_selection()
+        self.shares.clear_selection()
         await self.refresh_shares()
 
     async def refresh_shares(self) -> None:
@@ -461,8 +495,8 @@ class _ShareDialogController:
         await self.shares.reload()
 
     @in_page_client
-    async def revoke_share(self, share_id: str) -> None:
-        """Revoke share and refresh list on success."""
+    async def revoke_shares(self, share_ids: list[str]) -> None:
+        """Revoke the ticked shares and refresh the list."""
         try:
             current_user_id = get_current_user_id()
             if not current_user_id:
@@ -472,13 +506,16 @@ class _ShareDialogController:
             if access is None or not access.is_owner:
                 ui.notify("Only the job owner can revoke shares", type="negative")
                 return
-            success, message = await _revoke_share(self.job_id, share_id, current_user_id)
-            ui.notify(message, type="positive" if success else "negative")
-            if success:
-                await self.refresh_shares()
+            revoked = await _revoke_shares(self.job_id, share_ids)
+            if revoked:
+                ui.notify(f"Revoked {counted(revoked, 'share')}", type="positive")
+            else:
+                ui.notify("No ticked share is left to revoke", type="info")
+            self.shares.clear_selection()
+            await self.refresh_shares()
         except Exception as exc:
-            logger.error("Failed to revoke share: %s", exc, exc_info=True)
-            ui.notify("Error revoking share", type="negative")
+            logger.error("Failed to revoke shares: %s", exc, exc_info=True)
+            ui.notify("Error revoking shares", type="negative")
 
     async def _caller_may_share(self) -> bool:
         """Whether the caller is still signed in as the page's user and still
@@ -601,8 +638,8 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
 
         ui.label("Current Shares").classes("text-subtitle2 font-bold")
 
-        async def revoke(share_id: str) -> None:
-            await controller.revoke_share(share_id)
+        async def revoke(share_ids: list[str]) -> None:
+            await controller.revoke_shares(share_ids)
 
         shares = _share_table(job_id, revoke)
         ui.separator()
@@ -676,22 +713,54 @@ async def _delete_jobs(
     """Delete the jobs in ``questions``, their research questions by id,
     checking for each that the caller owns it and naming those that stayed."""
     current_user_id = get_current_user_id()
-    stayed = []
-    for job_id, question in questions.items():
-        try:
-            access = await current_job_access(job_id, current_user_id) if current_user_id else None
-            if access is None or not access.is_owner:
-                stayed.append(question)
-                continue
-            await _end_and_delete(job_id, job_manager)
-        except Exception:
-            logger.exception("Failed to delete job %s", job_id)
-            stayed.append(question)
-    deleted = len(questions) - len(stayed)
-    notify_outcome(
-        f"Deleted {counted(deleted, 'job')}" if deleted else "", "Could not delete", stayed
+
+    async def delete_owned(job_id: str) -> bool:
+        access = await current_job_access(job_id, current_user_id) if current_user_id else None
+        if access is None or not access.is_owner:
+            return False
+        await _end_and_delete(job_id, job_manager)
+        return True
+
+    await change_each(
+        questions,
+        delete_owned,
+        done=lambda count: f"Deleted {counted(count, 'job')}",
+        undone="Could not delete",
     )
     await _run_callback(on_deleted)
+
+
+def _open_delete_question(
+    jobs: Sequence[Job], job_manager: "JobManager", run: Callable[[], Awaitable[None]]
+) -> None:
+    """Ask before ``run`` deletes ``jobs``, saying which are cancelled first."""
+    active = sum(JobStatus(job.status) in job_manager.ACTIVE_STATUSES for job in jobs)
+    one = len(jobs) == 1
+    if not active:
+        ending = ""
+    elif one:
+        ending = "It has not ended and will be cancelled first. "
+    else:
+        ending = (
+            f"{active} of them {'has' if active == 1 else 'have'} not ended and will be "
+            "cancelled first. "
+        )
+    lost = (
+        "The report, findings, chat and files are deleted for everyone who can see the job."
+        if one
+        else "Their reports, findings, chats and files are deleted for everyone who can see them."
+    )
+    count = counted(len(jobs), "job")
+    open_confirm_dialog(
+        title="Delete job" if one else "Delete jobs",
+        question="Delete this job with all its findings?"
+        if one
+        else f"Delete these {count} with all their findings?",
+        items=[job.research_question for job in jobs],
+        detail=f"{ending}{lost} This cannot be undone.",
+        confirm_label=f"Delete {count}",
+        run=run,
+    )
 
 
 async def open_delete_jobs_dialog(
@@ -704,44 +773,39 @@ async def open_delete_jobs_dialog(
     caller owns none of them.
     """
     jobs = await owned_jobs_for_caller(job_ids, get_current_user_id())
-    active = sum(JobStatus(job.status) in job_manager.ACTIVE_STATUSES for job in jobs)
     if not jobs:
         await _run_callback(on_changed)
         return
-    if len(jobs) == active == 1:
-        await render_delete_dialog(
+    if len(jobs) == 1 and JobStatus(jobs[0].status) in job_manager.ACTIVE_STATUSES:
+        await open_delete_dialog(
             str(jobs[0].id), job_manager, on_deleted=on_changed, on_ended=on_changed
-        ).open()
+        )
         return
-    ending = (
-        f"{active} of them {'has' if active == 1 else 'have'} not ended and will be "
-        "cancelled first. "
-        if active
-        else ""
-    )
     questions = {str(job.id): job.research_question for job in jobs}
-    count = counted(len(jobs), "job")
-    open_confirm_dialog(
-        title="Delete job" if len(jobs) == 1 else "Delete jobs",
-        question="Delete this job with all its findings?"
-        if len(jobs) == 1
-        else f"Delete these {count} with all their findings?",
-        items=list(questions.values()),
-        detail=f"{ending}This cannot be undone.",
-        confirm_label=f"Delete {count}",
-        run=partial(_delete_jobs, questions, job_manager, on_changed),
+    _open_delete_question(
+        jobs, job_manager, partial(_delete_jobs, questions, job_manager, on_changed)
+    )
+
+
+@in_page_client
+async def _ask_to_delete_job(
+    job_id: str, job_manager: "JobManager", on_deleted: _Callback | None
+) -> None:
+    """Ask the owner of the job before deleting it, as the job stands now."""
+    job = await owned_job_for_caller(job_id, get_current_user_id())
+    if job is None:
+        ui.notify("Only the job owner can delete this job", type="negative")
+        return
+    _open_delete_question(
+        [job], job_manager, partial(confirm_delete_job, job_id, job_manager, on_deleted)
     )
 
 
 @in_page_client
 async def confirm_delete_job(
-    job_id: str,
-    job_manager: "JobManager",
-    on_deleted: _Callback | None,
-    dialog: ui.dialog,
+    job_id: str, job_manager: "JobManager", on_deleted: _Callback | None
 ) -> None:
     """Delete a job (cancelling it first when active) as its current owner."""
-    dialog.close()
     try:
         current_user_id = get_current_user_id()
         if not current_user_id:
@@ -854,59 +918,52 @@ def _render_stop_choice(job: JobInfo, on_stop: _Callback) -> None:
     )
 
 
-def render_delete_dialog(
+@in_page_client
+async def open_delete_dialog(
     job_id: str,
     job_manager: "JobManager",
     on_deleted: _Callback | None = None,
     on_ended: _Callback | None = None,
-) -> PreparedDialog:
-    """Create the bin popup of a job. It deletes an ended job, and offers a job
-    that has not ended the ways to end it as well.
+) -> None:
+    """Ask before deleting an ended job, and offer a job that has not ended the
+    ways to end it as well, in the bin popup.
 
-    Its ``open`` renders the choices for the job's current state before the
-    dialog becomes visible. Deleting an active job cancels it first.
-    ``on_ended`` runs once the job is asked to stop or is cancelled.
+    Deleting an active job cancels it first. ``on_ended`` runs once the job is
+    asked to stop or is cancelled.
     """
+    job = await job_manager.get_job(job_id)
+    if job is None or job.status not in job_manager.ACTIVE_STATUSES:
+        await _ask_to_delete_job(job_id, job_manager, on_deleted)
+        return
+
+    async def delete() -> None:
+        dialog.close()
+        await _ask_to_delete_job(job_id, job_manager, on_deleted)
+
+    async def stop() -> None:
+        await confirm_stop_job(job_id, job_manager, on_ended, dialog)
+
+    async def cancel() -> None:
+        await confirm_cancel_job(job_id, job_manager, on_ended, dialog)
+
     with ui.dialog() as dialog, ui.card().classes("w-[34rem] max-w-full gap-1 px-3 py-2"):
-        content_container = ui.column().classes("w-full gap-1")
-
-        async def delete() -> None:
-            await confirm_delete_job(job_id, job_manager, on_deleted, dialog)
-
-        async def stop() -> None:
-            await confirm_stop_job(job_id, job_manager, on_ended, dialog)
-
-        async def cancel() -> None:
-            await confirm_cancel_job(job_id, job_manager, on_ended, dialog)
-
-        async def render_dialog_content() -> None:
-            job = await job_manager.get_job(job_id)
-            ended = job is None or job.status not in job_manager.ACTIVE_STATUSES
-            content_container.clear()
-            with content_container:
-                _render_dialog_header(
-                    "Delete job" if ended else "End or delete job", job_id, dialog
-                )
-                with ui.list().props("separator").classes("w-full"):
-                    if job is not None and not ended:
-                        _render_stop_choice(job, stop)
-                        _render_choice(
-                            "cancel",
-                            "negative",
-                            "Cancel without report",
-                            "End the job now and discard the report being written."
-                            if job.status is JobStatus.GENERATING_REPORT
-                            else "End the job now. Its findings stay on this page.",
-                            cancel,
-                        )
-                    _render_choice(
-                        "delete",
-                        "negative",
-                        "Delete",
-                        "Permanently delete the job with all its findings."
-                        if ended
-                        else "Cancel the job and permanently delete it with all its findings.",
-                        delete,
-                    )
-
-    return PreparedDialog(dialog, render_dialog_content)
+        _render_dialog_header("End or delete job", job_id, dialog)
+        with ui.list().props("separator").classes("w-full"):
+            _render_stop_choice(job, stop)
+            _render_choice(
+                "cancel",
+                "negative",
+                "Cancel without report",
+                "End the job now and discard the report being written."
+                if job.status is JobStatus.GENERATING_REPORT
+                else "End the job now. Its findings stay on this page.",
+                cancel,
+            )
+            _render_choice(
+                "delete",
+                "negative",
+                "Delete",
+                "Cancel the job and permanently delete it with all its findings.",
+                delete,
+            )
+    dialog.open()

@@ -1,5 +1,5 @@
-"""The admin adds sign-up domains with a button and removes them from their
-rows in a paged table, each change saved at once with its history row."""
+"""The admin adds sign-up domains with a button and removes the ticked ones,
+each change saved at once with its history row."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from openscientist.database.models import (
 from openscientist.webapp_components.pages import settings_panel
 from tests.admin_row import reset_admin_settings_row, set_admin_settings_row
 from tests.db_outage import Forwarder
+from tests.webapp.conftest import tick
 
 
 @pytest_asyncio.fixture
@@ -104,8 +105,9 @@ async def _domains_once(browser: SimulatedBrowser, expected: list[str]) -> None:
         await asyncio.sleep(0.02)
 
 
-def _remove(browser: SimulatedBrowser, domain: str) -> None:
-    browser.find(kind=ui.table, marker="approved-domains").trigger("remove", {"domain": domain})
+def _remove(browser: SimulatedBrowser, *domains: str) -> None:
+    tick(browser, "approved-domains", *({"domain": domain} for domain in domains))
+    browser.find(marker="remove-domains").click()
 
 
 def _add(browser: SimulatedBrowser, text: str) -> None:
@@ -203,6 +205,33 @@ async def test_a_change_applies_to_the_list_another_admin_stored_meanwhile(
         await browser.should_see("No domain is approved", retries=50)
 
     assert await _stored(test_engine) == []
+
+
+@pytest.mark.asyncio
+async def test_ticked_domains_are_removed_in_one_save(
+    signed_in_admin: tuple[UUID, str], test_engine: AsyncEngine
+) -> None:
+    admin, token = signed_in_admin
+    await set_admin_settings_row(
+        test_engine, auto_approve_email_domains=["a.example", "b.example", "c.example", "d.example"]
+    )
+    async with user_simulation(root=_settings_tab(admin)) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        await _domains_once(browser, ["a.example", "b.example", "c.example", "d.example"])
+        await _store_elsewhere(test_engine, ["a.example", "b.example", "d.example", "e.example"])
+        _remove(browser, "a.example", "b.example", "c.example", "never.example")
+        await _domains_once(browser, ["d.example", "e.example"])
+        await browser.should_see("Removed a.example, b.example", retries=50)
+        assert _table(browser).selected == []
+
+        _remove(browser, "c.example")
+        await browser.should_see("No ticked domain is approved any more", retries=50)
+
+    assert await _stored(test_engine) == ["d.example", "e.example"]
+    assert await _history(test_engine) == [
+        ("a.example, b.example, d.example, e.example", "d.example, e.example")
+    ]
 
 
 @pytest.mark.asyncio

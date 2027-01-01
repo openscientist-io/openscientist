@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -32,6 +32,7 @@ from openscientist.webapp_components.components.dialogs import (
 from openscientist.webapp_components.components.paged_table import TablePage
 from openscientist.webapp_components.pages.job_detail import _create_page_dialogs
 from tests.db_outage import Forwarder
+from tests.webapp.conftest import tick
 
 
 @pytest.fixture(autouse=True)
@@ -285,6 +286,128 @@ async def test_a_reopened_dialog_forgets_the_typed_email_and_the_selected_user(
         await browser.should_not_see(kind=ui.label, content=world.caller.email)
 
 
+async def _recipients(test_engine: AsyncEngine, *job_ids: UUID) -> set[UUID]:
+    """The users the jobs ``job_ids`` are shared with."""
+    async with AsyncSession(test_engine) as session:
+        return set(
+            await session.scalars(
+                select(JobShare.shared_with_user_id).where(JobShare.job_id.in_(job_ids))
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_owner_revokes_the_ticked_shares_of_this_job_only(
+    database: Forwarder,
+    seed_world: Callable[..., Awaitable[SimpleNamespace]],
+    test_engine: AsyncEngine,
+) -> None:
+    """A share of another job and one revoked meanwhile are left out, a
+    reopened dialog starts unticked, and losing the job refuses the rest."""
+    world = await seed_world(caller_level="view")
+    other = await seed_world()
+    async with AsyncSession(test_engine) as session:
+        foreign = await session.scalar(select(JobShare.id).where(JobShare.job_id == other.job.id))
+        login, token = Session.issue(
+            user_id=world.owner.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+        )
+        session.add(login)
+        await session.commit()
+    foreign_row = {"id": str(foreign), "email": "foreign@share.test"}
+
+    async def job_page() -> None:
+        dialog = render_share_dialog(str(world.job.id))
+        ui.button("Open sharing", on_click=dialog.open)
+
+    async with user_simulation(root=require_auth(job_page)) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        browser.find(kind=ui.button, content="Open sharing").click()
+        await browser.should_see(kind=ui.table, marker="share-list", retries=50)
+        [table] = browser.find(kind=ui.table, marker="share-list").elements
+        deadline = time.monotonic() + 5
+        while len(table.rows) != 2:
+            assert time.monotonic() < deadline, f"never loaded: {table.rows}"
+            await asyncio.sleep(0.02)
+        rows = {row["name"]: row for row in table.rows}
+        tick(browser, "share-list", rows["Caller"])
+        browser.find(kind=ui.button, content="Close").click()
+        browser.find(kind=ui.button, content="Open sharing").click()
+        deadline = time.monotonic() + 5
+        while table.selected:
+            assert time.monotonic() < deadline, "the reopened dialog kept its tick"
+            await asyncio.sleep(0.02)
+
+        tick(browser, "share-list", foreign_row)
+        browser.find(marker="revoke-shares").click()
+        await browser.should_see("No ticked share is left to revoke", retries=50)
+        assert await _recipients(test_engine, other.job.id) == {other.holder.id}
+
+        tick(
+            browser,
+            "share-list",
+            rows["Caller"],
+            foreign_row,
+            {"id": str(uuid4()), "email": "gone@share.test"},
+            {"id": "no-id", "email": "forged@share.test"},
+        )
+        browser.find(marker="revoke-shares").click()
+        await browser.should_see("Revoked 1 share", retries=50)
+        while len(table.rows) != 1 or table.selected:
+            assert time.monotonic() < deadline, f"never reloaded: {table.rows}"
+            await asyncio.sleep(0.02)
+
+        async with AsyncSession(test_engine) as session:
+            job = await session.get_one(Job, world.job.id)
+            job.owner_id = world.caller.id
+            await session.commit()
+        tick(browser, "share-list", rows["List Holder"])
+        browser.find(marker="revoke-shares").click()
+        await browser.should_see("Only the job owner can revoke shares", retries=50)
+        async with AsyncSession(test_engine) as session:
+            job = await session.get_one(Job, world.job.id)
+            job.owner_id = world.owner.id
+            await session.commit()
+
+    assert await _recipients(test_engine, world.job.id, other.job.id) == {
+        world.holder.id,
+        other.holder.id,
+    }
+
+
+@pytest.mark.asyncio
+async def test_shares_stay_when_the_database_fails_while_revoking(
+    database: Forwarder,
+    seed_world: Callable[..., Awaitable[SimpleNamespace]],
+    test_engine: AsyncEngine,
+) -> None:
+    world = await seed_world(caller_level="view")
+    before = await _recipients(test_engine, world.job.id)
+    async with AsyncSession(test_engine) as session:
+        login, token = Session.issue(
+            user_id=world.owner.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+        )
+        session.add(login)
+        share = await session.scalar(select(JobShare.id).where(JobShare.job_id == world.job.id))
+        await session.commit()
+
+    async def job_page() -> None:
+        dialog = render_share_dialog(str(world.job.id))
+        ui.button("Open sharing", on_click=dialog.open)
+
+    async with user_simulation(root=require_auth(job_page)) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        browser.find(kind=ui.button, content="Open sharing").click()
+        await browser.should_see(kind=ui.table, marker="share-list", retries=50)
+        tick(browser, "share-list", {"id": str(share)})
+        database.down()
+        browser.find(marker="revoke-shares").click()
+        await browser.should_see("Error revoking shares", retries=100)
+        database.up()
+    assert await _recipients(test_engine, world.job.id) == before
+
+
 @pytest.mark.asyncio
 async def test_the_job_page_builds_no_owner_dialogs_for_a_non_owner(tmp_path: Path) -> None:
     """A non-owner's job page has no share or bin dialog, so forged events
@@ -297,7 +420,7 @@ async def test_the_job_page_builds_no_owner_dialogs_for_a_non_owner(tmp_path: Pa
             is_owner=False,
         )
     assert dialogs.share is None
-    assert dialogs.delete is None
+    assert dialogs.open_delete is None
 
 
 @pytest.mark.asyncio
@@ -311,4 +434,4 @@ async def test_the_job_page_builds_the_owner_dialogs_for_the_owner(tmp_path: Pat
             is_owner=True,
         )
     assert dialogs.share is not None
-    assert dialogs.delete is not None
+    assert dialogs.open_delete is not None

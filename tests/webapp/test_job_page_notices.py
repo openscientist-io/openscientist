@@ -152,6 +152,54 @@ async def test_an_internal_error_does_not_blame_the_data_files(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (
+            "JSONDecodeError: Expecting value: line 1 column 1 (char 0) (raised in raw_decode at decoder.py:356)",
+            "Error: Expecting value: line 1 column 1 (char 0) (raised in raw_decode at decoder.py:356)",
+        ),
+        (
+            "Iteration 2 failed: API Error: Could not reach api.anthropic.com. Try again later.",
+            "API Error: Could not reach api.anthropic.com.",
+        ),
+        ("ValueError: no data in a.csv\nsecond line", "Error: no data in a.csv"),
+        (
+            "Iteration 2 failed: claude-sonnet-4.5 gave no answer. Try again later.",
+            "Iteration 2 failed: claude-sonnet-4.5 gave no answer",
+        ),
+    ],
+)
+async def test_an_error_message_is_not_cut_at_a_dot_inside_a_name(
+    labels_of: LabelsOf, error: str, shown: str
+) -> None:
+    assert shown in await labels_of(status="failed", error_message=error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame", ["check_budget at budget.py:226", "connect at mcp_server.py:12"])
+async def test_the_file_an_error_was_raised_in_does_not_choose_the_card(
+    labels_of: LabelsOf, frame: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=f"KeyError: 'x' (raised in {frame})")
+    assert "Unexpected Error" in labels
+
+
+@pytest.mark.asyncio
+async def test_an_unexpected_error_suggests_a_new_job_without_requiring_the_administrator(
+    labels_of: LabelsOf,
+) -> None:
+    labels = await labels_of(status="failed", error_message="Agent container exited with code 1")
+    steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
+    assert "Unexpected Error" in labels
+    assert steps == [
+        _NEW_JOB,
+        "If the problem persists, contact your administrator with the error details below",
+    ]
+    assert _NEEDS_ADMIN not in labels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "error",
     [
         "Agent image could not be pulled",
@@ -325,6 +373,35 @@ async def test_a_model_without_a_price_does_not_ask_for_a_larger_budget(
         f"{_NEW_JOB} once this is fixed",
     ]
     assert _NEEDS_ADMIN in labels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Report generation failed: The report prompt was too long for the model's context "
+        "(last known context 182000 tokens).",
+        "Iteration 4 failed: Prompt is too long",
+        'Iteration 4 failed: API Error: 400 {"type":"error","error":{"type":'
+        '"invalid_request_error","message":"prompt is too long: 213462 tokens > 200000 maximum"}}',
+        "Iteration 4 failed: Codex ran out of room in the model's context window. Start a new "
+        "thread or clear earlier history before retrying.",
+        "Iteration 4 failed: Error code: 400 - {'error': {'code': 'context_length_exceeded', "
+        "'message': \"This model's maximum context length is 128000 tokens.\"}}",
+    ],
+)
+async def test_a_job_too_long_for_its_model_does_not_ask_to_repeat_it(
+    labels_of: LabelsOf, error: str
+) -> None:
+    labels = await labels_of(status="failed", error_message=error)
+    steps = [text for bullet, text in pairwise(labels) if bullet == "•"]
+    assert "Job Too Long for the Model" in labels
+    assert steps == [
+        "Start a new job with a simpler question or fewer iterations",
+        "If the problem persists, contact your administrator about a model with a larger "
+        "context window",
+    ]
+    assert _NEEDS_ADMIN not in labels
 
 
 @pytest.mark.asyncio

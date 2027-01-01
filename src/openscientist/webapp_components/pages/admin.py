@@ -12,7 +12,7 @@ from uuid import UUID
 
 from nicegui import app, ui
 from nicegui.events import ValueChangeEventArguments
-from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy import Select, String, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin.administrators import grant_admin, revoke_admin
@@ -37,7 +37,11 @@ from openscientist.admin.orphan_jobs import (
     count_orphaned_jobs,
     list_orphaned_jobs,
 )
-from openscientist.auth.account import remove_user
+from openscientist.auth.account import (
+    AdministratorAccountError,
+    lock_user_without_jobs,
+    remove_user,
+)
 from openscientist.auth.fastapi_routes import _hash_token, generate_review_token
 from openscientist.auth.middleware import get_current_user_id, require_admin, require_auth
 from openscientist.budget import format_spend
@@ -45,14 +49,13 @@ from openscientist.database.models import Administrator, Job, ReviewToken, Sessi
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
 from openscientist.settings import get_settings
-from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     container_status_color,
+    counted,
     empty_on_open,
     format_uptime,
     icon_button_template,
-    make_action_button_slot,
     name_icon_button,
     render_dialog_actions,
     render_page_title,
@@ -62,8 +65,10 @@ from openscientist.webapp_components.components.common import (
     render_user_name_slot,
 )
 from openscientist.webapp_components.components.dialogs import (
+    change_each,
     open_confirm_dialog,
     render_dialog_title,
+    render_row_names,
 )
 from openscientist.webapp_components.components.job_table import (
     render_job_id_slot,
@@ -89,6 +94,7 @@ from openscientist.webapp_components.utils.address import PageAddress
 from openscientist.webapp_components.utils.permissions import admin_access, admin_user_id
 
 if TYPE_CHECKING:
+    from openscientist.job_manager import JobManager
     from openscientist.webapp_components.utils.container_dashboard import (
         ContainerInfo,
         DashboardData,
@@ -132,7 +138,7 @@ async def admin_page() -> None:
     render_navigator(active_page="admin")
     render_page_title("Admin")
 
-    with ui.column().classes("w-full max-w-7xl mx-auto px-4 gap-0"):
+    with ui.column().classes("w-full gap-0"):
         # Tabs for different admin functions
         with ui.tabs().props("outside-arrows").classes("w-full mb-4") as tabs:
             orphaned_tab = ui.tab("Orphaned Jobs", icon="work_off")
@@ -223,7 +229,6 @@ _ORPHANED_JOB_COLUMNS = [
         "align": "left",
         **shown_from("tablet"),
     },
-    {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
 
 
@@ -245,15 +250,6 @@ def _orphaned_job_rows(jobs: list[Job]) -> list[dict[str, Any]]:
 def _setup_orphaned_jobs_table(table: ui.table) -> None:
     table.add_slot("body-cell-id", render_job_id_slot(field_name="full_id"))
     table.add_slot("body-cell-title", render_job_title_slot("title", job_id_field="full_id"))
-    table.add_slot(
-        "body-cell-actions",
-        make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
-    )
-
-    async def handle_assign(e: Any) -> None:
-        await show_assign_dialog(e.args["full_id"])
-
-    table.on("assign", handle_assign)
 
 
 def orphaned_jobs_table() -> PagedTable:
@@ -270,15 +266,34 @@ def orphaned_jobs_table() -> PagedTable:
             total = await count_orphaned_jobs(session, search_query=search)
         return TablePage(_orphaned_job_rows(jobs), total)
 
-    return PagedTable(
+    async def assigned() -> None:
+        jobs.clear_selection()
+        await jobs.reload()
+
+    with render_search_actions() as actions:
+        assign_button = TickedAction(
+            "assign-jobs",
+            "person_add",
+            "primary",
+            "Assign the ticked jobs to a user",
+            lambda ticked: show_assign_dialog(ticked, assigned),
+        )
+    jobs = PagedTable(
         load_page,
         columns=_ORPHANED_JOB_COLUMNS,
         row_key="full_id",
         search_placeholder="Search orphaned jobs by ID or question",
         empty="No orphaned jobs found.",
         error_message="Error loading jobs. Check server logs for details.",
+        marker="orphaned-jobs",
         setup=_setup_orphaned_jobs_table,
+        dense=True,
+        selection="multiple",
+        row_name="title",
+        ticked_actions=[assign_button],
+        beside_search=actions,
     )
+    return jobs
 
 
 async def render_orphaned_jobs_panel() -> None:
@@ -301,13 +316,12 @@ _ASSIGNEE_COLUMNS: list[dict[str, Any]] = [
         "align": "left",
         **shown_from("tablet", wraps=True),
     },
-    {"name": "actions", "label": "", "field": "actions", "align": "right"},
 ]
 
 
-def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
-    """The users the orphaned job may go to, a page at a time, each with a
-    button assigning the job to them."""
+def assignee_table(on_pick: Callable[[bool], object]) -> PagedTable:
+    """The users orphaned jobs may go to, a page at a time with one tickable,
+    telling ``on_pick`` whether one is."""
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         access = await admin_access()
@@ -326,81 +340,101 @@ def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
 
     def setup(table: ui.table) -> None:
         table.add_slot("body-cell-name", render_user_name_slot())
-        table.add_slot(
-            "body-cell-actions",
-            make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
-        )
-        table.on(
-            "assign",
-            lambda event: _confirm_assign_orphaned_job(job_id, event.args["id"], dialog=dialog),
-        )
+        table.on_select(lambda event: on_pick(bool(event.selection)))
 
     return PagedTable(
         load_page,
         columns=_ASSIGNEE_COLUMNS,
         row_key="id",
         search_placeholder="Search users by name or email",
-        empty="No user to assign the job to.",
+        empty="No user to assign the jobs to.",
         error_message="Error loading users. Check server logs for details.",
+        marker="assignees",
         setup=setup,
         dense=True,
+        selection="single",
     )
 
 
-async def show_assign_dialog(job_id: str) -> None:
-    """Show dialog to assign a job to a user."""
+async def show_assign_dialog(
+    job_ids: list[str], on_assigned: Callable[[], Awaitable[None]]
+) -> None:
+    """Ask for the user the jobs among ``job_ids`` that are still orphaned go to."""
+    access = await admin_access()
+    if access is None:
+        return
+    async with access.session() as session:
+        found = await session.scalars(
+            select(Job)
+            .where(Job.owner_id.is_(None), Job.id.cast(String).in_(job_ids))
+            .order_by(Job.created_at.desc(), Job.id)
+        )
+        questions = {job.id: job.research_question for job in found}
+    if not questions:
+        await on_assigned()
+        return
+
+    async def assign() -> None:
+        [user] = users.selected
+        dialog.close()
+        await _assign_jobs(questions, UUID(str(user["id"])), str(user["name"]), on_assigned)
+
+    one = len(questions) == 1
     with ui.dialog() as dialog, ui.card().classes("w-[640px] max-w-full"):
-        render_dialog_title(dialog, "Assign Job to User").classes("text-lg font-bold mb-4")
-        with ui.row().classes("items-center gap-2 mb-4"):
-            ui.label("Job:").classes("text-sm text-gray-600")
-            render_job_id_badge(job_id)
-        users = assignee_table(job_id, dialog)
-        with ui.row().classes("w-full justify-end mt-2"):
-            ui.button("Cancel", on_click=dialog.close).props("flat")
+        render_dialog_title(dialog, "Assign job" if one else "Assign jobs").classes(
+            "text-lg font-bold"
+        )
+        ui.label(
+            "Assign this job to a user."
+            if one
+            else f"Assign these {counted(len(questions), 'job')} to one user."
+        )
+        render_row_names(list(questions.values()))
+        users = assignee_table(lambda picked: assign_button.set_enabled(picked))
+        assign_button = render_dialog_actions(
+            on_confirm=assign, on_cancel=dialog.close, confirm_label="Assign"
+        ).mark("confirm-assign")
+        assign_button.disable()
     dialog.open()
     await users.show_first_page()
 
 
-async def _confirm_assign_orphaned_job(
-    job_id: str, selected_user_id: str, *, dialog: ui.dialog
+@in_page_client
+async def _assign_jobs(
+    questions: dict[UUID, str],
+    user_id: UUID,
+    user_name: str,
+    on_assigned: Callable[[], Awaitable[None]],
 ) -> None:
-    """Assign an orphaned job once the caller's admin session survives a re-check."""
+    """Assign the jobs in ``questions``, their research questions by id, once
+    the caller's admin session survives a re-check."""
     access = await admin_access()
     if access is None:
         return
-    try:
-        job_uuid, user_uuid = UUID(job_id), UUID(selected_user_id)
+
+    async def assign(job_id: UUID) -> bool:
         async with access.session() as session:
-            result = await assign_orphaned_job(session=session, job_id=job_uuid, user_id=user_uuid)
-        if result.ok:
-            ui.notify("Job assigned successfully", type="positive")
-            dialog.close()
-            ui.navigate.reload()
-            return
-        if result.reason == "job_not_found":
-            ui.notify("Job not found", type="negative")
-            return
-        if result.reason == "already_owned":
-            ui.notify("Job is no longer orphaned", type="warning")
-            return
-        if result.reason == "user_not_found":
-            ui.notify("Selected user was not found", type="negative")
-            return
-        ui.notify("Failed to assign job", type="negative")
-    except (TypeError, KeyError, ValueError):
-        ui.notify("Invalid user selection", type="negative")
-    except Exception as e:
-        logger.error("Error assigning job: %s", e, exc_info=True)
-        ui.notify("Failed to assign job. Check server logs.", type="negative")
+            return (await assign_orphaned_job(session, job_id, user_id)).ok
+
+    await change_each(
+        questions,
+        assign,
+        done=lambda count: f"Assigned {counted(count, 'job')} to {user_name}",
+        undone="Could not assign",
+    )
+    await on_assigned()
 
 
-async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
+async def delete_user(
+    session: AsyncSession, user_id: UUID, job_manager: "JobManager"
+) -> tuple[bool, str]:
     """
-    Delete a user from the system.
+    Delete a user and their jobs from the system.
 
     Args:
         session: Admin database session
         user_id: User to delete
+        job_manager: Cancels and deletes the user's jobs
 
     Returns:
         Tuple of (success, message)
@@ -414,9 +448,10 @@ async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
     if current_user_id == str(user_id):
         return False, "You cannot delete your own account"
 
-    stmt = select(User).where(User.id == user_id)
-    result = await session.execute(stmt)
-    user = result.scalar_one_or_none()
+    try:
+        user = await lock_user_without_jobs(session, user_id, job_manager)
+    except AdministratorAccountError:
+        return False, "Remove an administrator's admin rights before deleting their account"
 
     if not user:
         return False, "User not found"
@@ -867,9 +902,34 @@ def pending_summary_text(summary: PendingSummary, now: datetime) -> str:
     )
 
 
+async def _emails_of(session: AsyncSession, user_ids: list[UUID]) -> dict[UUID, str]:
+    """The emails of those of ``user_ids`` that still exist, in order."""
+    found = await session.execute(
+        select(User.id, User.email).where(User.id.in_(user_ids)).order_by(User.email)
+    )
+    return dict(found.tuples().all())
+
+
+async def _emails_for_admin(user_ids: list[UUID]) -> dict[UUID, str] | None:
+    """``_emails_of`` once the caller's admin session survives a re-check, or
+    None after telling the admin why the emails could not be read."""
+    access = await admin_access()
+    if access is None:
+        return None
+    try:
+        async with access.session() as session:
+            return await _emails_of(session, user_ids)
+    except Exception as ex:
+        logger.error("Error reading the emails of users %s: %s", user_ids, ex, exc_info=True)
+        ui.notify("Failed to read the accounts. Check server logs.", type="negative")
+        return None
+
+
 async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable[None]]) -> None:
-    """Delete ``user_ids`` once the caller's admin session survives a re-check,
-    telling the admin how many went and why any stayed."""
+    """Delete ``user_ids`` and their jobs once the caller's admin session survives
+    a re-check, telling the admin how many went and why any stayed."""
+    from openscientist.web_app import get_job_manager
+
     access = await admin_access()
     if access is None:
         return
@@ -878,7 +938,7 @@ async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable
     try:
         async with access.session() as session:
             for user_id in user_ids:
-                success, message = await delete_user(session, user_id)
+                success, message = await delete_user(session, user_id, get_job_manager())
                 if success:
                     deleted.append(user_id)
                 else:
@@ -1010,14 +1070,24 @@ async def render_users_panel(
             run=partial(_change_ticked, reject_users, user_ids, changed),
         )
 
-    def delete_ticked(ticked: list[str]) -> None:
-        user_ids = [UUID(key) for key in ticked]
+    async def delete_ticked(ticked: list[str]) -> None:
+        emails = await _emails_for_admin([UUID(key) for key in ticked])
+        if emails is None:
+            return
+        if not emails:
+            await changed()
+            return
+        one = len(emails) == 1
         open_confirm_dialog(
-            title="Delete Users",
-            question=f"Delete {account_count(len(user_ids))}?",
-            detail="This removes the accounts. Their jobs become orphaned.",
-            confirm_label=f"Delete {account_count(len(user_ids))}",
-            run=partial(_delete_users, user_ids, changed),
+            title="Delete account" if one else "Delete accounts",
+            question=f"Delete {account_count(len(emails))}?",
+            items=list(emails.values()),
+            detail=f"This deletes the {'account and all its' if one else 'accounts and all their'} "
+            "jobs, with their reports, findings, chats and files, for everyone who can see them. "
+            "This cannot be undone.",
+            confirm_label=f"Delete {account_count(len(emails))}",
+            run=partial(_delete_users, list(emails), changed),
+            typed=next(iter(emails.values())) if one else str(len(emails)),
         )
 
     async def export_ticked(ticked: list[str]) -> None:
@@ -1558,18 +1628,6 @@ _REVIEW_TOKEN_STATUS_SLOT = r"""
 </q-td>
 """
 
-_REVOKE_TOKEN_BUTTON = icon_button_template(
-    'v-if="props.row.can_revoke" flat dense size="sm" color="negative" icon="block" '
-    "@click=\"$parent.$emit('revoke', props.row)\"",
-    "'Revoke token'",
-)
-
-_REVIEW_TOKEN_ACTIONS_SLOT = f"""
-<q-td :props="props">{_REVOKE_TOKEN_BUTTON}
-    <span v-else class="text-grey">-</span>
-</q-td>
-"""
-
 
 def _review_token_columns() -> list[dict[str, Any]]:
     return [
@@ -1595,7 +1653,6 @@ def _review_token_columns() -> list[dict[str, Any]]:
             "align": "left",
             **shown_from("tablet"),
         },
-        {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
     ]
 
 
@@ -1720,6 +1777,14 @@ async def render_review_tokens_panel() -> None:
 
         create_dialog = _create_token_dialog(lambda: tokens.show_first_page())
         with render_search_actions() as actions:
+            revoke_button = TickedAction(
+                "revoke-tokens",
+                "block",
+                "negative",
+                "Revoke the ticked tokens",
+                lambda ticked: _open_revoke_tokens_dialog(ticked, revoked),
+                applies=lambda row: bool(row["can_revoke"]),
+            )
             render_search_action(
                 "open-create-token", "add", "primary", "Create a review token", create_dialog.open
             )
@@ -1738,21 +1803,12 @@ async def render_review_tokens_panel() -> None:
                 )
                 return TablePage(_review_token_rows(list(page.scalars())), total)
 
+        async def revoked() -> None:
+            tokens.clear_selection()
+            await tokens.reload()
+
         def setup(table: ui.table) -> None:
             table.add_slot("body-cell-status", _REVIEW_TOKEN_STATUS_SLOT)
-            table.add_slot("body-cell-actions", _REVIEW_TOKEN_ACTIONS_SLOT)
-
-            async def handle_revoke(e: Any) -> None:
-                token_id = e.args.get("id")
-                if not token_id:
-                    return
-                _open_revoke_token_dialog(
-                    token_id=token_id,
-                    token_label=e.args.get("label", ""),
-                    on_revoked=tokens.reload,
-                )
-
-            table.on("revoke", handle_revoke)
 
         tokens = PagedTable(
             load_page,
@@ -1761,7 +1817,11 @@ async def render_review_tokens_panel() -> None:
             search_placeholder="Search review tokens by label",
             empty="No review tokens yet. Create one to get started.",
             error_message="Failed to load review tokens. Check server logs.",
+            marker="review-tokens",
             setup=setup,
+            dense=True,
+            selection="multiple",
+            ticked_actions=[revoke_button],
             beside_search=actions,
         )
     await tokens.reload()
@@ -1797,50 +1857,55 @@ async def _show_token_created_dialog(magic_link: str) -> None:
 
 
 @in_page_client
-async def _confirm_revoke_review_token(
-    token_id: str,
-    *,
-    dialog: ui.dialog,
-    on_revoked: Callable[[], Awaitable[None]],
+async def _revoke_review_tokens(
+    labels: dict[UUID, str], on_revoked: Callable[[], Awaitable[None]]
 ) -> None:
-    """Revoke a review token once the caller's admin session survives a re-check."""
+    """Revoke the tokens in ``labels``, their labels by id, once the caller's
+    admin session survives a re-check."""
     access = await admin_access()
     if access is None:
         return
-    try:
-        target = UUID(token_id)
+
+    async def revoke(token_id: UUID) -> bool:
         async with access.session() as session:
-            success, message = await revoke_review_token(session, target)
-        ui.notify(message, type="positive" if success else "negative")
-        dialog.close()
-        if success:
-            await on_revoked()
-    except Exception as exc:
-        logger.error("Failed to revoke review token: %s", exc, exc_info=True)
-        ui.notify("Failed to revoke token. Please try again.", type="negative")
+            revoked, _ = await revoke_review_token(session, token_id)
+        return revoked
+
+    await change_each(
+        labels,
+        revoke,
+        done=lambda count: f"Revoked {counted(count, 'review token')}",
+        undone="Could not revoke",
+    )
+    await on_revoked()
 
 
-def _open_revoke_token_dialog(
-    *,
-    token_id: str,
-    token_label: str,
-    on_revoked: Callable[[], Awaitable[None]],
+async def _open_revoke_tokens_dialog(
+    token_ids: list[str], on_revoked: Callable[[], Awaitable[None]]
 ) -> None:
-    """Open confirmation dialog for token revocation."""
-
-    async def do_revoke() -> None:
-        await _confirm_revoke_review_token(token_id, dialog=dialog, on_revoked=on_revoked)
-
-    with ui.dialog() as dialog, ui.card().classes("w-96"):
-        render_dialog_title(dialog, "Revoke Review Token").classes("text-lg font-bold mb-2")
-        ui.label(f'Are you sure you want to revoke the token "{token_label}"?').classes("mb-2")
-        ui.label("The link stops working and the reviewer's open sessions end.").classes(
-            "text-sm text-gray-600 mb-4"
+    """Ask before revoking the tokens among ``token_ids`` that are still active."""
+    access = await admin_access()
+    if access is None:
+        return
+    async with access.session() as session:
+        found = await session.scalars(
+            _review_tokens_query("")
+            .where(ReviewToken.is_active, ReviewToken.id.cast(String).in_(token_ids))
+            .order_by(ReviewToken.created_at.desc(), ReviewToken.id)
         )
-        render_dialog_actions(
-            on_confirm=do_revoke,
-            on_cancel=dialog.close,
-            confirm_label="Revoke",
-            confirm_props="color=negative",
-        )
-    dialog.open()
+        labels = {token.id: token.label for token in found}
+    if not labels:
+        await on_revoked()
+        return
+    one = len(labels) == 1
+    count = counted(len(labels), "review token")
+    open_confirm_dialog(
+        title="Revoke review token" if one else "Revoke review tokens",
+        question="Revoke this review token?" if one else f"Revoke these {count}?",
+        items=list(labels.values()),
+        detail="The link stops working and the reviewer's open sessions end."
+        if one
+        else "Their links stop working and the reviewers' open sessions end.",
+        confirm_label=f"Revoke {count}",
+        run=partial(_revoke_review_tokens, labels, on_revoked),
+    )

@@ -32,9 +32,7 @@ _LONG_QUESTION = (
     "reprogramming of the flight muscle?"
 )
 
-#: The page's horizontal padding at every viewport (content 16px plus tab
-#: panel 16px, each side).
-_CONTENT_PAD = 32
+_CONTENT_PAD = 16
 
 #: The engine lacks Tailwind and only matches the print medium, so what the
 #: columns' Tailwind classes do on a phone is stated outright.
