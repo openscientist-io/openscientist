@@ -154,6 +154,30 @@ def test_a_diagram_that_cites_a_paper_is_drawn(tmp_path: Path) -> None:
 
 
 @pytest.mark.requires_graphviz
+@pytest.mark.parametrize("indent", ["  ", "   ", "    "])
+def test_a_diagram_inside_a_list_is_drawn(tmp_path: Path, indent: str) -> None:
+    block = "\n".join(indent + line for line in ("```dot", "digraph { a -> b }", "```"))
+    html = _render(tmp_path, f"1. First step\n\n{block}\n\n2. Second step\n")
+    assert '<figure class="diagram"><svg' in html
+    assert "digraph" not in html
+    assert "Second step" in html
+
+
+@pytest.mark.requires_graphviz
+def test_a_line_of_inline_code_does_not_hide_the_next_diagram(tmp_path: Path) -> None:
+    html = _render(tmp_path, "```x = 1``` sets it.\n\n```dot\ndigraph { a -> b }\n```\n")
+    assert "<code>x = 1</code> sets it." in html
+    assert '<figure class="diagram"><svg' in html
+
+
+@pytest.mark.parametrize("indent", ["", "    "])
+def test_an_indented_dot_block_inside_another_fence_stays_code(tmp_path: Path, indent: str) -> None:
+    lines = ("```python", '"""', "    ```dot", "    digraph { a -> b }", "    ```", '"""', "```")
+    html = _render(tmp_path, "- Code\n\n" + "\n".join(indent + line for line in lines))
+    assert "<svg" not in html
+
+
+@pytest.mark.requires_graphviz
 def test_report_caps_graphviz_calls(tmp_path: Path) -> None:
     markdown = "\n".join(f"```dot\ndigraph {{ cap{i} -> b }}\n```" for i in range(12))
     with patch.object(subprocess, "run", wraps=subprocess.run) as run:

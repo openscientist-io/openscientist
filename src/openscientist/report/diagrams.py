@@ -72,8 +72,9 @@ _DEFAULT_STYLE = (
     "-Ecolor=#5d6d7e",
 )
 
-# An opening fence and the info string that marks a Graphviz block.
-_FENCE_OPEN = re.compile(r"^(?P<fence>`{3,}|~{3,})\s*(?P<info>[\w+-]*)")
+# An opening fence and the info string that marks a Graphviz block. Backticks
+# later in the line make it inline code.
+_FENCE_OPEN = re.compile(r"^(?P<indent> *)(?P<fence>`{3,}+(?!.*`)|~{3,})\s*(?P<info>[\w+-]*)")
 _NAMES_DRAWING = re.compile(r"\bicon\b")
 # Graphviz escapes the agent's text, so only an inserted drawing matches.
 _SHOWN_DRAWING = re.compile(r'<svg data-drawing="([^"]+)"')
@@ -285,8 +286,8 @@ def _diagram_html(source: str, *, deadline: float, allowed: bool) -> str:
 
 
 class _DiagramPreprocessor(Preprocessor):  # type: ignore[misc]
-    """Swap each top-level ```dot block for its drawn diagram, before the
-    fenced code extension sees it. A dot block inside another fence is code."""
+    """Swap each ```dot block for its drawn diagram, before the fenced code
+    extension sees it. A dot block inside another fence is code."""
 
     def __init__(self, md: Markdown, drawings: dict[str, Drawing]) -> None:
         super().__init__(md)
@@ -304,7 +305,9 @@ class _DiagramPreprocessor(Preprocessor):  # type: ignore[misc]
                 index += 1
                 continue
             fence = match["fence"]
-            close = re.compile(rf"^{re.escape(fence[0])}{{{len(fence)},}}\s*$")
+            # A fence indented further belongs to the block's own text.
+            deepest = len(match["indent"]) + 3
+            close = re.compile(rf"^ {{0,{deepest}}}{re.escape(fence[0])}{{{len(fence)},}}\s*$")
             end = next(
                 (i for i in range(index + 1, len(lines)) if close.match(lines[i])), len(lines)
             )
@@ -320,7 +323,8 @@ class _DiagramPreprocessor(Preprocessor):  # type: ignore[misc]
                     drawing = load_catalogue()[html.unescape(name)]
                     self._drawings[drawing.id] = drawing
                 placeholder = self.md.htmlStash.store(rendered)
-                out.extend(["", placeholder, ""])
+                # The indent keeps the diagram in a list item that the block was in.
+                out.extend(["", match["indent"] + placeholder, ""])
             else:
                 out.extend(block)
             index = end + 1
