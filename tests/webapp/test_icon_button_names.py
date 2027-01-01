@@ -45,7 +45,6 @@ from openscientist.webapp_components.pages.admin import (
     render_orphaned_jobs_panel,
     render_review_tokens_panel,
     render_users_panel,
-    show_assign_dialog,
 )
 from openscientist.webapp_components.pages.api_keys import _show_key_created_dialog, api_keys_page
 from openscientist.webapp_components.pages.datasets_list import dataset_detail_page
@@ -302,8 +301,11 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
     ),
     ("API keys", lambda world: api_keys_page(), {"block": "Revoke the ticked active keys"}),
     ("admin users", lambda world: render_users_panel(), {}),
-    ("orphaned jobs", lambda world: render_orphaned_jobs_panel(), {"person_add": "'Assign'"}),
-    ("assign dialog", lambda world: show_assign_dialog(world.job), {"person_add": "'Assign'"}),
+    (
+        "orphaned jobs",
+        lambda world: render_orphaned_jobs_panel(),
+        {"person_add": "Assign the ticked jobs to a user"},
+    ),
     (
         "review tokens",
         lambda world: render_review_tokens_panel(),

@@ -344,9 +344,7 @@ async def test_demoted_admin_cannot_assign_orphaned_job(
     async with _session(test_engine) as db:
         await _demote_admin(db, admin_actor["user_id"])
 
-    await admin_page._confirm_assign_orphaned_job(
-        str(orphan.id), str(recipient.id), dialog=MagicMock()
-    )
+    await admin_page._assign_jobs({orphan.id: "Question?"}, recipient.id, "Recipient", _noop)
 
     async with _session(test_engine) as db:
         row = await db.get(Job, orphan.id)
@@ -362,13 +360,10 @@ async def test_live_admin_can_assign_orphaned_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _page_cookie(monkeypatch, admin_actor["session_id"])
-    mock_ui = MagicMock()
-    monkeypatch.setattr(admin_page, "ui", mock_ui)
+    monkeypatch.setattr(dialogs_module, "ui", MagicMock())
     recipient, orphan = orphan_pair
 
-    await admin_page._confirm_assign_orphaned_job(
-        str(orphan.id), str(recipient.id), dialog=MagicMock()
-    )
+    await admin_page._assign_jobs({orphan.id: "Question?"}, recipient.id, "Recipient", _noop)
 
     async with _session(test_engine) as db:
         row = await db.get(Job, orphan.id)

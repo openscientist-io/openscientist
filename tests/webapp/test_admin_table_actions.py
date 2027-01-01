@@ -16,11 +16,12 @@ import pytest_asyncio
 from nicegui import ui
 from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from openscientist.database.models import Administrator, ReviewToken, Session, User
+from openscientist.database.models import Administrator, Job, ReviewToken, Session, User
 from openscientist.webapp_components.pages.admin import (
+    render_orphaned_jobs_panel,
     render_review_tokens_panel,
     render_users_panel,
 )
@@ -211,3 +212,127 @@ async def test_an_admin_demoted_before_confirming_revokes_no_review_token(
         "Doomed reviewer",
         "Kept reviewer",
     }
+
+
+@dataclass(frozen=True)
+class _Orphans:
+    first: UUID
+    second: UUID
+    owned: UUID
+
+
+@pytest_asyncio.fixture
+async def orphans(admin_world: AdminWorld, test_engine: AsyncEngine) -> AsyncIterator[_Orphans]:
+    """Two orphaned jobs and one the admin owns."""
+    jobs = [
+        Job(owner_id=None, research_question="First orphan?", status="completed"),
+        Job(owner_id=None, research_question="Second orphan?", status="completed"),
+        Job(owner_id=admin_world.admin, research_question="Owned already?", status="completed"),
+    ]
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        db.add_all(jobs)
+        await db.commit()
+    yield _Orphans(*(job.id for job in jobs))
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(Job).where(Job.id.in_([job.id for job in jobs])))
+        await db.commit()
+
+
+async def _owners(test_engine: AsyncEngine, orphans: _Orphans) -> list[str | None]:
+    """The owner of each job of ``orphans``, in order."""
+    async with AsyncSession(test_engine) as db:
+        jobs = [
+            await db.get_one(Job, job_id)
+            for job_id in (orphans.first, orphans.second, orphans.owned)
+        ]
+    return [None if job.owner_id is None else str(job.owner_id) for job in jobs]
+
+
+def _orphan_rows(browser: SimulatedBrowser) -> dict[str, dict[str, Any]]:
+    [table] = browser.find(kind=ui.table, marker="orphaned-jobs").elements
+    return {row["full_id"]: row for row in table.rows}
+
+
+async def _pick_user(browser: SimulatedBrowser, user_id: str) -> None:
+    """Tick ``user_id`` in the open assign dialog."""
+    await browser.should_see(kind=ui.table, marker="assignees", retries=50)
+    browser.find(kind=ui.input, marker="assignees-search").type("@tables.test")
+    [users] = browser.find(kind=ui.table, marker="assignees").elements
+    deadline = time.monotonic() + 5
+    while user_id not in (found := {row["id"]: row for row in users.rows}):
+        assert time.monotonic() < deadline, f"never listed: {users.rows}"
+        await asyncio.sleep(0.02)
+    tick(browser, "assignees", found[user_id])
+
+
+@pytest.mark.asyncio
+async def test_ticked_orphaned_jobs_go_to_one_user_and_the_one_taken_meanwhile_is_named(
+    admin_world: AdminWorld, orphans: _Orphans, test_engine: AsyncEngine
+) -> None:
+    async with user_simulation(root=render_orphaned_jobs_panel) as browser:
+        browser.http_client.cookies.set("session_token", admin_world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, marker="orphaned-jobs", retries=50)
+        rows = _orphan_rows(browser)
+        assert str(orphans.owned) not in rows
+        tick(
+            browser,
+            "orphaned-jobs",
+            rows[str(orphans.first)],
+            rows[str(orphans.second)],
+            {"full_id": str(orphans.owned), "title": "Owned already?"},
+            {"full_id": "no-id", "title": "Forged"},
+        )
+        browser.find(marker="assign-jobs").click()
+        await browser.should_see("Assign these 2 jobs to one user.", retries=50)
+        await browser.should_see(kind=ui.item_label, content="First orphan?")
+        await browser.should_not_see(kind=ui.item_label, content="Owned already?")
+        assert not _enabled(browser, "confirm-assign")
+        await _pick_user(browser, admin_world.kept_user)
+        assert _enabled(browser, "confirm-assign")
+        async with AsyncSession(test_engine) as db:
+            await db.execute(
+                update(Job).where(Job.id == orphans.second).values(owner_id=admin_world.admin)
+            )
+            await db.commit()
+        browser.find(marker="confirm-assign").click()
+        await browser.should_see(
+            'Assigned 1 job to Kept. Could not assign "Second orphan?"', retries=50
+        )
+        await _unticked_orphans(browser)
+    admin = str(admin_world.admin)
+    assert await _owners(test_engine, orphans) == [admin_world.kept_user, admin, admin]
+
+
+async def _unticked_orphans(browser: SimulatedBrowser) -> None:
+    """Wait until the table, hidden once it has no rows, holds no tick and no assigned job."""
+    assert browser.client is not None
+    [table] = [
+        element
+        for element in browser.client.layout.descendants()
+        if isinstance(element, ui.table) and "orphaned-jobs" in element._markers
+    ]
+    deadline = time.monotonic() + 5
+    while table.selected or any("orphan?" in row["title"] for row in table.rows):
+        assert time.monotonic() < deadline, f"still listed: {table.rows}"
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+async def test_assigning_jobs_that_all_found_an_owner_meanwhile_opens_no_dialog(
+    admin_world: AdminWorld, orphans: _Orphans, test_engine: AsyncEngine
+) -> None:
+    async with user_simulation(root=render_orphaned_jobs_panel) as browser:
+        browser.http_client.cookies.set("session_token", admin_world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, marker="orphaned-jobs", retries=50)
+        rows = _orphan_rows(browser)
+        tick(browser, "orphaned-jobs", rows[str(orphans.first)], rows[str(orphans.second)])
+        async with AsyncSession(test_engine) as db:
+            await db.execute(
+                update(Job).where(Job.owner_id.is_(None)).values(owner_id=admin_world.admin)
+            )
+            await db.commit()
+        browser.find(marker="assign-jobs").click()
+        await _unticked_orphans(browser)
+        await browser.should_not_see(marker="confirm-assign")

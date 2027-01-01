@@ -45,7 +45,6 @@ from openscientist.database.models import Administrator, Job, ReviewToken, Sessi
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
 from openscientist.settings import get_settings
-from openscientist.webapp_components.components.badges import render_job_id_badge
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     FONTAWESOME_HEAD_HTML,
@@ -54,7 +53,6 @@ from openscientist.webapp_components.components.common import (
     empty_on_open,
     format_uptime,
     icon_button_template,
-    make_action_button_slot,
     name_icon_button,
     render_dialog_actions,
     render_page_title,
@@ -67,6 +65,7 @@ from openscientist.webapp_components.components.dialogs import (
     change_each,
     open_confirm_dialog,
     render_dialog_title,
+    render_row_names,
 )
 from openscientist.webapp_components.components.job_table import (
     render_job_id_slot,
@@ -229,7 +228,6 @@ _ORPHANED_JOB_COLUMNS = [
         "align": "left",
         **shown_from("tablet"),
     },
-    {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
 ]
 
 
@@ -251,15 +249,6 @@ def _orphaned_job_rows(jobs: list[Job]) -> list[dict[str, Any]]:
 def _setup_orphaned_jobs_table(table: ui.table) -> None:
     table.add_slot("body-cell-id", render_job_id_slot(field_name="full_id"))
     table.add_slot("body-cell-title", render_job_title_slot("title", job_id_field="full_id"))
-    table.add_slot(
-        "body-cell-actions",
-        make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
-    )
-
-    async def handle_assign(e: Any) -> None:
-        await show_assign_dialog(e.args["full_id"])
-
-    table.on("assign", handle_assign)
 
 
 def orphaned_jobs_table() -> PagedTable:
@@ -276,15 +265,34 @@ def orphaned_jobs_table() -> PagedTable:
             total = await count_orphaned_jobs(session, search_query=search)
         return TablePage(_orphaned_job_rows(jobs), total)
 
-    return PagedTable(
+    async def assigned() -> None:
+        jobs.clear_selection()
+        await jobs.reload()
+
+    with render_search_actions() as actions:
+        assign_button = TickedAction(
+            "assign-jobs",
+            "person_add",
+            "primary",
+            "Assign the ticked jobs to a user",
+            lambda ticked: show_assign_dialog(ticked, assigned),
+        )
+    jobs = PagedTable(
         load_page,
         columns=_ORPHANED_JOB_COLUMNS,
         row_key="full_id",
         search_placeholder="Search orphaned jobs by ID or question",
         empty="No orphaned jobs found.",
         error_message="Error loading jobs. Check server logs for details.",
+        marker="orphaned-jobs",
         setup=_setup_orphaned_jobs_table,
+        dense=True,
+        selection="multiple",
+        row_name="title",
+        ticked_actions=[assign_button],
+        beside_search=actions,
     )
+    return jobs
 
 
 async def render_orphaned_jobs_panel() -> None:
@@ -307,13 +315,12 @@ _ASSIGNEE_COLUMNS: list[dict[str, Any]] = [
         "align": "left",
         **shown_from("tablet", wraps=True),
     },
-    {"name": "actions", "label": "", "field": "actions", "align": "right"},
 ]
 
 
-def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
-    """The users the orphaned job may go to, a page at a time, each with a
-    button assigning the job to them."""
+def assignee_table(on_pick: Callable[[bool], object]) -> PagedTable:
+    """The users orphaned jobs may go to, a page at a time with one tickable,
+    telling ``on_pick`` whether one is."""
 
     async def load_page(search: str, offset: int, limit: int) -> TablePage | None:
         access = await admin_access()
@@ -332,72 +339,89 @@ def assignee_table(job_id: str, dialog: ui.dialog) -> PagedTable:
 
     def setup(table: ui.table) -> None:
         table.add_slot("body-cell-name", render_user_name_slot())
-        table.add_slot(
-            "body-cell-actions",
-            make_action_button_slot(label="Assign", event_name="assign", icon="person_add"),
-        )
-        table.on(
-            "assign",
-            lambda event: _confirm_assign_orphaned_job(job_id, event.args["id"], dialog=dialog),
-        )
+        table.on_select(lambda event: on_pick(bool(event.selection)))
 
     return PagedTable(
         load_page,
         columns=_ASSIGNEE_COLUMNS,
         row_key="id",
         search_placeholder="Search users by name or email",
-        empty="No user to assign the job to.",
+        empty="No user to assign the jobs to.",
         error_message="Error loading users. Check server logs for details.",
+        marker="assignees",
         setup=setup,
         dense=True,
+        selection="single",
     )
 
 
-async def show_assign_dialog(job_id: str) -> None:
-    """Show dialog to assign a job to a user."""
+async def show_assign_dialog(
+    job_ids: list[str], on_assigned: Callable[[], Awaitable[None]]
+) -> None:
+    """Ask for the user the jobs among ``job_ids`` that are still orphaned go to."""
+    access = await admin_access()
+    if access is None:
+        return
+    async with access.session() as session:
+        found = await session.scalars(
+            select(Job)
+            .where(Job.owner_id.is_(None), Job.id.cast(String).in_(job_ids))
+            .order_by(Job.created_at.desc(), Job.id)
+        )
+        questions = {job.id: job.research_question for job in found}
+    if not questions:
+        await on_assigned()
+        return
+
+    async def assign() -> None:
+        [user] = users.selected
+        dialog.close()
+        await _assign_jobs(questions, UUID(str(user["id"])), str(user["name"]), on_assigned)
+
+    one = len(questions) == 1
     with ui.dialog() as dialog, ui.card().classes("w-[640px] max-w-full"):
-        render_dialog_title(dialog, "Assign Job to User").classes("text-lg font-bold mb-4")
-        with ui.row().classes("items-center gap-2 mb-4"):
-            ui.label("Job:").classes("text-sm text-gray-600")
-            render_job_id_badge(job_id)
-        users = assignee_table(job_id, dialog)
-        with ui.row().classes("w-full justify-end mt-2"):
-            ui.button("Cancel", on_click=dialog.close).props("flat")
+        render_dialog_title(dialog, "Assign job" if one else "Assign jobs").classes(
+            "text-lg font-bold"
+        )
+        ui.label(
+            "Assign this job to a user."
+            if one
+            else f"Assign these {counted(len(questions), 'job')} to one user."
+        )
+        render_row_names(list(questions.values()))
+        users = assignee_table(lambda picked: assign_button.set_enabled(picked))
+        assign_button = render_dialog_actions(
+            on_confirm=assign, on_cancel=dialog.close, confirm_label="Assign"
+        ).mark("confirm-assign")
+        assign_button.disable()
     dialog.open()
     await users.show_first_page()
 
 
-async def _confirm_assign_orphaned_job(
-    job_id: str, selected_user_id: str, *, dialog: ui.dialog
+@in_page_client
+async def _assign_jobs(
+    questions: dict[UUID, str],
+    user_id: UUID,
+    user_name: str,
+    on_assigned: Callable[[], Awaitable[None]],
 ) -> None:
-    """Assign an orphaned job once the caller's admin session survives a re-check."""
+    """Assign the jobs in ``questions``, their research questions by id, once
+    the caller's admin session survives a re-check."""
     access = await admin_access()
     if access is None:
         return
-    try:
-        job_uuid, user_uuid = UUID(job_id), UUID(selected_user_id)
+
+    async def assign(job_id: UUID) -> bool:
         async with access.session() as session:
-            result = await assign_orphaned_job(session=session, job_id=job_uuid, user_id=user_uuid)
-        if result.ok:
-            ui.notify("Job assigned successfully", color="positive")
-            dialog.close()
-            ui.navigate.reload()
-            return
-        if result.reason == "job_not_found":
-            ui.notify("Job not found", color="negative")
-            return
-        if result.reason == "already_owned":
-            ui.notify("Job is no longer orphaned", color="warning")
-            return
-        if result.reason == "user_not_found":
-            ui.notify("Selected user was not found", color="negative")
-            return
-        ui.notify("Failed to assign job", color="negative")
-    except (TypeError, KeyError, ValueError):
-        ui.notify("Invalid user selection", color="negative")
-    except Exception as e:
-        logger.error("Error assigning job: %s", e, exc_info=True)
-        ui.notify("Failed to assign job. Check server logs.", color="negative")
+            return (await assign_orphaned_job(session, job_id, user_id)).ok
+
+    await change_each(
+        questions,
+        assign,
+        done=lambda count: f"Assigned {counted(count, 'job')} to {user_name}",
+        undone="Could not assign",
+    )
+    await on_assigned()
 
 
 async def delete_user(session: AsyncSession, user_id: UUID) -> tuple[bool, str]:
