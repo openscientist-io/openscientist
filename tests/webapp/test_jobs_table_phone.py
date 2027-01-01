@@ -238,7 +238,10 @@ def _cell(column: dict[str, str], row: dict[str, str]) -> str:
         assert link is not None
         content = f'<a id="question-link" class="{link[1]}">{row["question"]}</a>'
     elif name == "status":
-        content = f'<span style="white-space:nowrap">✓ {row["status"]}</span>'
+        content = (
+            '<span style="white-space:nowrap"><span style="display:inline-block;width:14px">'
+            f"</span>{row['status']}</span>"
+        )
     else:
         content = {
             "iterations": "2/15",

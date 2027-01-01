@@ -12,6 +12,7 @@ from openscientist.database.models import CostRecord, User
 from openscientist.database.paging import count_rows
 from openscientist.database.search import contains
 from openscientist.providers import get_provider
+from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
     render_empty_state,
     render_stat_badges,
@@ -319,26 +320,23 @@ async def _render_project_budget_section() -> None:
                     ui.label(spend.billed.data_lag_note).classes("text-sm text-grey-6")
 
             if not verdict.ok:
-                with ui.card().classes("w-full bg-red-50 border border-red-300 mt-4 p-4"):
-                    ui.label("Budget Limit Reached").classes(
-                        "text-subtitle2 font-bold text-red-800 mb-2"
-                    )
-                    ui.label(f"⚠️ {verdict.message}").classes("text-sm text-red-600")
+                render_alert_banner(
+                    "Budget Limit Reached",
+                    verdict.message or "A budget limit is reached",
+                    inset=False,
+                )
             elif warning_limit_reached(
                 spend.last_24h,
                 admin.warn_project_spend_24h_usd,
                 admin.max_project_spend_24h_usd,
             ):
-                warn = admin.warn_project_spend_24h_usd
-                with ui.card().classes("w-full bg-yellow-50 border border-yellow-300 mt-4 p-4"):
-                    ui.label("Budget Warning").classes(
-                        "text-subtitle2 font-bold text-yellow-800 mb-2"
-                    )
-                    if warn is not None:
-                        ui.label(
-                            f"⚠️ Last 24 h spend ${spend.last_24h:.2f} is at or above the "
-                            f"warning threshold ${warn:.2f}"
-                        ).classes("text-sm text-yellow-600")
+                render_alert_banner(
+                    "Budget Warning",
+                    f"Last 24 h spend ${spend.last_24h:.2f} is at or above the "
+                    f"warning threshold ${admin.warn_project_spend_24h_usd:.2f}",
+                    severity="warning",
+                    inset=False,
+                )
 
         except Exception as e:
             logger.warning("Cost tracking unavailable: %s", e)

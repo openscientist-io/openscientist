@@ -690,7 +690,7 @@ async def _open_grants_dialog(dataset_id: UUID, name: str, on_changed: Reload) -
         with render_search_actions() as holder_actions:
             remove_button = TickedAction(
                 "remove-access",
-                "delete",
+                "block",
                 "negative",
                 "Remove the access of the ticked users",
                 lambda ticked: confirm_remove(ticked),

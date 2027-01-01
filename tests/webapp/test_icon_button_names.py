@@ -270,7 +270,7 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         },
     ),
     ("delete dialog", _delete_dialog, {"close": "Close"}),
-    ("share dialog", _share_dialog, {"delete": "Revoke the ticked shares"}),
+    ("share dialog", _share_dialog, {"block": "Revoke the ticked shares"}),
     ("selected share user", _selected_share_user, {"close": "Remove selected user"}),
     ("error card", _error_card, {"content_copy": "Copy to clipboard"}),
     ("notification topic", _ntfy_topic, {"content_copy": "Copy topic"}),
@@ -293,7 +293,7 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         "dataset access",
         lambda world: _open_grants_dialog(world.dataset, "Liver atlas", _nothing),
         {
-            "delete": "Remove the access of the ticked users",
+            "block": "Remove the access of the ticked users",
             "person_add": "Give the ticked users access",
         },
     ),

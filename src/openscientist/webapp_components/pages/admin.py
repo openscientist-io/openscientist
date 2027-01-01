@@ -51,7 +51,6 @@ from openscientist.database.search import contains
 from openscientist.settings import get_settings
 from openscientist.webapp_components.components.banners import render_alert_banner
 from openscientist.webapp_components.components.common import (
-    FONTAWESOME_HEAD_HTML,
     container_status_color,
     counted,
     empty_on_open,
@@ -134,9 +133,6 @@ async def set_user_priority_status(
 async def admin_page() -> None:
     """Admin page for managing orphaned jobs and user assignments."""
     ui.page_title("Admin - OpenScientist")
-    # Before the page is sent, so the links go into the first HTML the
-    # browser receives and the settings icons render without a flash.
-    ui.add_head_html(FONTAWESOME_HEAD_HTML)
     page_user_id = get_current_user_id()
     assert page_user_id is not None
     render_navigator(active_page="admin")
@@ -570,7 +566,7 @@ def _admin_users_columns() -> list[dict[str, Any]]:
 
 # The icon and colour of each approval status.
 _APPROVAL_ICONS = {
-    "Pending": ("hourglass_empty", "warning"),
+    "Pending": ("hourglass_top", "warning"),
     "Approved": ("check", "positive"),
     "Rejected": ("block", "negative"),
 }
@@ -635,9 +631,9 @@ async def _change_priority(
             )
     except Exception as ex:
         logger.error("Error setting priority of user %s: %s", user_id, ex, exc_info=True)
-        ui.notify("Failed to change the user's priority. Check server logs.", color="negative")
+        ui.notify("Failed to change the user's priority. Check server logs.", type="negative")
         return
-    ui.notify(message, color="positive" if success else "info")
+    ui.notify(message, type="positive" if success else "info")
     if success:
         await on_changed()
 
@@ -648,7 +644,7 @@ def _event_user(event: Any) -> tuple[UUID, str] | None:
     try:
         return UUID(event.args.get("id")), event.args.get("name") or "this user"
     except (TypeError, ValueError):
-        ui.notify("Invalid user selection", color="negative")
+        ui.notify("Invalid user selection", type="negative")
         return None
 
 
@@ -822,14 +818,14 @@ async def _confirm_admin_rights(
         success, message = await change(actor_id, user_id)
     except Exception as ex:
         logger.error("Error changing admin rights of user %s: %s", user_id, ex, exc_info=True)
-        ui.notify("Failed to change admin rights. Check server logs.", color="negative")
+        ui.notify("Failed to change admin rights. Check server logs.", type="negative")
         return
     if success and not grant:
         await _stop_dataset_runs_of(
             user_id,
             "Stopped because its user is no longer an admin and has no access to a dataset it uses",
         )
-    ui.notify(message, color="positive" if success else "negative")
+    ui.notify(message, type="positive" if success else "negative")
     dialog.close()
     if success:
         await on_changed()
@@ -925,7 +921,7 @@ async def _emails_for_admin(user_ids: list[UUID]) -> dict[UUID, str] | None:
             return await _emails_of(session, user_ids)
     except Exception as ex:
         logger.error("Error reading the emails of users %s: %s", user_ids, ex, exc_info=True)
-        ui.notify("Failed to read the accounts. Check server logs.", color="negative")
+        ui.notify("Failed to read the accounts. Check server logs.", type="negative")
         return None
 
 
@@ -949,7 +945,7 @@ async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable
                     refusals.append(message)
     except Exception as ex:
         logger.error("Error deleting users %s: %s", user_ids, ex, exc_info=True)
-        ui.notify("Failed to delete users. Check server logs.", color="negative")
+        ui.notify("Failed to delete users. Check server logs.", type="negative")
         if deleted:
             await on_deleted()
         return
@@ -957,7 +953,7 @@ async def _delete_users(user_ids: list[UUID], on_deleted: Callable[[], Awaitable
         for user_id in deleted:
             await _stop_dataset_runs_of(user_id, "Stopped because its user was deleted")
     summary = [f"Deleted {account_count(len(deleted))}"] if deleted else []
-    ui.notify(". ".join(summary + refusals[:1]), color="positive" if deleted else "negative")
+    ui.notify(". ".join(summary + refusals[:1]), type="positive" if deleted else "negative")
     if deleted:
         await on_deleted()
 
@@ -975,9 +971,9 @@ async def _change_ticked(
         success, message = await change(actor_id, user_ids)
     except Exception as ex:
         logger.error("Error changing the approval of users %s: %s", user_ids, ex, exc_info=True)
-        ui.notify("Failed to change the approval. Check server logs.", color="negative")
+        ui.notify("Failed to change the approval. Check server logs.", type="negative")
         return
-    ui.notify(message, color="positive" if success else "info")
+    ui.notify(message, type="positive" if success else "info")
     if success:
         await on_changed()
 
@@ -1005,7 +1001,7 @@ async def _export_users_csv(
             text = await users_csv(session, ordered_users(listed, sort.column, sort.descending))
     except Exception as ex:
         logger.error("Error exporting users: %s", ex, exc_info=True)
-        ui.notify("Failed to export users. Check server logs.", color="negative")
+        ui.notify("Failed to export users. Check server logs.", type="negative")
         return
     day = datetime.now(UTC).strftime("%Y-%m-%d")
     # The byte order mark makes spreadsheets read the names as UTF-8.

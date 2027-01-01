@@ -489,7 +489,7 @@ async def test_a_priority_click_without_a_valid_user_changes_nothing(args: dict[
     ):
         events = _table_events(reload_users)
         await events["prioritise-user"](SimpleNamespace(args=args))
-    mock_ui.notify.assert_called_once_with("Invalid user selection", color="negative")
+    mock_ui.notify.assert_called_once_with("Invalid user selection", type="negative")
     reload_users.assert_not_awaited()
 
 
@@ -513,7 +513,7 @@ async def test_a_failed_priority_change_tells_the_admin():
     ):
         await _change_priority(uuid4(), True, reload_users)
     mock_ui.notify.assert_called_once_with(
-        "Failed to change the user's priority. Check server logs.", color="negative"
+        "Failed to change the user's priority. Check server logs.", type="negative"
     )
     reload_users.assert_not_awaited()
 

@@ -75,7 +75,9 @@ _LINK_CLASSES = (
     "inline-flex items-center gap-[.4rem] px-[.6rem] py-1 rounded-full border border-gray-200 "
     "text-[.875rem] text-[#374151] no-underline hover:bg-gray-50"
 )
-_LINK_ICON_CLASSES = "fa-solid text-[#6b7280]"
+_LINK_ICON_COLOUR = "text-[#6b7280]"
+# As wide as the Font Awesome icon of an attached file.
+_LINK_ICON_ATTRIBUTES = f'size="1.25em" class="{_LINK_ICON_COLOUR}"'
 
 
 def attachment_url(job_id: str, file_path: str) -> str:
@@ -110,7 +112,7 @@ _ATTACHMENT_ITEM_SLOT = f"""
   </a>
   <a v-else class="{_LINK_CLASSES}" :href="props.row.url" target="_blank"
      rel="noopener noreferrer" :title="props.row.title">
-    <i class="{_LINK_ICON_CLASSES}" :class="props.row.icon"></i>
+    <i class="fa-solid {_LINK_ICON_COLOUR}" :class="props.row.icon"></i>
     <span v-text="props.row.name"></span>
   </a>
 </div>
@@ -141,7 +143,7 @@ async def render_attachments(load: PageLoader) -> None:
 _DATASET_ITEM_SLOT = f"""
 <div class="q-pa-xs">
   <a class="{_LINK_CLASSES}" :href="'/dataset/' + props.row.slug" :title="props.row.title">
-    <i class="{_LINK_ICON_CLASSES} fa-database"></i>
+    <q-icon name="dataset" {_LINK_ICON_ATTRIBUTES} />
     <span v-text="props.row.name + ', version ' + props.row.version"></span>
   </a>
 </div>
@@ -172,7 +174,7 @@ async def render_job_datasets(load: PageLoader) -> None:
 _PRIOR_JOB_ITEM_SLOT = f"""
 <div class="q-pa-xs">
   <a class="{_LINK_CLASSES}" :href="'/job/' + props.row.id" :title="props.row.title">
-    <i class="{_LINK_ICON_CLASSES} fa-clock-rotate-left"></i>
+    <q-icon name="history" {_LINK_ICON_ATTRIBUTES} />
     <span v-text="props.row.title"></span>
   </a>
 </div>

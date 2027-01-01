@@ -92,33 +92,33 @@ DATASET_ACCESS_LABELS = {
     "with users who have access to all of them, and cannot be made public.",
 }
 
-# The Font Awesome Free solid class for each field's icon, shown left of the
-# input. Every _FIELDS column and the air-gap switch must have an entry.
+# The Material icon of each field, shown left of the input. Every _FIELDS
+# column and the air-gap switch must have an entry.
 _FIELD_ICONS: dict[str, str] = {
-    "max_job_cost_usd": "fa-solid fa-sack-dollar",
-    "max_project_spend_month_usd": "fa-solid fa-vault",
-    "max_project_spend_24h_usd": "fa-solid fa-calendar-day",
-    "warn_project_spend_24h_usd": "fa-solid fa-triangle-exclamation",
-    "agent_cpu": "fa-solid fa-microchip",
-    "executor_cpu": "fa-solid fa-microchip",
-    "agent_memory_mib": "fa-solid fa-memory",
-    "executor_memory_mib": "fa-solid fa-memory",
-    "agent_timeout_seconds": "fa-solid fa-hourglass-half",
-    "executor_timeout_seconds": "fa-solid fa-hourglass-half",
-    "max_file_size_mb": "fa-solid fa-file-arrow-up",
-    "max_concurrent_jobs": "fa-solid fa-layer-group",
-    "max_iterations": "fa-solid fa-repeat",
-    "scheduler_window_hours": "fa-solid fa-clock",
-    "session_duration_days": "fa-solid fa-user-clock",
-    "airgapped": "fa-solid fa-plug-circle-xmark",
-    "auto_approve_email_domains": "fa-solid fa-user-check",
-    "dataset_access": "fa-solid fa-database",
+    "max_job_cost_usd": "savings",
+    "max_project_spend_month_usd": "account_balance",
+    "max_project_spend_24h_usd": "today",
+    "warn_project_spend_24h_usd": "warning",
+    "agent_cpu": "developer_board",
+    "executor_cpu": "developer_board",
+    "agent_memory_mib": "memory",
+    "executor_memory_mib": "memory",
+    "agent_timeout_seconds": "hourglass_top",
+    "executor_timeout_seconds": "hourglass_top",
+    "max_file_size_mb": "upload_file",
+    "max_concurrent_jobs": "layers",
+    "max_iterations": "repeat",
+    "scheduler_window_hours": "schedule",
+    "session_duration_days": "lock_clock",
+    "airgapped": "wifi_off",
+    "auto_approve_email_domains": "how_to_reg",
+    "dataset_access": "dataset",
 }
 
 
 def _setting_icon(column: str) -> ui.icon:
-    """A field's icon, at the size and in the colour of the input's text."""
-    return ui.icon(_FIELD_ICONS[column], size="16px").classes("text-[rgba(0,0,0,0.87)]")
+    """A field's icon, in the colour of the input's text."""
+    return ui.icon(_FIELD_ICONS[column], size="20px").classes("text-[rgba(0,0,0,0.87)]")
 
 
 _LABELS = {
@@ -246,7 +246,7 @@ def _render_hint(hint: Hint) -> None:
         )
         .props(f'data-usage-hint="{hint.setting}"')
     ):
-        ui.icon("fa-solid fa-lightbulb", size="14px").classes("text-amber-700 mt-1")
+        ui.icon("lightbulb", size="18px").classes("text-amber-700 mt-0.5")
         with ui.column().classes("gap-1 min-w-0"):
             ui.label(hint.evidence).classes("text-xs text-gray-800")
             ui.label(hint.advice).classes("text-xs font-medium text-amber-900")
@@ -431,7 +431,7 @@ async def _render_settings(container: ui.column) -> None:
 
             ui.label("Datasets").classes("text-subtitle2 font-bold text-gray-700 mt-4")
             with ui.row().classes("w-full items-start no-wrap gap-2"):
-                _setting_icon("dataset_access").classes("mt-3")
+                _setting_icon("dataset_access").classes("mt-2.5")
                 with ui.column().classes("gap-0"):
                     dataset_access = ui.radio(DATASET_ACCESS_LABELS, value=current.dataset_access)
                     ui.label(
@@ -554,7 +554,7 @@ async def _render_approved_domains(
 
     with ui.column().classes("w-full gap-1"):
         with ui.row().classes("w-full items-start no-wrap gap-2"):
-            _setting_icon(_AUTO_APPROVE[0])
+            _setting_icon(_AUTO_APPROVE[0]).classes("-mt-0.5")
             ui.label(
                 "Accounts signing in with a provider-verified email at one of these domains are "
                 "approved without waiting for an admin, and pending ones at their next sign-in "

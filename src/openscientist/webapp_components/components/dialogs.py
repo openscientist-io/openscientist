@@ -247,7 +247,7 @@ def _share_table(job_id: str, on_revoke: Callable[[list[str]], Awaitable[None]])
 
     with render_search_actions() as actions:
         revoke_button = TickedAction(
-            "revoke-shares", "delete", "negative", "Revoke the ticked shares", on_revoke
+            "revoke-shares", "block", "negative", "Revoke the ticked shares", on_revoke
         )
     return PagedTable(
         load_page,
@@ -647,7 +647,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
         with render_field_row():
             email_input = ui.input("Email", placeholder="user@example.com").classes("flex-grow")
             email_input.props("outlined dense")
-            add_button = ui.button("Add", icon="person_search").props("color=primary")
+            add_button = ui.button("Add", icon="person_add").props("color=primary")
         selected_user_container = ui.column().classes("w-full")
         share_action_row = render_field_row().classes("hidden")
 
@@ -670,9 +670,7 @@ def render_share_dialog(job_id: str) -> PreparedDialog:
         add_button.on_click(controller.add_user)
         public_switch.on_value_change(controller.on_public_switch)
         with share_action_row:
-            ui.button("Share", icon="person_add", on_click=controller.do_share).props(
-                "color=primary"
-            )
+            ui.button("Share", icon="share", on_click=controller.do_share).props("color=primary")
 
         with ui.row().classes("w-full justify-end gap-2 mt-4"):
             ui.button("Close", on_click=dialog.close)

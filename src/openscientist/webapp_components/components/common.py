@@ -153,6 +153,7 @@ def render_stat_badges(
         "Completed": "check_circle",
         "Failed": "error",
         "Status": "info",
+        "Public": "public",
         "Progress": "trending_up",
         "Findings": "lightbulb",
         "Papers": "article",

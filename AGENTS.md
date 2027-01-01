@@ -170,6 +170,10 @@ Actions on a table, such as creating a row, are icon buttons at the right end of
 
 Tabs and searches a reload, Back or a shared link should return to are kept in the query string with `PageAddress` from `openscientist.webapp_components.utils.address`. Select the default tab, then call `keep_open_tab(tabs)`. A `PagedTable` takes `search=address.get(name)` and `on_search=partial(address.set, name)`. To show such a page again, use `ui.navigate.reload()`, since navigating to its bare path drops the state.
 
+### Icons
+
+Icons are Material icons, and Font Awesome is only for file types and the icons the agent writes. Use the icon a thing or an action already has elsewhere, never a text symbol or an emoji.
+
 ### Icon Buttons
 
 A button showing only an icon needs a name for screen readers, which is its tooltip's text. `name_icon_button(button, name)` from `openscientist.webapp_components.components.common` sets both, and `icon_button_template(attributes, name)` writes such a button for a Quasar slot template. Show code with `render_code` from the same module instead of `ui.code`, whose copy button has no name.
