@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -31,7 +31,7 @@ from openscientist.database.models import (
     User,
 )
 from openscientist.database.session import get_admin_session
-from openscientist.datasets import DatasetText, register_dataset
+from openscientist.datasets import Candidate, DatasetText, register_dataset
 from openscientist.job_container.launcher_client import (
     CatalogEntry,
     CatalogState,
@@ -326,6 +326,118 @@ async def test_giving_access_to_users_who_are_all_gone_says_so(
         [table] = browser.find(kind=ui.table, marker="dataset-candidates").elements
         await _until(lambda: not table.selected, "the tick went away")
     assert await _holders(test_engine, registered.id) == set()
+
+
+async def _grant(test_engine: AsyncEngine, dataset_id: UUID, user_id: UUID, admin: UUID) -> None:
+    async with AsyncSession(test_engine) as db:
+        db.add(DatasetGrant(dataset_id=dataset_id, user_id=user_id, granted_by=admin))
+        await db.commit()
+
+
+async def _demote(test_engine: AsyncEngine, admin_id: UUID) -> None:
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(Administrator).where(Administrator.user_id == admin_id))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_user_given_access_by_another_admin_meanwhile_is_named(
+    admin: tuple[UUID, str],
+    registered: _Registered,
+    people: dict[str, UUID],
+    test_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    find = datasets_panel.grantable_among
+
+    async def find_then_grant_hedy(
+        user_id: UUID, dataset_id: UUID, candidate_ids: Collection[str]
+    ) -> list[Candidate]:
+        found = await find(user_id, dataset_id, candidate_ids)
+        await _grant(test_engine, dataset_id, people["Hedy"], admin[0])
+        return found
+
+    monkeypatch.setattr(datasets_panel, "grantable_among", find_then_grant_hedy)
+    async with _panel(admin) as browser:
+        tick(browser, "datasets", await _row_of(browser, registered.slug))
+        browser.find(marker="dataset-access").click()
+        await browser.should_see(kind=ui.table, marker="dataset-candidates", retries=50)
+        ticked = [{"id": str(people[name]), "name": name} for name in ("Grace", "Hedy")]
+        tick(browser, "dataset-candidates", *ticked)
+        browser.find(marker="give-access").click()
+        await browser.should_see(
+            f'1 user now has access to {registered.name}. Could not give access to "Hedy"',
+            retries=200,
+        )
+    assert await _holders(test_engine, registered.id) == {people["Grace"], people["Hedy"]}
+
+
+@pytest.mark.asyncio
+async def test_removing_access_that_is_already_gone_opens_no_dialog(
+    admin: tuple[UUID, str],
+    registered: _Registered,
+    people: dict[str, UUID],
+    test_engine: AsyncEngine,
+) -> None:
+    await _grant(test_engine, registered.id, people["Grace"], admin[0])
+    async with _panel(admin) as browser:
+        tick(browser, "datasets", await _row_of(browser, registered.slug))
+        browser.find(marker="dataset-access").click()
+        await browser.should_see(kind=ui.table, marker="dataset-holders", retries=50)
+        holders = await _rows_once(browser, "dataset-holders", lambda rows: len(rows) == 1)
+        [table] = browser.find(kind=ui.table, marker="dataset-holders").elements
+        tick(browser, "dataset-holders", *holders)
+        await _delete_user(test_engine, people["Grace"])
+        browser.find(marker="remove-access").click()
+        await _until(lambda: not table.selected and not table.rows, "the holder went away")
+        await _rows_once(
+            browser,
+            "datasets",
+            lambda rows: any(
+                row.get("slug") == registered.slug and row["users"] == 0 for row in rows
+            ),
+        )
+        await browser.should_not_see(kind=ui.button, content="Remove access")
+
+
+@pytest.mark.parametrize("confirming", [False, True])
+@pytest.mark.asyncio
+async def test_a_demoted_admin_removes_no_access(
+    admin: tuple[UUID, str],
+    registered: _Registered,
+    people: dict[str, UUID],
+    test_engine: AsyncEngine,
+    confirming: bool,
+) -> None:
+    await _grant(test_engine, registered.id, people["Grace"], admin[0])
+    async with _panel(admin) as browser:
+        tick(browser, "datasets", await _row_of(browser, registered.slug))
+        browser.find(marker="dataset-access").click()
+        await browser.should_see(kind=ui.table, marker="dataset-holders", retries=50)
+        holders = await _rows_once(browser, "dataset-holders", lambda rows: len(rows) == 1)
+        tick(browser, "dataset-holders", *holders)
+        if confirming:
+            browser.find(marker="remove-access").click()
+            await browser.should_see(f"Remove Grace's access to {registered.name}?", retries=50)
+        await _demote(test_engine, admin[0])
+        if confirming:
+            browser.find(kind=ui.button, content="Remove access").click()
+        else:
+            browser.find(marker="remove-access").click()
+        await browser.should_see("Your admin session is no longer valid", retries=50)
+    assert await _holders(test_engine, registered.id) == {people["Grace"]}
+
+
+@pytest.mark.asyncio
+async def test_a_demoted_admin_opens_no_dataset_dialog(
+    admin: tuple[UUID, str], registered: _Registered, test_engine: AsyncEngine
+) -> None:
+    async with _panel(admin) as browser:
+        tick(browser, "datasets", await _row_of(browser, registered.slug))
+        await _demote(test_engine, admin[0])
+        browser.find(marker="delete-dataset").click()
+        await browser.should_see("Your admin session is no longer valid", retries=50)
+        await browser.should_not_see(kind=ui.dialog)
 
 
 _DATASET_BUTTONS = ("dataset-access", "add-version", "edit-dataset", "delete-dataset")

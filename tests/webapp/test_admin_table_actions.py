@@ -214,6 +214,40 @@ async def test_an_admin_demoted_before_confirming_revokes_no_review_token(
     }
 
 
+@pytest.mark.asyncio
+async def test_revoking_tokens_that_all_went_away_opens_no_dialog(
+    admin_world: AdminWorld, test_engine: AsyncEngine
+) -> None:
+    async with user_simulation(root=render_review_tokens_panel) as browser:
+        browser.http_client.cookies.set("session_token", admin_world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        doomed = admin_world.doomed_review_token
+        tick(browser, "review-tokens", _rows(browser)[doomed])
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(ReviewToken).where(ReviewToken.id == UUID(doomed)))
+            await db.commit()
+        browser.find(marker="revoke-tokens").click()
+        await _rows_once(browser, lambda rows: doomed not in rows)
+        await _unticked(browser, "review-tokens")
+        await browser.should_not_see("Revoke this review token?")
+
+
+@pytest.mark.asyncio
+async def test_a_demoted_admin_opens_no_revoke_dialog(
+    admin_world: AdminWorld, test_engine: AsyncEngine
+) -> None:
+    async with user_simulation(root=render_review_tokens_panel) as browser:
+        browser.http_client.cookies.set("session_token", admin_world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        tick(browser, "review-tokens", _rows(browser)[admin_world.doomed_review_token])
+        await _demote(test_engine, admin_world.admin)
+        browser.find(marker="revoke-tokens").click()
+        await browser.should_see("Your admin session is no longer valid", retries=50)
+        await browser.should_not_see("Revoke this review token?")
+
+
 @dataclass(frozen=True)
 class _Orphans:
     first: UUID
@@ -335,4 +369,19 @@ async def test_assigning_jobs_that_all_found_an_owner_meanwhile_opens_no_dialog(
             await db.commit()
         browser.find(marker="assign-jobs").click()
         await _unticked_orphans(browser)
+        await browser.should_not_see(marker="confirm-assign")
+
+
+@pytest.mark.asyncio
+async def test_a_demoted_admin_opens_no_assign_dialog(
+    admin_world: AdminWorld, orphans: _Orphans, test_engine: AsyncEngine
+) -> None:
+    async with user_simulation(root=render_orphaned_jobs_panel) as browser:
+        browser.http_client.cookies.set("session_token", admin_world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, marker="orphaned-jobs", retries=50)
+        tick(browser, "orphaned-jobs", _orphan_rows(browser)[str(orphans.first)])
+        await _demote(test_engine, admin_world.admin)
+        browser.find(marker="assign-jobs").click()
+        await browser.should_see("Your admin session is no longer valid", retries=50)
         await browser.should_not_see(marker="confirm-assign")

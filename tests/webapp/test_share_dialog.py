@@ -376,6 +376,39 @@ async def test_the_owner_revokes_the_ticked_shares_of_this_job_only(
 
 
 @pytest.mark.asyncio
+async def test_shares_stay_when_the_database_fails_while_revoking(
+    database: Forwarder,
+    seed_world: Callable[..., Awaitable[SimpleNamespace]],
+    test_engine: AsyncEngine,
+) -> None:
+    world = await seed_world(caller_level="view")
+    before = await _recipients(test_engine, world.job.id)
+    async with AsyncSession(test_engine) as session:
+        login, token = Session.issue(
+            user_id=world.owner.id, expires_at=datetime.now(UTC) + timedelta(days=1)
+        )
+        session.add(login)
+        share = await session.scalar(select(JobShare.id).where(JobShare.job_id == world.job.id))
+        await session.commit()
+
+    async def job_page() -> None:
+        dialog = render_share_dialog(str(world.job.id))
+        ui.button("Open sharing", on_click=dialog.open)
+
+    async with user_simulation(root=require_auth(job_page)) as browser:
+        browser.http_client.cookies.set("session_token", token)
+        await browser.open("/")
+        browser.find(kind=ui.button, content="Open sharing").click()
+        await browser.should_see(kind=ui.table, marker="share-list", retries=50)
+        tick(browser, "share-list", {"id": str(share)})
+        database.down()
+        browser.find(marker="revoke-shares").click()
+        await browser.should_see("Error revoking shares", retries=100)
+        database.up()
+    assert await _recipients(test_engine, world.job.id) == before
+
+
+@pytest.mark.asyncio
 async def test_the_job_page_builds_no_owner_dialogs_for_a_non_owner(tmp_path: Path) -> None:
     """A non-owner's job page has no share or bin dialog, so forged events
     find no target."""
