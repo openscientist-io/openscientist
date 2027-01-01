@@ -304,7 +304,11 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
     ("admin users", lambda world: render_users_panel(), {}),
     ("orphaned jobs", lambda world: render_orphaned_jobs_panel(), {"person_add": "'Assign'"}),
     ("assign dialog", lambda world: show_assign_dialog(world.job), {"person_add": "'Assign'"}),
-    ("review tokens", lambda world: render_review_tokens_panel(), {"block": "'Revoke token'"}),
+    (
+        "review tokens",
+        lambda world: render_review_tokens_panel(),
+        {"block": "Revoke the ticked tokens"},
+    ),
     (
         "review token created",
         lambda world: _show_token_created_dialog("https://names.test/review"),

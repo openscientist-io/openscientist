@@ -391,9 +391,7 @@ async def test_demoted_admin_cannot_revoke_review_token(
     async with _session(test_engine) as db:
         await _demote_admin(db, admin_actor["user_id"])
 
-    await admin_page._confirm_revoke_review_token(
-        str(token.id), dialog=MagicMock(), on_revoked=_noop
-    )
+    await admin_page._revoke_review_tokens({token.id: token.label}, _noop)
 
     async with _session(test_engine) as db:
         row = await db.get(ReviewToken, token.id)

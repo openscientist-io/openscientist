@@ -12,7 +12,7 @@ from uuid import UUID
 
 from nicegui import app, ui
 from nicegui.events import ValueChangeEventArguments
-from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy import Select, String, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.admin.administrators import grant_admin, revoke_admin
@@ -50,6 +50,7 @@ from openscientist.webapp_components.components.banners import render_alert_bann
 from openscientist.webapp_components.components.common import (
     FONTAWESOME_HEAD_HTML,
     container_status_color,
+    counted,
     empty_on_open,
     format_uptime,
     icon_button_template,
@@ -63,6 +64,7 @@ from openscientist.webapp_components.components.common import (
     render_user_name_slot,
 )
 from openscientist.webapp_components.components.dialogs import (
+    change_each,
     open_confirm_dialog,
     render_dialog_title,
 )
@@ -1562,18 +1564,6 @@ _REVIEW_TOKEN_STATUS_SLOT = r"""
 </q-td>
 """
 
-_REVOKE_TOKEN_BUTTON = icon_button_template(
-    'v-if="props.row.can_revoke" flat dense size="sm" color="negative" icon="block" '
-    "@click=\"$parent.$emit('revoke', props.row)\"",
-    "'Revoke token'",
-)
-
-_REVIEW_TOKEN_ACTIONS_SLOT = f"""
-<q-td :props="props">{_REVOKE_TOKEN_BUTTON}
-    <span v-else class="text-grey">-</span>
-</q-td>
-"""
-
 
 def _review_token_columns() -> list[dict[str, Any]]:
     return [
@@ -1599,7 +1589,6 @@ def _review_token_columns() -> list[dict[str, Any]]:
             "align": "left",
             **shown_from("tablet"),
         },
-        {"name": "actions", "label": "Actions", "field": "actions", "align": "center"},
     ]
 
 
@@ -1724,6 +1713,14 @@ async def render_review_tokens_panel() -> None:
 
         create_dialog = _create_token_dialog(lambda: tokens.show_first_page())
         with render_search_actions() as actions:
+            revoke_button = TickedAction(
+                "revoke-tokens",
+                "block",
+                "negative",
+                "Revoke the ticked tokens",
+                lambda ticked: _open_revoke_tokens_dialog(ticked, revoked),
+                applies=lambda row: bool(row["can_revoke"]),
+            )
             render_search_action(
                 "open-create-token", "add", "primary", "Create a review token", create_dialog.open
             )
@@ -1742,21 +1739,12 @@ async def render_review_tokens_panel() -> None:
                 )
                 return TablePage(_review_token_rows(list(page.scalars())), total)
 
+        async def revoked() -> None:
+            tokens.clear_selection()
+            await tokens.reload()
+
         def setup(table: ui.table) -> None:
             table.add_slot("body-cell-status", _REVIEW_TOKEN_STATUS_SLOT)
-            table.add_slot("body-cell-actions", _REVIEW_TOKEN_ACTIONS_SLOT)
-
-            async def handle_revoke(e: Any) -> None:
-                token_id = e.args.get("id")
-                if not token_id:
-                    return
-                _open_revoke_token_dialog(
-                    token_id=token_id,
-                    token_label=e.args.get("label", ""),
-                    on_revoked=tokens.reload,
-                )
-
-            table.on("revoke", handle_revoke)
 
         tokens = PagedTable(
             load_page,
@@ -1765,7 +1753,11 @@ async def render_review_tokens_panel() -> None:
             search_placeholder="Search review tokens by label",
             empty="No review tokens yet. Create one to get started.",
             error_message="Failed to load review tokens. Check server logs.",
+            marker="review-tokens",
             setup=setup,
+            dense=True,
+            selection="multiple",
+            ticked_actions=[revoke_button],
             beside_search=actions,
         )
     await tokens.reload()
@@ -1801,50 +1793,55 @@ async def _show_token_created_dialog(magic_link: str) -> None:
 
 
 @in_page_client
-async def _confirm_revoke_review_token(
-    token_id: str,
-    *,
-    dialog: ui.dialog,
-    on_revoked: Callable[[], Awaitable[None]],
+async def _revoke_review_tokens(
+    labels: dict[UUID, str], on_revoked: Callable[[], Awaitable[None]]
 ) -> None:
-    """Revoke a review token once the caller's admin session survives a re-check."""
+    """Revoke the tokens in ``labels``, their labels by id, once the caller's
+    admin session survives a re-check."""
     access = await admin_access()
     if access is None:
         return
-    try:
-        target = UUID(token_id)
+
+    async def revoke(token_id: UUID) -> bool:
         async with access.session() as session:
-            success, message = await revoke_review_token(session, target)
-        ui.notify(message, type="positive" if success else "negative")
-        dialog.close()
-        if success:
-            await on_revoked()
-    except Exception as exc:
-        logger.error("Failed to revoke review token: %s", exc, exc_info=True)
-        ui.notify("Failed to revoke token. Please try again.", type="negative")
+            revoked, _ = await revoke_review_token(session, token_id)
+        return revoked
+
+    await change_each(
+        labels,
+        revoke,
+        done=lambda count: f"Revoked {counted(count, 'review token')}",
+        undone="Could not revoke",
+    )
+    await on_revoked()
 
 
-def _open_revoke_token_dialog(
-    *,
-    token_id: str,
-    token_label: str,
-    on_revoked: Callable[[], Awaitable[None]],
+async def _open_revoke_tokens_dialog(
+    token_ids: list[str], on_revoked: Callable[[], Awaitable[None]]
 ) -> None:
-    """Open confirmation dialog for token revocation."""
-
-    async def do_revoke() -> None:
-        await _confirm_revoke_review_token(token_id, dialog=dialog, on_revoked=on_revoked)
-
-    with ui.dialog() as dialog, ui.card().classes("w-96"):
-        render_dialog_title(dialog, "Revoke Review Token").classes("text-lg font-bold mb-2")
-        ui.label(f'Are you sure you want to revoke the token "{token_label}"?').classes("mb-2")
-        ui.label("The link stops working and the reviewer's open sessions end.").classes(
-            "text-sm text-gray-600 mb-4"
+    """Ask before revoking the tokens among ``token_ids`` that are still active."""
+    access = await admin_access()
+    if access is None:
+        return
+    async with access.session() as session:
+        found = await session.scalars(
+            _review_tokens_query("")
+            .where(ReviewToken.is_active, ReviewToken.id.cast(String).in_(token_ids))
+            .order_by(ReviewToken.created_at.desc(), ReviewToken.id)
         )
-        render_dialog_actions(
-            on_confirm=do_revoke,
-            on_cancel=dialog.close,
-            confirm_label="Revoke",
-            confirm_props="color=negative",
-        )
-    dialog.open()
+        labels = {token.id: token.label for token in found}
+    if not labels:
+        await on_revoked()
+        return
+    one = len(labels) == 1
+    count = counted(len(labels), "review token")
+    open_confirm_dialog(
+        title="Revoke review token" if one else "Revoke review tokens",
+        question="Revoke this review token?" if one else f"Revoke these {count}?",
+        items=list(labels.values()),
+        detail="The link stops working and the reviewer's open sessions end."
+        if one
+        else "Their links stop working and the reviewers' open sessions end.",
+        confirm_label=f"Revoke {count}",
+        run=partial(_revoke_review_tokens, labels, on_revoked),
+    )

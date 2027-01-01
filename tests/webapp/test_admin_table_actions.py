@@ -1,5 +1,5 @@
-"""Confirming a delete or revoke from an admin table keeps the table, with
-the remaining rows, on screen."""
+"""Acting on the ticked rows of an admin table keeps the table, with the
+remaining rows, on screen and names the rows that stayed."""
 
 from __future__ import annotations
 
@@ -9,14 +9,14 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
 from nicegui import ui
 from nicegui.testing import User as SimulatedBrowser
 from nicegui.testing import user_simulation
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist.database.models import Administrator, ReviewToken, Session, User
@@ -25,12 +25,14 @@ from openscientist.webapp_components.pages.admin import (
     render_users_panel,
 )
 from tests.db_outage import Forwarder
+from tests.webapp.conftest import tick
 
 
 @dataclass(frozen=True)
 class AdminWorld:
     """A signed-in administrator, two other users and two of the admin's review tokens."""
 
+    admin: UUID
     token: str
     doomed_user: str
     kept_user: str
@@ -58,6 +60,7 @@ async def admin_world(database: Forwarder, test_engine: AsyncEngine) -> AsyncIte
         db.add_all([Administrator(user_id=admin.id), login, doomed_review, kept_review])
         await db.commit()
     yield AdminWorld(
+        admin=admin.id,
         token=token,
         doomed_user=str(doomed.id),
         kept_user=str(kept.id),
@@ -105,21 +108,106 @@ async def test_deleting_a_user_keeps_the_other_users_listed(admin_world: AdminWo
         assert admin_world.kept_user in rows
 
 
+def _enabled(browser: SimulatedBrowser, marker: str) -> bool:
+    [button] = browser.find(kind=ui.button, marker=marker).elements
+    return bool(button.enabled)
+
+
+async def _unticked(browser: SimulatedBrowser, marker: str) -> None:
+    """Wait until no row of the table marked ``marker`` is ticked any more."""
+    [table] = browser.find(kind=ui.table, marker=marker).elements
+    deadline = time.monotonic() + 5
+    while table.selected:
+        assert time.monotonic() < deadline, f"still ticked: {table.selected}"
+        await asyncio.sleep(0.02)
+
+
+async def _demote(test_engine: AsyncEngine, admin_id: UUID) -> None:
+    async with AsyncSession(test_engine) as db:
+        await db.execute(delete(Administrator).where(Administrator.user_id == admin_id))
+        await db.commit()
+
+
+async def _active_tokens(test_engine: AsyncEngine, admin_id: UUID) -> set[str]:
+    async with AsyncSession(test_engine) as db:
+        return set(
+            await db.scalars(
+                select(ReviewToken.label).where(
+                    ReviewToken.created_by_id == admin_id, ReviewToken.is_active
+                )
+            )
+        )
+
+
 @pytest.mark.asyncio
-async def test_revoking_a_review_token_keeps_the_other_tokens_listed(
-    admin_world: AdminWorld,
+async def test_revoking_ticked_review_tokens_names_the_one_that_stayed(
+    admin_world: AdminWorld, test_engine: AsyncEngine
+) -> None:
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        gone = ReviewToken(
+            token_hash=uuid4().hex, label="Gone reviewer", created_by_id=admin_world.admin
+        )
+        spent = ReviewToken(
+            token_hash=uuid4().hex,
+            label="Spent reviewer",
+            created_by_id=admin_world.admin,
+            is_active=False,
+        )
+        db.add_all([gone, spent])
+        await db.commit()
+    async with user_simulation(root=render_review_tokens_panel) as browser:
+        browser.http_client.cookies.set("session_token", admin_world.token)
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        rows = await _rows_once(browser, lambda rows: str(spent.id) in rows)
+        tick(browser, "review-tokens", rows[str(spent.id)])
+        assert not _enabled(browser, "revoke-tokens")
+        tick(
+            browser,
+            "review-tokens",
+            rows[admin_world.doomed_review_token],
+            rows[str(gone.id)],
+            rows[str(spent.id)],
+            {"id": "no-id", "label": "Forged", "can_revoke": True},
+        )
+        browser.find(marker="revoke-tokens").click()
+        await browser.should_see("Revoke these 2 review tokens?", retries=50)
+        await browser.should_see(kind=ui.item_label, content="Doomed reviewer")
+        await browser.should_see(kind=ui.item_label, content="Gone reviewer")
+        await browser.should_not_see(kind=ui.item_label, content="Spent reviewer")
+        await browser.should_not_see(kind=ui.item_label, content="Forged")
+        await browser.should_see("Their links stop working and the reviewers' open sessions end.")
+        async with AsyncSession(test_engine) as db:
+            await db.execute(delete(ReviewToken).where(ReviewToken.id == gone.id))
+            await db.commit()
+        browser.find(kind=ui.button, content="Revoke 2 review tokens").click()
+        await browser.should_see(
+            'Revoked 1 review token. Could not revoke "Gone reviewer"', retries=50
+        )
+        rows = await _rows_once(
+            browser, lambda rows: not rows[admin_world.doomed_review_token]["can_revoke"]
+        )
+        assert rows[admin_world.kept_review_token]["can_revoke"]
+        await _unticked(browser, "review-tokens")
+    assert await _active_tokens(test_engine, admin_world.admin) == {"Kept reviewer"}
+
+
+@pytest.mark.asyncio
+async def test_an_admin_demoted_before_confirming_revokes_no_review_token(
+    admin_world: AdminWorld, test_engine: AsyncEngine
 ) -> None:
     async with user_simulation(root=render_review_tokens_panel) as browser:
         browser.http_client.cookies.set("session_token", admin_world.token)
         await browser.open("/")
         await browser.should_see(kind=ui.table, retries=50)
-        browser.find(ui.table).trigger(
-            "revoke", {"id": admin_world.doomed_review_token, "label": "Doomed reviewer"}
-        )
-        await browser.should_see("Revoke Review Token")
-        browser.find(kind=ui.button, content="Revoke").click()
-        await browser.should_see("Token revoked", retries=50)
-        rows = await _rows_once(
-            browser, lambda rows: not rows[admin_world.doomed_review_token]["can_revoke"]
-        )
-        assert admin_world.kept_review_token in rows
+        rows = _rows(browser)
+        tick(browser, "review-tokens", rows[admin_world.doomed_review_token])
+        browser.find(marker="revoke-tokens").click()
+        await browser.should_see("Revoke this review token?", retries=50)
+        await _demote(test_engine, admin_world.admin)
+        browser.find(kind=ui.button, content="Revoke 1 review token").click()
+        await browser.should_see("Your admin session is no longer valid", retries=50)
+    assert await _active_tokens(test_engine, admin_world.admin) == {
+        "Doomed reviewer",
+        "Kept reviewer",
+    }
