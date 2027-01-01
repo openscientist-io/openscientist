@@ -63,8 +63,12 @@ def open_confirm_dialog(
     run: Callable[[], Awaitable[None]],
     confirm_props: str = "color=negative",
     items: Sequence[str] = (),
+    typed: str = "",
 ) -> None:
-    """Ask before ``run`` changes rows, listing ``items``, the names of those rows."""
+    """Ask before ``run`` changes rows, listing ``items``, the names of those rows.
+
+    ``typed`` is a text to type before confirming, as in ``render_dialog_actions``.
+    """
 
     async def confirm() -> None:
         dialog.close()
@@ -88,6 +92,7 @@ def open_confirm_dialog(
             on_cancel=dialog.close,
             confirm_label=confirm_label,
             confirm_props=confirm_props,
+            typed=typed,
         )
     dialog.open()
 
@@ -696,6 +701,39 @@ async def _delete_jobs(
     await _run_callback(on_deleted)
 
 
+def _open_delete_question(
+    jobs: Sequence[Job], job_manager: "JobManager", run: Callable[[], Awaitable[None]]
+) -> None:
+    """Ask before ``run`` deletes ``jobs``, saying which are cancelled first."""
+    active = sum(JobStatus(job.status) in job_manager.ACTIVE_STATUSES for job in jobs)
+    one = len(jobs) == 1
+    if not active:
+        ending = ""
+    elif one:
+        ending = "It has not ended and will be cancelled first. "
+    else:
+        ending = (
+            f"{active} of them {'has' if active == 1 else 'have'} not ended and will be "
+            "cancelled first. "
+        )
+    lost = (
+        "The report, findings, chat and files are deleted for everyone who can see the job."
+        if one
+        else "Their reports, findings, chats and files are deleted for everyone who can see them."
+    )
+    count = counted(len(jobs), "job")
+    open_confirm_dialog(
+        title="Delete job" if one else "Delete jobs",
+        question="Delete this job with all its findings?"
+        if one
+        else f"Delete these {count} with all their findings?",
+        items=[job.research_question for job in jobs],
+        detail=f"{ending}{lost} This cannot be undone.",
+        confirm_label=f"Delete {count}",
+        run=run,
+    )
+
+
 async def open_delete_jobs_dialog(
     job_ids: Sequence[str], job_manager: "JobManager", *, on_changed: _Callback
 ) -> None:
@@ -706,44 +744,39 @@ async def open_delete_jobs_dialog(
     caller owns none of them.
     """
     jobs = await owned_jobs_for_caller(job_ids, get_current_user_id())
-    active = sum(JobStatus(job.status) in job_manager.ACTIVE_STATUSES for job in jobs)
     if not jobs:
         await _run_callback(on_changed)
         return
-    if len(jobs) == active == 1:
-        await render_delete_dialog(
+    if len(jobs) == 1 and JobStatus(jobs[0].status) in job_manager.ACTIVE_STATUSES:
+        await open_delete_dialog(
             str(jobs[0].id), job_manager, on_deleted=on_changed, on_ended=on_changed
-        ).open()
+        )
         return
-    ending = (
-        f"{active} of them {'has' if active == 1 else 'have'} not ended and will be "
-        "cancelled first. "
-        if active
-        else ""
-    )
     questions = {str(job.id): job.research_question for job in jobs}
-    count = counted(len(jobs), "job")
-    open_confirm_dialog(
-        title="Delete job" if len(jobs) == 1 else "Delete jobs",
-        question="Delete this job with all its findings?"
-        if len(jobs) == 1
-        else f"Delete these {count} with all their findings?",
-        items=list(questions.values()),
-        detail=f"{ending}This cannot be undone.",
-        confirm_label=f"Delete {count}",
-        run=partial(_delete_jobs, questions, job_manager, on_changed),
+    _open_delete_question(
+        jobs, job_manager, partial(_delete_jobs, questions, job_manager, on_changed)
+    )
+
+
+@in_page_client
+async def _ask_to_delete_job(
+    job_id: str, job_manager: "JobManager", on_deleted: _Callback | None
+) -> None:
+    """Ask the owner of the job before deleting it, as the job stands now."""
+    job = await owned_job_for_caller(job_id, get_current_user_id())
+    if job is None:
+        ui.notify("Only the job owner can delete this job", type="negative")
+        return
+    _open_delete_question(
+        [job], job_manager, partial(confirm_delete_job, job_id, job_manager, on_deleted)
     )
 
 
 @in_page_client
 async def confirm_delete_job(
-    job_id: str,
-    job_manager: "JobManager",
-    on_deleted: _Callback | None,
-    dialog: ui.dialog,
+    job_id: str, job_manager: "JobManager", on_deleted: _Callback | None
 ) -> None:
     """Delete a job (cancelling it first when active) as its current owner."""
-    dialog.close()
     try:
         current_user_id = get_current_user_id()
         if not current_user_id:
@@ -856,59 +889,52 @@ def _render_stop_choice(job: JobInfo, on_stop: _Callback) -> None:
     )
 
 
-def render_delete_dialog(
+@in_page_client
+async def open_delete_dialog(
     job_id: str,
     job_manager: "JobManager",
     on_deleted: _Callback | None = None,
     on_ended: _Callback | None = None,
-) -> PreparedDialog:
-    """Create the bin popup of a job. It deletes an ended job, and offers a job
-    that has not ended the ways to end it as well.
+) -> None:
+    """Ask before deleting an ended job, and offer a job that has not ended the
+    ways to end it as well, in the bin popup.
 
-    Its ``open`` renders the choices for the job's current state before the
-    dialog becomes visible. Deleting an active job cancels it first.
-    ``on_ended`` runs once the job is asked to stop or is cancelled.
+    Deleting an active job cancels it first. ``on_ended`` runs once the job is
+    asked to stop or is cancelled.
     """
+    job = await job_manager.get_job(job_id)
+    if job is None or job.status not in job_manager.ACTIVE_STATUSES:
+        await _ask_to_delete_job(job_id, job_manager, on_deleted)
+        return
+
+    async def delete() -> None:
+        dialog.close()
+        await _ask_to_delete_job(job_id, job_manager, on_deleted)
+
+    async def stop() -> None:
+        await confirm_stop_job(job_id, job_manager, on_ended, dialog)
+
+    async def cancel() -> None:
+        await confirm_cancel_job(job_id, job_manager, on_ended, dialog)
+
     with ui.dialog() as dialog, ui.card().classes("w-[34rem] max-w-full gap-1 px-3 py-2"):
-        content_container = ui.column().classes("w-full gap-1")
-
-        async def delete() -> None:
-            await confirm_delete_job(job_id, job_manager, on_deleted, dialog)
-
-        async def stop() -> None:
-            await confirm_stop_job(job_id, job_manager, on_ended, dialog)
-
-        async def cancel() -> None:
-            await confirm_cancel_job(job_id, job_manager, on_ended, dialog)
-
-        async def render_dialog_content() -> None:
-            job = await job_manager.get_job(job_id)
-            ended = job is None or job.status not in job_manager.ACTIVE_STATUSES
-            content_container.clear()
-            with content_container:
-                _render_dialog_header(
-                    "Delete job" if ended else "End or delete job", job_id, dialog
-                )
-                with ui.list().props("separator").classes("w-full"):
-                    if job is not None and not ended:
-                        _render_stop_choice(job, stop)
-                        _render_choice(
-                            "cancel",
-                            "negative",
-                            "Cancel without report",
-                            "End the job now and discard the report being written."
-                            if job.status is JobStatus.GENERATING_REPORT
-                            else "End the job now. Its findings stay on this page.",
-                            cancel,
-                        )
-                    _render_choice(
-                        "delete",
-                        "negative",
-                        "Delete",
-                        "Permanently delete the job with all its findings."
-                        if ended
-                        else "Cancel the job and permanently delete it with all its findings.",
-                        delete,
-                    )
-
-    return PreparedDialog(dialog, render_dialog_content)
+        _render_dialog_header("End or delete job", job_id, dialog)
+        with ui.list().props("separator").classes("w-full"):
+            _render_stop_choice(job, stop)
+            _render_choice(
+                "cancel",
+                "negative",
+                "Cancel without report",
+                "End the job now and discard the report being written."
+                if job.status is JobStatus.GENERATING_REPORT
+                else "End the job now. Its findings stay on this page.",
+                cancel,
+            )
+            _render_choice(
+                "delete",
+                "negative",
+                "Delete",
+                "Cancel the job and permanently delete it with all its findings.",
+                delete,
+            )
+    dialog.open()

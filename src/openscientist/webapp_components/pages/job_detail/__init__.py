@@ -1,7 +1,9 @@
 """Job detail page shell: context, notices and tab wiring."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -23,7 +25,7 @@ from openscientist.webapp_components.components.common import (
 )
 from openscientist.webapp_components.components.dialogs import (
     PreparedDialog,
-    render_delete_dialog,
+    open_delete_dialog,
     render_share_dialog,
 )
 from openscientist.webapp_components.components.navigation import render_navigator
@@ -144,7 +146,7 @@ class _PageDialogs:
     """The job page's dialogs, the owner's actions None for anyone else."""
 
     share: PreparedDialog | None
-    delete: PreparedDialog | None
+    open_delete: Callable[[], Awaitable[None]] | None
     notifications: ui.dialog
 
 
@@ -153,10 +155,11 @@ def _create_page_dialogs(
 ) -> _PageDialogs:
     notifications = render_notifications_dialog(job_id, user_id)
     if not is_owner:
-        return _PageDialogs(share=None, delete=None, notifications=notifications)
+        return _PageDialogs(share=None, open_delete=None, notifications=notifications)
     return _PageDialogs(
         share=render_share_dialog(job_id),
-        delete=render_delete_dialog(
+        open_delete=partial(
+            open_delete_dialog,
             job_id,
             job_manager,
             on_deleted=lambda: ui.navigate.to("/jobs"),
@@ -214,7 +217,7 @@ async def _build_job_detail_context(job_id: str) -> _JobDetailContext | None:
             snapshot,
         ),
         share_dialog=dialogs.share,
-        delete_dialog=dialogs.delete,
+        open_delete_dialog=dialogs.open_delete,
         notifications_dialog=dialogs.notifications,
     )
 

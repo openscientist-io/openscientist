@@ -10,7 +10,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -657,16 +657,17 @@ def _job_info(status: JobStatus) -> JobInfo:
 async def test_the_bin_popup_offers_cancelling_only_while_the_job_is_active(
     status: JobStatus, offers_cancel: bool, tmp_path: Path
 ) -> None:
-    """The bin popup offers to cancel a job that has not ended, and only to delete one that has."""
+    """The bin offers to cancel a job that has not ended, and only asks about one that has."""
     manager = JobManager(jobs_dir=tmp_path)
     with (
         patch.object(manager, "get_job", new_callable=AsyncMock, return_value=_job_info(status)),
         patch.object(dialogs, "ui") as mock_ui,
         patch.object(badges, "ui", mock_ui),
         patch.object(common, "ui", mock_ui),
+        patch.object(client_guard, "ui"),
+        patch.object(dialogs, "get_current_user_id", return_value=None),
     ):
-        dialog = dialogs.render_delete_dialog(str(uuid4()), manager)
-        await dialog.open()
+        await dialogs.open_delete_dialog(str(uuid4()), manager)
     titles = [call.args[0] for call in mock_ui.item_label.call_args_list if call.args]
     assert ("Cancel without report" in titles) is offers_cancel
 
@@ -690,17 +691,7 @@ async def test_deleting_a_job_cancels_it_only_while_it_is_active(
     manager.get_job = AsyncMock(return_value=_job_info(status))
     manager.cancel_job = AsyncMock()
     manager.delete_job = AsyncMock()
-    deletes: list[Callable[[], Awaitable[None]]] = []
-
-    def _capture_choice(
-        _icon: str, _color: str, title: str, _caption: str, on_click: object
-    ) -> None:
-        if title == "Delete":
-            deletes.append(cast("Callable[[], Awaitable[None]]", on_click))
-
     with (
-        patch.object(dialogs, "_render_choice", _capture_choice),
-        patch.object(badges, "ui"),
         patch.object(dialogs, "get_current_user_id", return_value=str(owner)),
         patch.object(
             dialogs,
@@ -710,10 +701,7 @@ async def test_deleting_a_job_cancels_it_only_while_it_is_active(
         patch.object(client_guard, "ui"),
         patch.object(dialogs, "ui") as mock_ui,
     ):
-        dialog = dialogs.render_delete_dialog(job_id, manager)
-        await dialog.open()
-        [delete_job] = deletes
-        await delete_job()
+        await dialogs.confirm_delete_job(job_id, manager, None)
     if cancels_first:
         manager.cancel_job.assert_awaited_once_with(job_id)
     else:

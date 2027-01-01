@@ -297,7 +297,7 @@ async def test_the_job_page_builds_no_owner_dialogs_for_a_non_owner(tmp_path: Pa
             is_owner=False,
         )
     assert dialogs.share is None
-    assert dialogs.delete is None
+    assert dialogs.open_delete is None
 
 
 @pytest.mark.asyncio
@@ -311,4 +311,4 @@ async def test_the_job_page_builds_the_owner_dialogs_for_the_owner(tmp_path: Pat
             is_owner=True,
         )
     assert dialogs.share is not None
-    assert dialogs.delete is not None
+    assert dialogs.open_delete is not None
