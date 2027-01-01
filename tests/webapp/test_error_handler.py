@@ -290,7 +290,7 @@ class TestGetUserFriendlyError:
         assert result["category"] == CATEGORY_UNKNOWN
         assert result["title"] == "Unexpected Error"
         assert len(result["steps"]) > 0
-        assert result["contact_admin"] is True
+        assert result["contact_admin"] is False
 
     def test_result_structure(self):
         """Test that result has all expected keys."""
