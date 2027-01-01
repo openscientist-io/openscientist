@@ -321,7 +321,11 @@ _PAGES: list[tuple[str, Callable[[_World], Awaitable[None]], dict[str, str]]] = 
         lambda world: _show_key_created_dialog("name:secret"),
         {"content_copy": "Copy to clipboard"},
     ),
-    ("admin settings", lambda world: render_settings_panel(), {"delete": "'Remove'"}),
+    (
+        "admin settings",
+        lambda world: render_settings_panel(),
+        {"delete": "Remove the ticked domains"},
+    ),
 ]
 
 
