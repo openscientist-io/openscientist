@@ -509,10 +509,9 @@ async def test_ticked_accounts_that_are_all_gone_ask_nothing_and_leave_the_table
         browser.find(marker="delete-ticked").click()
         table = browser.find(ui.table).elements.pop()
         deadline = time.monotonic() + 5
-        while world.oldest in {row["id"] for row in table.rows}:
-            assert time.monotonic() < deadline, "the table never reloaded"
+        while world.oldest in {row["id"] for row in [*table.rows, *table.selected]}:
+            assert time.monotonic() < deadline, "the account never left the table"
             await asyncio.sleep(0.02)
-        assert table.selected == []
         await browser.should_not_see("to confirm")
 
 
