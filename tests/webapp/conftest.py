@@ -18,6 +18,7 @@ from nicegui import app, background_tasks, core, storage, ui
 from nicegui.app.app import State
 from nicegui.client import Client
 from nicegui.page import page
+from nicegui.testing import User as SimulatedBrowser
 from socketio import AsyncServer  # type: ignore[import-untyped]
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -88,6 +89,15 @@ async def webapp_session(db_session: AsyncSession, webapp_user: User) -> Session
     await db_session.commit()
     await db_session.refresh(session)
     return session
+
+
+def tick(browser: SimulatedBrowser, marker: str, *rows: Mapping[str, object]) -> None:
+    """Tick exactly ``rows`` in the table marked ``marker``, as the browser reports it."""
+    found = browser.find(kind=ui.table, marker=marker)
+    [table] = found.elements
+    for added, changed in ((False, list(table.selected)), (True, list(rows))):
+        keys = [row[table.row_key] for row in changed]
+        found.trigger("selection", {"added": added, "rows": changed, "keys": keys})
 
 
 class OpenBrowser(Protocol):

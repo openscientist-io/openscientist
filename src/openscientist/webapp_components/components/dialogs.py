@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import textwrap
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -54,6 +54,18 @@ def render_dialog_title(dialog: ui.dialog, title: str) -> ui.label:
     return label
 
 
+def render_row_names(names: Sequence[str]) -> None:
+    """The names of the rows a dialog acts on, in a list that scrolls once it is long."""
+    with (
+        ui.list()
+        .props("dense bordered separator tabindex=0")
+        .classes("w-full max-h-64 shrink-0 overflow-y-auto mb-2")
+    ):
+        for name in names:
+            with ui.item(), ui.item_section():
+                ui.item_label(name).classes("line-clamp-3 wrap-anywhere")
+
+
 def open_confirm_dialog(
     *,
     title: str,
@@ -74,14 +86,7 @@ def open_confirm_dialog(
         render_dialog_title(dialog, title).classes("text-lg font-bold mb-2")
         ui.label(question).classes("mb-2")
         if items:
-            with (
-                ui.list()
-                .props("dense bordered separator tabindex=0")
-                .classes("w-full max-h-64 overflow-y-auto mb-2")
-            ):
-                for item in items:
-                    with ui.item(), ui.item_section():
-                        ui.item_label(item).classes("line-clamp-3 wrap-anywhere")
+            render_row_names(items)
         ui.label(detail).classes("text-sm text-gray-600 mb-4")
         render_dialog_actions(
             on_confirm=confirm,
@@ -106,6 +111,34 @@ def notify_outcome(done: str, undone: str, stayed: Sequence[str]) -> None:
         timeout=0,
         close_button="Close",
     )
+
+
+async def change_each[Key](
+    names: Mapping[Key, str],
+    change: Callable[[Key], Awaitable[bool]],
+    *,
+    done: Callable[[int], str],
+    undone: str,
+) -> int:
+    """Apply ``change`` to each row of ``names``, the rows' names by key, and
+    return how many it changed.
+
+    A row it refuses or fails on never stops the others. The outcome is told
+    with ``done`` of the number changed, and with ``undone`` before the names
+    of the rows that stayed.
+    """
+    stayed = []
+    for key, name in names.items():
+        try:
+            changed = await change(key)
+        except Exception:
+            logger.exception("Failed to change row %s", key)
+            changed = False
+        if not changed:
+            stayed.append(name)
+    count = len(names) - len(stayed)
+    notify_outcome(done(count) if count else "", undone, stayed)
+    return count
 
 
 async def owned_jobs_for_caller(job_ids: Sequence[str], current_user_id: str | None) -> list[Job]:
@@ -678,20 +711,19 @@ async def _delete_jobs(
     """Delete the jobs in ``questions``, their research questions by id,
     checking for each that the caller owns it and naming those that stayed."""
     current_user_id = get_current_user_id()
-    stayed = []
-    for job_id, question in questions.items():
-        try:
-            access = await current_job_access(job_id, current_user_id) if current_user_id else None
-            if access is None or not access.is_owner:
-                stayed.append(question)
-                continue
-            await _end_and_delete(job_id, job_manager)
-        except Exception:
-            logger.exception("Failed to delete job %s", job_id)
-            stayed.append(question)
-    deleted = len(questions) - len(stayed)
-    notify_outcome(
-        f"Deleted {counted(deleted, 'job')}" if deleted else "", "Could not delete", stayed
+
+    async def delete_owned(job_id: str) -> bool:
+        access = await current_job_access(job_id, current_user_id) if current_user_id else None
+        if access is None or not access.is_owner:
+            return False
+        await _end_and_delete(job_id, job_manager)
+        return True
+
+    await change_each(
+        questions,
+        delete_owned,
+        done=lambda count: f"Deleted {counted(count, 'job')}",
+        undone="Could not delete",
     )
     await _run_callback(on_deleted)
 
