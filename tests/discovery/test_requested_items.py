@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import text
 
 from openscientist.agent.base import IterationResult, TurnOutcome
+from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator.discovery import run_discovery_async
 from openscientist.requested_items import RequestedItem
 from openscientist_tools.job_meta import record_requested_items
@@ -119,4 +120,6 @@ async def test_a_request_turn_that_records_nothing_leaves_the_report_as_a_test(
 ) -> None:
     agent = await _discover(run, None, monkeypatch)
 
+    assert agent.turns[0][0].startswith("Before the investigation starts")
+    assert (await KnowledgeState.load_from_database(run.job_id)).requested_items() == ()
     assert "**Summary**" in agent.report_prompt()

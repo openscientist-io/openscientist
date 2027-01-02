@@ -398,7 +398,7 @@ def _requested_sections(
     )
     sections = f"""- One section for each item the question asks for, opening the report in this order.
      Head each section with its item, give the item's answer first, and embed the figure
-     that shows it:
+     that shows it when one of the available figures does:
 {items}
    - **Further Findings**: each recorded finding no item above covers, with its
      statistical evidence"""

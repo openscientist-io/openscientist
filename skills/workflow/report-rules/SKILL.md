@@ -1,10 +1,10 @@
 ---
 name: report-rules
-description: "How the final report must treat null results: a verdict block first, and a mechanism only from supported claims"
+description: "How the final report must treat null results: a verdict block for each test, and a mechanism only from supported claims"
 category: workflow
 ---
 
-## Verdict first (do this before you write anything else)
+## Verdicts and supported claims
 
 These rules take precedence over the report structure listed above.
 

@@ -1953,7 +1953,7 @@ class TestRunReportTurnIntegration:
         _, ok = await _run_report_turn(ex, tmp_path, "Q?", KnowledgeState("j", "Q?", 3), None)  # type: ignore[arg-type]
 
         assert ok is True
-        assert skill.content.startswith("## Verdict first")
+        assert skill.content.startswith("## Verdicts and supported claims")
         assert ex.prompts[0].rstrip().endswith(skill.content)
         # Only the body is appended, not the file's header or frontmatter.
         assert skill.description not in ex.prompts[0]
