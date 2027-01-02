@@ -473,7 +473,7 @@ async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:
         files_result = await session.execute(
             select(JobDataFile.file_path)
             .where(JobDataFile.job_id == job_uuid)
-            .order_by(JobDataFile.created_at.asc())
+            .order_by(JobDataFile.created_at, JobDataFile.id)
         )
         data_files = [str(path) for path in files_result.scalars().all()]
 
