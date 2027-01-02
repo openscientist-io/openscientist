@@ -71,7 +71,7 @@ import matplotlib.pyplot as plt
 plddts = []
 residues = []
 
-with open('data/alphafold_P04637.pdb', 'r') as f:
+with open(data_files[i]["path"]) as f:
     for line in f:
         if line.startswith('ATOM') and line[12:16].strip() == 'CA':
             residues.append(int(line[22:26].strip()))
@@ -79,16 +79,15 @@ with open('data/alphafold_P04637.pdb', 'r') as f:
 
 plt.figure(figsize=(12, 4))
 plt.plot(residues, plddts, linewidth=2)
-plt.axhline(y=90, color='green', linestyle='--', alpha=0.5, label='High confidence')
-plt.axhline(y=70, color='orange', linestyle='--', alpha=0.5, label='Low confidence cutoff')
-plt.axhline(y=50, color='red', linestyle='--', alpha=0.5, label='Very low confidence')
+plt.axhline(y=90, color='C2', linestyle='--', alpha=0.5, label='High confidence')
+plt.axhline(y=70, color='C1', linestyle='--', alpha=0.5, label='Low confidence cutoff')
+plt.axhline(y=50, color='C3', linestyle='--', alpha=0.5, label='Very low confidence')
 plt.xlabel('Residue Number')
 plt.ylabel('pLDDT Score')
 plt.title('AlphaFold Confidence Along Sequence')
 plt.legend()
 plt.grid(alpha=0.3)
-plt.tight_layout()
-plt.savefig('plots/plddt_profile.png', dpi=150)
+plt.show()
 ```
 
 ## PAE (Predicted Aligned Error)

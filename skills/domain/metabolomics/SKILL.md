@@ -137,7 +137,7 @@ AEC = (ATP + 0.5*ADP) / (ATP + ADP + AMP)
 **When:** Investigating oxidative stress or metabolic state
 
 **Ratios:**
-```python
+```text
 NAD_ratio = NAD+ / NADH  # High = oxidized state
 NADP_ratio = NADP+ / NADPH  # High = oxidative stress
 GSH_ratio = GSH / GSSG  # Low = oxidative stress

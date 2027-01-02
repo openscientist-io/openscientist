@@ -48,7 +48,7 @@ import seaborn as sns
 from scipy import stats
 
 # Visual check
-fig, axes = plt.subplots(2, 2, figsize=(10, 8))
+fig, axes = plt.subplots(2, 2, figsize=(10, 8), layout="constrained")
 
 # Histogram
 axes[0, 0].hist(data["variable"], bins=30)
@@ -67,8 +67,7 @@ if "group" in data.columns:
     sns.violinplot(data=data, x="group", y="variable", ax=axes[1, 1])
     axes[1, 1].set_title("Distribution by Group")
 
-plt.tight_layout()
-plt.savefig("distribution_check.png")
+plt.show()
 ```
 
 **Statistical normality tests:**
@@ -232,7 +231,7 @@ plt.xlabel(f"PC1 ({pca.explained_variance_ratio_[0]:.1%})")
 plt.ylabel(f"PC2 ({pca.explained_variance_ratio_[1]:.1%})")
 plt.legend()
 plt.title("PCA")
-plt.savefig("pca.png")
+plt.show()
 ```
 
 **Interpretation:**
@@ -275,7 +274,7 @@ plt.plot(range(2, 11), inertias, marker='o')
 plt.xlabel("Number of clusters")
 plt.ylabel("Inertia")
 plt.title("Elbow Method")
-plt.savefig("elbow_plot.png")
+plt.show()
 
 # Fit with chosen k
 kmeans = KMeans(n_clusters=3, random_state=42)
@@ -300,7 +299,7 @@ dendrogram(Z, labels=data["sample_id"].values, leaf_font_size=8)
 plt.title("Hierarchical Clustering")
 plt.xlabel("Sample")
 plt.ylabel("Distance")
-plt.savefig("dendrogram.png")
+plt.show()
 ```
 
 ## Feature Selection
