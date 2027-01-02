@@ -20,6 +20,7 @@ GZIP_SUFFIX = ".gz"
 
 class Kind(StrEnum):
     FILES = "files"
+    FILES_TREE = "files-tree"
     GENOME = "genome"
     ONTOLOGY = "ontology"
 
@@ -29,6 +30,7 @@ class PinnedFile:
     url: str
     size: int
     sha256: str
+    path: str | None = None
 
     @property
     def name(self) -> str:
@@ -61,6 +63,16 @@ def genome_fasta_name(pinned: PinnedFile) -> str:
     return pinned.name.removesuffix(GZIP_SUFFIX)
 
 
+def pinned_relative_path(entry: CatalogEntry, pinned: PinnedFile) -> Path:
+    """Return the safe relative path for a pinned file."""
+    if entry.kind is not Kind.FILES_TREE or pinned.path is None:
+        return Path(pinned.name)
+    relative = PurePosixPath(pinned.path)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"invalid pinned path {pinned.path!r}")
+    return Path(*relative.parts)
+
+
 def received_bytes(entry: CatalogEntry, directory: Path) -> int:
     """How many of the entry's download bytes ``directory`` holds so far.
 
@@ -69,8 +81,9 @@ def received_bytes(entry: CatalogEntry, directory: Path) -> int:
     """
     total = 0
     for pinned in entry.files:
-        partial = directory / f"{pinned.name}{PARTIAL_SUFFIX}"
-        done = [directory / pinned.name]
+        relative = pinned_relative_path(entry, pinned)
+        partial = directory / f"{relative}{PARTIAL_SUFFIX}"
+        done = [directory / relative]
         if entry.kind is Kind.GENOME:
             done.append(directory / genome_fasta_name(pinned))
         try:
@@ -626,6 +639,729 @@ CATALOG: tuple[CatalogEntry, ...] = (
             ),
         ),
         disk_bytes=4_400_000_000,
+    ),
+)
+
+_OPEN_TARGETS_OUTPUT = "https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output"
+
+CATALOG = (
+    *CATALOG,
+    CatalogEntry(
+        key="open-targets-26.12",
+        slug="open-targets-26-12",
+        name="Open Targets 26.12 Alzheimer compact subset",
+        description=(
+            "A compact Open Targets 26.12 Parquet subset for Alzheimer disease genetics, "
+            "targets, drugs and clinical evidence."
+        ),
+        agent_notes="""A compact Open Targets 26.12 Parquet subset for Alzheimer disease research.
+
+Files retain their output directory under `/datasets/open-targets-26-12`.
+The subset contains association_overall_direct, target, drug_molecule,
+clinical_indication, clinical_report, clinical_target, study, credible_set,
+evidence_gwas_credible_sets, evidence_clinical_precedence, chembl_bioactivity
+and drug_mechanism_of_action. Each Parquet file is pinned separately.
+
+Open Targets uses Ensembl target identifiers, MONDO disease identifiers and
+GRCh38 variants. Underlying source terms remain relevant even though the
+platform licence is CC0.
+""",
+        release="26.12",
+        licence="CC0 platform licence, underlying source terms remain relevant",
+        source_url=f"{_OPEN_TARGETS_OUTPUT}/",
+        kind=Kind.FILES_TREE,
+        files=(
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00000.parquet",
+                size=4781811,
+                sha256="e7ad464493bfddca3318e6a5e2cd180793d47a26a163d8b8f11b098f9659cac5",
+                path="association_overall_direct/part-00000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00001.parquet",
+                size=4481073,
+                sha256="1f40af9348bae1e71db3f3d325a4cf00c25935f089dcbd3b725a5d057a8cddd5",
+                path="association_overall_direct/part-00001.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00002.parquet",
+                size=5404263,
+                sha256="04a56b1ecd9e91f6e038bb941f6856e6eff07a42f66d04d762560ee59148eae9",
+                path="association_overall_direct/part-00002.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00003.parquet",
+                size=4213426,
+                sha256="a570b70a46e5bfeff125ecc43c10fe4055178d00a45ea93ecf230dc4e38f9bbf",
+                path="association_overall_direct/part-00003.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00004.parquet",
+                size=4618161,
+                sha256="943cf0916249a6c6e4fa56610a678533919ef93a1eaa817c0438f33489c795de",
+                path="association_overall_direct/part-00004.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00005.parquet",
+                size=5307459,
+                sha256="31260048d4e2f696401ed6fe9767fae0d787c75cf1f493f79cf54b8aa8d9c49b",
+                path="association_overall_direct/part-00005.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00006.parquet",
+                size=5311270,
+                sha256="7be65674d56e792db0fcc473e7a2d168f5aac74dc42c90df494dc73b2ae1f8c7",
+                path="association_overall_direct/part-00006.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00007.parquet",
+                size=4881076,
+                sha256="806349f620cf89a56094c534e53bcb5ad8551ade00a32472e0075f987876fdf2",
+                path="association_overall_direct/part-00007.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00008.parquet",
+                size=5995707,
+                sha256="2918a973c2f4be96ea9cea341c015c96dc95221565bc63c634d5bd8a4ad98849",
+                path="association_overall_direct/part-00008.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00009.parquet",
+                size=4478532,
+                sha256="5c004b5adb0a1cb0015d02bf0fa5168e360e969f5a1136308c5e31057b1a15b8",
+                path="association_overall_direct/part-00009.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00010.parquet",
+                size=5118152,
+                sha256="ba3c93c786d641e85dc83cf5604747dc28fbc190f01c67480a8a3ca2607db978",
+                path="association_overall_direct/part-00010.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00011.parquet",
+                size=4935122,
+                sha256="1ea7651a09db6330c9011306c3f779c14314caabd3f2c8a51bb15f2b06b37954",
+                path="association_overall_direct/part-00011.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00012.parquet",
+                size=5043959,
+                sha256="1f5d9e5d533d2361ba1674f7ea2db4699a692be1e03fc0e270011153d31e080b",
+                path="association_overall_direct/part-00012.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00013.parquet",
+                size=5280541,
+                sha256="5c59f1716f2a69b1ef411379a666a7bea39fd6baa1ae672bb1ccfb7896731218",
+                path="association_overall_direct/part-00013.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00014.parquet",
+                size=5195236,
+                sha256="22965bc63fd1ad8a5160db9ebcdf1fbd9cf33fee844b3360d82c9ae5507ccd90",
+                path="association_overall_direct/part-00014.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00015.parquet",
+                size=4169339,
+                sha256="3d59d1aa157e584928b939c7a4eb54a0b95ec8db0902d1d417c3a34a9909fac3",
+                path="association_overall_direct/part-00015.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00016.parquet",
+                size=5463826,
+                sha256="5e82accac116a56fd4b2f0db88578795cbab3f5954e86275ff22c84d3a10f9e2",
+                path="association_overall_direct/part-00016.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00017.parquet",
+                size=5033091,
+                sha256="f4976ee6632c377568073b576581d1c4bb345a118b8bbb3ded34d888daba9542",
+                path="association_overall_direct/part-00017.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00018.parquet",
+                size=5404590,
+                sha256="7180ef1f87db6fdee05535ae22f8c32d8b7afdce39d35deba91c282dd8e219b1",
+                path="association_overall_direct/part-00018.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00019.parquet",
+                size=5138177,
+                sha256="b2cf4b9abad825128bbfb36b056847101297174988eacdc26ef9106b8b57fd48",
+                path="association_overall_direct/part-00019.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00020.parquet",
+                size=5171005,
+                sha256="a6d2c1a39203d160c9c85e5af0cadd87a142fc78f74026a6d2e3f87e99fd13b4",
+                path="association_overall_direct/part-00020.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00021.parquet",
+                size=4986933,
+                sha256="a58906af7fd9e93ae8c42d53bec3efde66fc53bf9b5e2db74358004c94377967",
+                path="association_overall_direct/part-00021.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00022.parquet",
+                size=4559698,
+                sha256="9fd8e4a33134e92a8d106809ab62c266e8d8e9f7fa9e9fb9f94211d94ffb8039",
+                path="association_overall_direct/part-00022.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00023.parquet",
+                size=5027402,
+                sha256="e66e1936fb57b3693f87cad1bc10d8739076205123676a607f585a742715623b",
+                path="association_overall_direct/part-00023.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00024.parquet",
+                size=4690505,
+                sha256="d2daf733f7962e4077ab5c530889633106534664f05cd9c44f390950d6c652dd",
+                path="association_overall_direct/part-00024.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00025.parquet",
+                size=5331324,
+                sha256="2b56e4f66823d01baad1bfea307dc4258f4f4e0c2fd0925d8f13e6a70224ab31",
+                path="association_overall_direct/part-00025.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00026.parquet",
+                size=4726449,
+                sha256="a8d062814733e4eb3ce23a252157fb5f16b7324b6ed594b43b9dcb2d61a1bd24",
+                path="association_overall_direct/part-00026.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00027.parquet",
+                size=5086718,
+                sha256="af911b771cafaa23a866b08049b79cfd79d7c2c5fc0c08ad51949de4ec7ee097",
+                path="association_overall_direct/part-00027.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00028.parquet",
+                size=5407671,
+                sha256="1663956eff766ae7095d2f88d29eb3d208cdd1265addc39f1a73f5c4684203d3",
+                path="association_overall_direct/part-00028.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00029.parquet",
+                size=5064947,
+                sha256="77b40d576d7d14c89e0b56d688049d3436281ae33e35ae10f8c941c8cf210103",
+                path="association_overall_direct/part-00029.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00030.parquet",
+                size=4925860,
+                sha256="b53f963badd1d7fb7106abf3b7eb375dec601ea8784d9bb24dff54c204b483a6",
+                path="association_overall_direct/part-00030.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00031.parquet",
+                size=4606769,
+                sha256="7d6bc2188fd42c37e8d80d77df8d4ee5d646beb2ad85a35855530257909b9deb",
+                path="association_overall_direct/part-00031.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00032.parquet",
+                size=5590667,
+                sha256="81c3659ad56c2bf145186cad546ba6b90a7f387a4fc6a20c7cf0534e69349e3e",
+                path="association_overall_direct/part-00032.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00033.parquet",
+                size=4710372,
+                sha256="48a4849310398f2f7cfc52949ac3df86aa9433f6c2d25ef1c194a3e711473f3a",
+                path="association_overall_direct/part-00033.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00034.parquet",
+                size=4712117,
+                sha256="70398f4e7a64ee915e4b4d1224da18aa83c59533b74cd1f9196241d75453d2f2",
+                path="association_overall_direct/part-00034.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00035.parquet",
+                size=4863607,
+                sha256="1bd726196629eeeed7622624dc560a6431aaf862a3157496982585759bd6b6d9",
+                path="association_overall_direct/part-00035.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00036.parquet",
+                size=5864478,
+                sha256="a6814d53748c334ff1e3e5f58dc527f43ff9ed9695fe6f995b2ff5d838985262",
+                path="association_overall_direct/part-00036.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00037.parquet",
+                size=5401374,
+                sha256="cc180d23a70213e98a4006b741dccd7fe9fe0156c3363568a6ebc76ce71fc512",
+                path="association_overall_direct/part-00037.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00038.parquet",
+                size=5386293,
+                sha256="6f4129113a313b385974518fa3faab62087d8b1a1da18679e6764c39392698e1",
+                path="association_overall_direct/part-00038.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00039.parquet",
+                size=5125508,
+                sha256="907cfd072166d1a12e7bdcf7b1bceb8db45812c40d1ba1f17ee73f6669bdfa43",
+                path="association_overall_direct/part-00039.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00040.parquet",
+                size=5477817,
+                sha256="17368b0dc1b38203dec1308ce1e55cb447ca8600a4f4b4662fab98facc170714",
+                path="association_overall_direct/part-00040.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00041.parquet",
+                size=5133013,
+                sha256="483b2f6bf9e46a9b671347f263e8cc03866abde3769a45e2e30e8be394ac4b77",
+                path="association_overall_direct/part-00041.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00042.parquet",
+                size=5964845,
+                sha256="58c11ffa283ddbe34b3c88e0a23504fa82f273aa0eff2510d83f1d0230894ee8",
+                path="association_overall_direct/part-00042.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00043.parquet",
+                size=5300134,
+                sha256="d4fcdfe21ec0467465e5d2dacdf7bf762e771a0b13e4685af8c8e997671abc05",
+                path="association_overall_direct/part-00043.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00044.parquet",
+                size=5859496,
+                sha256="359aa5e54ade7043d0896c6cf45718c1eefd0f7bc6f3f4936b45591731b29c98",
+                path="association_overall_direct/part-00044.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00045.parquet",
+                size=5944002,
+                sha256="0748a25febc83f6cab99e16f183538879932f4b0c82b466ef1ca18238ebbd322",
+                path="association_overall_direct/part-00045.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00046.parquet",
+                size=4615092,
+                sha256="578730bfca3d77accaa0d3db5040afd5e9eb72c9acf5c03ce5972ad127449d90",
+                path="association_overall_direct/part-00046.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00047.parquet",
+                size=5157818,
+                sha256="c69f1592aff9d6ba65621d284004258ef9e8152db0d5160a0b30fb0b64b768a9",
+                path="association_overall_direct/part-00047.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00048.parquet",
+                size=6312594,
+                sha256="9228ac86714bc48c7cf77a82169feb72d5b1700ac94b5d5ae21b820dc51b5fca",
+                path="association_overall_direct/part-00048.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00049.parquet",
+                size=5615777,
+                sha256="44f789077274fabb1ea68759906b674ccdf4dec529e310b1fc51441752b178a2",
+                path="association_overall_direct/part-00049.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00050.parquet",
+                size=5372689,
+                sha256="c8f842cb342fc14b7d24e16fbbe20082aa936b84e45301f0bbd6e332f9836422",
+                path="association_overall_direct/part-00050.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00051.parquet",
+                size=5772848,
+                sha256="add427153aec8d82f9d385b9d4f2a8242d77cdfb96a9bb84cce15b6a07a12dc6",
+                path="association_overall_direct/part-00051.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00052.parquet",
+                size=5157575,
+                sha256="25f011ed44255670b9a0a5c6d154956c3c80783843f41417c34a6dc2d38a3bc5",
+                path="association_overall_direct/part-00052.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00053.parquet",
+                size=5421057,
+                sha256="4da370196fb677b0672085ad5a662617f5f45783dfd0737ee72ce77cfb4c4632",
+                path="association_overall_direct/part-00053.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00054.parquet",
+                size=4917198,
+                sha256="44bcf172c0acd68bbbe693f819e48c0b678eb23a29b439807c3fe80afac8ba6f",
+                path="association_overall_direct/part-00054.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00055.parquet",
+                size=4449003,
+                sha256="cb39e7494df84cbb973c9b43f1d598d92bd283fe56cb11f137f5ebe071bdc246",
+                path="association_overall_direct/part-00055.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00056.parquet",
+                size=5089782,
+                sha256="8804fff8f505781035337aa61f5546762f7663a96e9d5632ef1caa3e240fe5f1",
+                path="association_overall_direct/part-00056.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00057.parquet",
+                size=5786761,
+                sha256="3047e718495429cb7adbbf5f068ca614dc00ea7ff7a2defa90376e67c422793c",
+                path="association_overall_direct/part-00057.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00058.parquet",
+                size=5791895,
+                sha256="1581abfc32576414608706644b363b9ebc880e5fe7622c0d943074543d4999dd",
+                path="association_overall_direct/part-00058.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00059.parquet",
+                size=5679560,
+                sha256="88629030589d21585678c8d8b395cf402fcce54931ce3a9967c649ba36eec9c4",
+                path="association_overall_direct/part-00059.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00060.parquet",
+                size=5137092,
+                sha256="1c354d377ac4883ec044301337ce584fe8b6e2420007113a839cf2f05d0a7e43",
+                path="association_overall_direct/part-00060.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00061.parquet",
+                size=5587132,
+                sha256="beca8b7d89d07bb8961b67f314aa38012194b2fc680341cf8df4d16b42288ed6",
+                path="association_overall_direct/part-00061.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00062.parquet",
+                size=6426180,
+                sha256="0d348bede7cac0c0d1d1a8bbce9d12fef642855906c6580e9d183c6d5be34202",
+                path="association_overall_direct/part-00062.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/association_overall_direct/part-00063.parquet",
+                size=5375049,
+                sha256="6f709907342a5a03902e504facd35b83e495fe24c092838dcd755bd4339d674d",
+                path="association_overall_direct/part-00063.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/chembl_bioactivity/00000000.parquet",
+                size=36744615,
+                sha256="70f1eed83e915051d64d59697a3446be73b97ce0eb3dee49b2655e68dc024671",
+                path="chembl_bioactivity/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/chembl_bioactivity/00000001.parquet",
+                size=1151071,
+                sha256="2f1bc2a8c4bc3d0f685108292b84b7d434f9863a15fa505eadca6bde06f662ff",
+                path="chembl_bioactivity/00000001.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/clinical_indication/00000000.parquet",
+                size=4322753,
+                sha256="9f452a149406509b9df29402ec9330e78939b59ca73ade33575e6ce35d226048",
+                path="clinical_indication/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/clinical_report/00000000.parquet",
+                size=58521656,
+                sha256="22c7424a55a6562e49c496e5ad3f2e0c47a2c745dadddbe6a3bd5e11ea9f6aed",
+                path="clinical_report/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/clinical_target/00000000.parquet",
+                size=2688349,
+                sha256="69a0d61e5a2725aa193d8aa29254b76362e07f6a66cbb5bd8166ddb218ce47e1",
+                path="clinical_target/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/credible_set/00000000.parquet",
+                size=354374079,
+                sha256="64a580726d47fbc00931bf425c803f88ec0724e2874a1f786aadb9fca049da47",
+                path="credible_set/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/drug_mechanism_of_action/00000000.parquet",
+                size=433290,
+                sha256="7372be5218a54be4b723656b897c52707493a22439e34a6460cd63e8e3f53789",
+                path="drug_mechanism_of_action/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/drug_molecule/00000000.parquet",
+                size=7005520,
+                sha256="79ebd0a8f1f96c06ad6216828b83482a3223212230d50066c38f2ceb543661ce",
+                path="drug_molecule/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/evidence_clinical_precedence/00000000.parquet",
+                size=19109088,
+                sha256="9f7d6e2d85de4b8c6e18780a2f10a0dd43eb116a8ed2ff2cf1e9c543d18249a4",
+                path="evidence_clinical_precedence/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/evidence_gwas_credible_sets/00000000.parquet",
+                size=192366255,
+                sha256="2805a3e0ca5f48001cf0ae982878929d4045cd03e8e1a14c526ca48ac9a0d0c0",
+                path="evidence_gwas_credible_sets/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/study/00000000.parquet",
+                size=88832812,
+                sha256="23e5824195fe8a3a501175f4752458d042ae020bd40360b9d8aaa2230b3fc086",
+                path="study/00000000.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/study/00000001.parquet",
+                size=22913092,
+                sha256="d523dec8fa15c2753780b5f0b02e11001356fbcb14bbedd8c14789990df73703",
+                path="study/00000001.parquet",
+            ),
+            PinnedFile(
+                url=f"{_OPEN_TARGETS_OUTPUT}/target/00000000.parquet",
+                size=21482174,
+                sha256="ded9b23ddf20b8e9f8132d8e1afd6ac6997757503e6d766da8013d9cbecbd0cc",
+                path="target/00000000.parquet",
+            ),
+        ),
+        disk_bytes=1_200_000_000,
+    ),
+    CatalogEntry(
+        key="gwas-gcst90704646",
+        slug="gwas-gcst90704646",
+        name="2026 consensus Alzheimer GWAS",
+        description="The 2026 consensus Alzheimer GWAS GCST90704646 as a pinned variant table.",
+        agent_notes="""The 2026 consensus Alzheimer GWAS GCST90704646.
+
+The file `/datasets/gwas-gcst90704646/GCST90704646.tsv.gz` is gzip-compressed TSV with one variant per row.
+
+Use chunks when loading it with pandas or polars. It is a European autosomal summary, so absence of a variant is not evidence of absence of an association.
+""",
+        release="2026",
+        licence="CC0",
+        source_url="https://ftp.ebi.ac.uk/pub/databases/gwas/summary_statistics/GCST90704001-GCST90705000/GCST90704646/",
+        kind=Kind.FILES,
+        files=(
+            PinnedFile(
+                url="https://ftp.ebi.ac.uk/pub/databases/gwas/summary_statistics/GCST90704001-GCST90705000/GCST90704646/GCST90704646.tsv.gz",
+                size=868_302_918,
+                sha256="e6798895219dfa1fd374f4d7ad82720aa951b391c0d0b55ea2f7fba0932b5ab9",
+            ),
+        ),
+        disk_bytes=2_700_000_000,
+    ),
+    CatalogEntry(
+        key="pathway-identifiers-2026",
+        slug="pathway-identifiers-2026",
+        name="Pathway and identifier core pack",
+        description=(
+            "Reactome pathways, human and mouse GO annotations, HGNC identifiers and "
+            "Alliance cross-species orthology."
+        ),
+        agent_notes="""Reactome 98 pathways, GO 2026-12-25 annotations, HGNC 2026-10-06 identifiers and Alliance 9.0.0 orthology.
+
+The files are under `/datasets/pathway-identifiers-2026`.
+- `ReactomePathways.gmt.zip`, a zip of GMT pathway files.
+- `HUMAN-uniprot.gaf.gz` and `MOUSE-mod.gaf.gz`, gzip-compressed GAF annotations.
+- `hgnc_complete_set_2026-10-06.txt`, tab-separated HGNC identifiers.
+- `ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz`, gzip-compressed Alliance orthology rows.
+
+Use the identifier columns rather than assuming symbols are unique. GO annotations use GO and database object identifiers. For human to mouse pairs, filter `Gene1SpeciesTaxonID` and `Gene2SpeciesTaxonID` to `NCBITaxon:9606` and `NCBITaxon:10090`.
+""",
+        release="Reactome 98, GO 2026-12-25, HGNC 2026-10-06, Alliance 9.0.0",
+        licence="Reactome CC0, GO CC BY 4.0, HGNC CC0, Alliance CC BY 4.0",
+        source_url="https://download.alliancegenome.org/9.0.0/",
+        kind=Kind.FILES,
+        files=(
+            PinnedFile(
+                url="https://download.reactome.org/98/ReactomePathways.gmt.zip",
+                size=300_128,
+                sha256="6056fcd95dc8f09740c8bb64c2765bea1386ce91b9b19cd10bcd45d30451805c",
+            ),
+            PinnedFile(
+                url="https://release.geneontology.org/2026-12-25/annotations/gaf/HUMAN-uniprot.gaf.gz",
+                size=12_208_066,
+                sha256="5383d7b02c64ee9601525cc3837daf061f126c7ac053f1814335930b03416f75",
+            ),
+            PinnedFile(
+                url="https://release.geneontology.org/2026-12-25/annotations/gaf/MOUSE-mod.gaf.gz",
+                size=10_251_752,
+                sha256="de385cdbd23ae000eae33bcba128bd161d59f33d155a5a8006a310f3a0537285",
+            ),
+            PinnedFile(
+                url="https://storage.googleapis.com/public-download-files/hgnc/archive/archive/quarterly/tsv/hgnc_complete_set_2026-10-06.txt",
+                size=16_973_125,
+                sha256="8bf6f686e640dbc864a346484626953621b0500d900d26cd085a35c2782d725d",
+            ),
+            PinnedFile(
+                url="https://download.alliancegenome.org/9.0.0/ORTHOLOGY-ALLIANCE/COMBINED/ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz",
+                size=15_302_140,
+                sha256="977ad252878d25a6cf486a9054448feff0e308e83e2fe5d6e8b6ec31c45491d4",
+            ),
+        ),
+        disk_bytes=100_000_000,
+    ),
+    CatalogEntry(
+        key="string-intact-2026",
+        slug="string-intact-2026",
+        name="STRING and IntAct interaction pack",
+        description=(
+            "STRING 12.5 human protein links and aliases with IntAct Alzheimer "
+            "interaction and mutation data."
+        ),
+        agent_notes="""STRING 12.5 human protein links and IntAct Alzheimer interaction data.
+
+The files are under `/datasets/string-intact-2026`.
+- four gzip-compressed STRING 12.5 tables for detailed links, physical links, protein info and aliases.
+- `Alzheimers.zip`, an IntAct psiMITAB dataset archive.
+- `mutations.tsv`, IntAct mutation annotations.
+
+STRING link tables use `protein1`, `protein2` and `combined_score`. The info and alias tables use `#string_protein_id` as their key. IntAct zip contents need `zipfile` before parsing psiMITAB. Use the protein identifiers and aliases to join sources.
+""",
+        release="STRING 12.5, IntAct 2026-11-20",
+        licence="CC BY 4.0",
+        source_url="https://string-db.org/",
+        kind=Kind.FILES,
+        files=(
+            PinnedFile(
+                url="https://stringdb-downloads.org/download/protein.links.detailed.v12.5/9606.protein.links.detailed.v12.5.txt.gz",
+                size=103_004_268,
+                sha256="2c447172e6440e77d019a19ebfc608b9fa9cac6501461b432868f0b0d359ba51",
+            ),
+            PinnedFile(
+                url="https://stringdb-downloads.org/download/protein.physical.links.detailed.v12.5/9606.protein.physical.links.detailed.v12.5.txt.gz",
+                size=9_087_654,
+                sha256="1afece499d2508d46148f647a245b5fd4e9de89b63b64665331c8bdf8622224a",
+            ),
+            PinnedFile(
+                url="https://stringdb-downloads.org/download/protein.info.v12.5/9606.protein.info.v12.5.txt.gz",
+                size=1_970_090,
+                sha256="144de4b0d98c6a7dfde6ddc2591cf88657f27b989eadff4f501450c3ed1f0f1c",
+            ),
+            PinnedFile(
+                url="https://stringdb-downloads.org/download/protein.aliases.v12.5/9606.protein.aliases.v12.5.txt.gz",
+                size=19_777_800,
+                sha256="b65f730b993ed0c1bd72edf4565d3d425db42861101b29699704810e8f125680",
+            ),
+            PinnedFile(
+                url="https://ftp.ebi.ac.uk/pub/databases/intact/2026-11-20/psimitab/datasets/Alzheimers.zip",
+                size=55_637_628,
+                sha256="c141aa91564dbc975156e2b10d808b7978cb13bba9f62c4f2ed5d2bd6b3958b7",
+            ),
+            PinnedFile(
+                url="https://ftp.ebi.ac.uk/pub/databases/intact/2026-11-20/various/mutations.tsv",
+                size=33_676_305,
+                sha256="f7fb93d31c2031e59cd2d6213fe76c21d4106c09949051d85b19387029360bf5",
+            ),
+        ),
+        disk_bytes=300_000_000,
+    ),
+    CatalogEntry(
+        key="alliance-models-9.0.0",
+        slug="alliance-models-9-0-0",
+        name="Alliance mouse models and phenotypes",
+        description="Alliance Alzheimer disease mouse models, alleles and phenotype annotations.",
+        agent_notes="""Alliance mouse disease models, alleles and phenotype annotations.
+
+The files are under `/datasets/alliance-models-9-0-0`.
+- `DISEASE-ALLIANCE_COMBINED_13.tsv.gz`, gzip-compressed disease model rows from Alliance 9.0.0.
+- `1.0.2.5_AGM_MGI_0.json.gz`, gzip-compressed JSON allele data from Alliance 9.0.0.
+- `1.0.2.5_PHENOTYPE_MGI_0.json.gz`, gzip-compressed JSON phenotype data from Alliance 9.1.0.
+
+For exact Alzheimer disease mouse model rows, filter `DOtermName` to `Alzheimer's disease`, `Taxon` to `NCBITaxon:10090` and `DBobjectType` to `affected_genomic_model`. These rows contain 167 distinct model IDs from 138 references. Join allele and phenotype records by their primary identifiers. Use MP and ADO terms from the separate ontology entries for phenotype interpretation.
+""",
+        release="9.0.0 disease and AGM, 9.1.0 phenotype",
+        licence="CC BY 4.0",
+        source_url="https://download.alliancegenome.org/",
+        kind=Kind.FILES,
+        files=(
+            PinnedFile(
+                url="https://download.alliancegenome.org/9.0.0/DISEASE-ALLIANCE/COMBINED/DISEASE-ALLIANCE_COMBINED_13.tsv.gz",
+                size=8_426_452,
+                sha256="8d674d45e4c588fd2210b4559eda2c0ee129593bc665019d6e79f429f55ef6ec",
+            ),
+            PinnedFile(
+                url="https://download.alliancegenome.org/9.0.0/AGM/MGI/1.0.2.5_AGM_MGI_0.json.gz",
+                size=2_543_350,
+                sha256="75b11ed400f242b6687f482a71d651e50b7bd802982507b23327844702f9d213",
+            ),
+            PinnedFile(
+                url="https://download.alliancegenome.org/9.1.0/PHENOTYPE/MGI/1.0.2.5_PHENOTYPE_MGI_0.json.gz",
+                size=20_914_930,
+                sha256="bd4ce7f0a13e4f3265ef44d6fe3e4812dc40f71e5c5640d69f739be64d832221",
+            ),
+        ),
+        disk_bytes=50_000_000,
+    ),
+    CatalogEntry(
+        key="mp-2026-12-17",
+        slug="mp",
+        name="Mammalian Phenotype Ontology",
+        description="The Mammalian Phenotype Ontology, queryable through SPARQL.",
+        agent_notes=_ontology_notes(
+            slug="mp",
+            title="The Mammalian Phenotype Ontology, release 2026-12-17,",
+            owl="mp.owl",
+            prefix="MP",
+            synonyms=_ALL_SYNONYMS,
+            extra="",
+            example=(
+                "SELECT ?phenotype ?label WHERE { ?phenotype rdfs:subClassOf+ "
+                "obo:MP_0000001 . ?phenotype rdfs:label ?label } LIMIT 20"
+            ),
+        ),
+        release="2026-12-17",
+        licence="CC BY 4.0",
+        source_url="https://purl.obolibrary.org/obo/mp/releases/2026-12-17/",
+        kind=Kind.ONTOLOGY,
+        files=(
+            PinnedFile(
+                url="https://purl.obolibrary.org/obo/mp/releases/2026-12-17/mp.owl",
+                size=84_453_380,
+                sha256="3cc69ea7ef09604f36eefc120db6c83f41efcf292bae53bebee6b4be88e71572",
+            ),
+        ),
+        disk_bytes=500_000_000,
+    ),
+    CatalogEntry(
+        key="ado-2023-09-20",
+        slug="ado",
+        name="Alzheimer's Disease Ontology",
+        description="The Alzheimer's Disease Ontology, queryable through SPARQL.",
+        agent_notes=_ontology_notes(
+            slug="ado",
+            title="The Alzheimer's Disease Ontology, release 2023-09-20,",
+            owl="ado.owl",
+            prefix="ADO",
+            synonyms=_ALL_SYNONYMS,
+            extra="",
+            example=(
+                "SELECT ?symptom ?label WHERE { ?symptom rdfs:subClassOf+ "
+                "obo:ADO_0000001 . ?symptom rdfs:label ?label } LIMIT 20"
+            ),
+        ),
+        release="2023-09-20",
+        licence="CC BY 4.0",
+        source_url="https://purl.obolibrary.org/obo/ado/releases/2023-09-20/",
+        kind=Kind.ONTOLOGY,
+        files=(
+            PinnedFile(
+                url="https://purl.obolibrary.org/obo/ado/releases/2023-09-20/ado.owl",
+                size=5_492_309,
+                sha256="f1346333924d304d2e9a827a859626ed2151481ae4345ff8d9d10fffe802c312",
+            ),
+        ),
+        disk_bytes=100_000_000,
     ),
 )
 
