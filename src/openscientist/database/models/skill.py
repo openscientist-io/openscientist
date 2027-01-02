@@ -51,6 +51,13 @@ class Skill(UUIDv7Mixin, Base):
         comment="Full markdown content of the skill",
     )
 
+    files: Mapped[dict[str, str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        server_default="{}",
+        comment="Text of the other files in the skill's directory, by path relative to it",
+    )
+
     tags: Mapped[list[Any]] = mapped_column(
         JSONB,
         nullable=False,
@@ -81,7 +88,7 @@ class Skill(UUIDv7Mixin, Base):
     content_hash: Mapped[str] = mapped_column(
         String(64),
         nullable=False,
-        comment="SHA256 hash of content for change detection",
+        comment="SHA256 hash of content and files for change detection",
     )
 
     commit_sha: Mapped[str | None] = mapped_column(

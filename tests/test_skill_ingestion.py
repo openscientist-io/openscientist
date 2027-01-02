@@ -8,6 +8,7 @@ Tests SkillParser for markdown parsing, GitHubSkillIngester for API interactions
 import io
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -27,12 +28,12 @@ from openscientist.skill_ingestion import (
 BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
 
 
-def build_repo_tarball(files: dict[str, str], root: str = "owner-repo-sha") -> bytes:
+def build_repo_tarball(files: Mapping[str, str | bytes], root: str = "owner-repo-sha") -> bytes:
     """Build an in-memory tarball matching GitHub's tarball layout."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path, content in files.items():
-            data = content.encode("utf-8")
+            data = content.encode("utf-8") if isinstance(content, str) else content
             info = tarfile.TarInfo(name=f"{root}/{path}")
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
@@ -50,7 +51,7 @@ def skill_markdown(name: str, *, category: str | None = None, slug: str | None =
 
 
 async def sync_github_files(
-    db_session: AsyncSession, source: SkillSource, files: dict[str, str], commit_sha: str
+    db_session: AsyncSession, source: SkillSource, files: Mapping[str, str | bytes], commit_sha: str
 ) -> dict[str, int]:
     """Sync ``source`` against a repository holding ``files`` at ``commit_sha``."""
     tarball = build_repo_tarball(files)
@@ -95,6 +96,24 @@ async def source_skills(db_session: AsyncSession, source: SkillSource) -> dict[s
         select(Skill).where(Skill.source_id == source.id).execution_options(populate_existing=True)
     )
     return {skill.slug: skill for skill in result.scalars().all()}
+
+
+def skill_directory(root: str, reference: str) -> dict[str, str | bytes]:
+    """A lakehouse skill with a reference, a script, a binary asset and a nested skill."""
+    return {
+        f"{root}/lake/SKILL.md": skill_markdown("lake", category="domain"),
+        f"{root}/lake/references/databases.md": reference,
+        f"{root}/lake/scripts/query.sh": '#!/bin/sh\ncurl "$1"\n',
+        f"{root}/lake/assets/logo.png": b"\x89PNG\r\n\x1a\n\x00\x00\xff",
+        f"{root}/lake/kbase/SKILL.md": skill_markdown("kbase", category="domain"),
+        f"{root}/lake/kbase/references/api.md": "# API",
+    }
+
+
+SHIPPED_LAKE_FILES = {
+    "references/databases.md": "# GOLD",
+    "scripts/query.sh": '#!/bin/sh\ncurl "$1"\n',
+}
 
 
 class TestSkillParser:
@@ -376,9 +395,9 @@ class TestGitHubSkillIngester:
 
         files = ingester._extract_skill_files_from_archive(archive_bytes, "scientific-skills")
 
-        assert [file_info["path"] for file_info in files] == [
-            "scientific-skills/biopython/SKILL.md",
-            "scientific-skills/pubchem/SKILL.md",
+        assert [(skill.path, skill.files) for skill in files] == [
+            ("scientific-skills/biopython/SKILL.md", {"examples.md": "example"}),
+            ("scientific-skills/pubchem/SKILL.md", {}),
         ]
 
     @pytest.mark.asyncio
@@ -623,6 +642,30 @@ Access PubChem compound data.
         await ingester.close()
 
     @pytest.mark.asyncio
+    async def test_sync_ships_the_text_files_of_each_skill_directory(
+        self, db_session: AsyncSession
+    ):
+        source = await github_source(db_session, "Skill Files", "skills")
+        escaping: dict[str, str | bytes] = {
+            "skills/lake/references/../../../escape.md": "outside the skill"
+        }
+        await sync_github_files(
+            db_session, source, skill_directory("skills", "# GOLD") | escaping, "sha-1"
+        )
+
+        skills = await source_skills(db_session, source)
+        assert skills["lake"].files == SHIPPED_LAKE_FILES
+        assert skills["kbase"].files == {"references/api.md": "# API"}
+
+        stats = await sync_github_files(
+            db_session, source, skill_directory("skills", "# GOLD and IMG"), "sha-2"
+        )
+
+        assert stats["updated"] == 1
+        skills = await source_skills(db_session, source)
+        assert skills["lake"].files["references/databases.md"] == "# GOLD and IMG"
+
+    @pytest.mark.asyncio
     async def test_a_renamed_skills_path_moves_existing_skills_in_place(
         self, db_session: AsyncSession
     ):
@@ -849,6 +892,44 @@ class TestLocalSkillIngester:
 
             stats3 = await ingester.sync_source(db_session, source)
             assert stats3["updated"] == 1
+
+    @pytest.mark.asyncio
+    async def test_sync_ships_the_text_files_of_each_skill_directory(
+        self, db_session: AsyncSession, tmp_path: Path
+    ):
+        def lay_out(reference: str) -> None:
+            for path, content in skill_directory("skills", reference).items():
+                (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(content, str):
+                    (tmp_path / path).write_text(content)
+                else:
+                    (tmp_path / path).write_bytes(content)
+
+        lay_out("# GOLD")
+        source = SkillSource(
+            name="Local Skill Files",
+            source_type="local",
+            path=str(tmp_path),
+            skills_path="skills",
+            is_enabled=True,
+        )
+        db_session.add(source)
+        await db_session.commit()
+        await db_session.refresh(source)
+        ingester = LocalSkillIngester()
+
+        await ingester.sync_source(db_session, source)
+
+        skills = await source_skills(db_session, source)
+        assert skills["lake"].files == SHIPPED_LAKE_FILES
+        assert skills["kbase"].files == {"references/api.md": "# API"}
+
+        lay_out("# GOLD and IMG")
+        stats = await ingester.sync_source(db_session, source)
+
+        assert stats["updated"] == 1
+        skills = await source_skills(db_session, source)
+        assert skills["lake"].files["references/databases.md"] == "# GOLD and IMG"
 
     @pytest.mark.asyncio
     async def test_sync_invalid_source_type(self, db_session: AsyncSession):

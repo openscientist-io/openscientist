@@ -10,7 +10,8 @@ import re
 import tarfile
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -62,10 +63,54 @@ class ParsedSkill:
     tags: list[str]
     source_path: str
     content_hash: str
+    files: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ArchivedSkill:
+    """A ``SKILL.md`` in a repository archive, with the files of its directory."""
+
+    path: str
+    content: bytes
+    files: dict[str, str]
 
 
 class SkillParseError(Exception):
     """Error parsing a skill file."""
+
+
+def _utf8_text(data: bytes) -> str | None:
+    """The file's text, or None when it is not text a JSONB string can hold."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if "\x00" in text else text
+
+
+def collect_skill_files(
+    skill_md_paths: Iterable[PurePosixPath], files: Mapping[PurePosixPath, bytes]
+) -> dict[PurePosixPath, dict[str, str]]:
+    """The other files of each skill's directory, keyed by the skill's ``SKILL.md``.
+
+    A file belongs to the nearest directory above it holding a ``SKILL.md``, so a
+    nested skill keeps its own files. Files that are not UTF-8 text, and paths
+    naming a parent directory, are left out.
+    """
+    owners = {path.parent: path for path in skill_md_paths}
+    collected: dict[PurePosixPath, dict[str, str]] = {path: {} for path in owners.values()}
+    for path, data in files.items():
+        if path in collected or ".." in path.parts:
+            continue
+        owner = next((owners[parent] for parent in path.parents if parent in owners), None)
+        if owner is None:
+            continue
+        text = _utf8_text(data)
+        if text is None:
+            logger.info("Leaving out %s, which is not UTF-8 text", path)
+            continue
+        collected[owner][path.relative_to(owner.parent).as_posix()] = text
+    return collected
 
 
 class SkillParser:
@@ -86,8 +131,11 @@ class SkillParser:
         content = path.read_text(encoding="utf-8")
         return self.parse_content(content, str(path))
 
-    def parse_content(self, content: str, source_path: str) -> ParsedSkill:
-        """Parse skill content with YAML frontmatter."""
+    def parse_content(
+        self, content: str, source_path: str, files: Mapping[str, str] | None = None
+    ) -> ParsedSkill:
+        """Parse skill content with YAML frontmatter, and keep the ``files`` of its
+        directory by path relative to it."""
         match = self.FRONTMATTER_PATTERN.match(content)
         if not match:
             raise SkillParseError(
@@ -136,7 +184,10 @@ class SkillParser:
         if not isinstance(tags, list):
             tags = [tags] if tags else []
 
-        content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(content.encode("utf-8"))
+        shipped = dict(sorted((files or {}).items()))
+        for path, text in shipped.items():
+            digest.update(f"\0{path}\0{text}".encode())
 
         return ParsedSkill(
             name=name,
@@ -146,7 +197,8 @@ class SkillParser:
             content=body.strip(),
             tags=tags,
             source_path=source_path,
-            content_hash=content_hash,
+            content_hash=digest.hexdigest(),
+            files=shipped,
         )
 
 
@@ -270,11 +322,12 @@ class GitHubSkillIngester(BaseSkillIngester):
         self,
         archive_bytes: bytes,
         skills_path: str = "",
-    ) -> list[dict[str, Any]]:
-        """Extract SKILL.md files from a GitHub tarball."""
+    ) -> list[ArchivedSkill]:
+        """Extract the SKILL.md files, with the files of their directories, from a
+        GitHub tarball."""
         prefix = skills_path.strip("/")
         prefix_with_sep = f"{prefix}/" if prefix else ""
-        skill_files: list[dict[str, Any]] = []
+        files: dict[PurePosixPath, bytes] = {}
 
         with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
             for member in archive.getmembers():
@@ -285,24 +338,18 @@ class GitHubSkillIngester(BaseSkillIngester):
                 if len(member_path.parts) < 2:
                     continue
 
-                repo_relative_path = str(PurePosixPath(*member_path.parts[1:]))
-                if not repo_relative_path.lower().endswith("/skill.md"):
-                    continue
-                if prefix and not repo_relative_path.startswith(prefix_with_sep):
+                repo_relative_path = PurePosixPath(*member_path.parts[1:])
+                if prefix and not str(repo_relative_path).startswith(prefix_with_sep):
                     continue
 
                 extracted = archive.extractfile(member)
                 if extracted is None:
                     continue
+                files[repo_relative_path] = extracted.read()
 
-                skill_files.append(
-                    {
-                        "path": repo_relative_path,
-                        "content_bytes": extracted.read(),
-                    }
-                )
-
-        return skill_files
+        skill_mds = [path for path in files if str(path).lower().endswith("/skill.md")]
+        shipped = collect_skill_files(skill_mds, files)
+        return [ArchivedSkill(str(path), files[path], shipped[path]) for path in skill_mds]
 
     async def fetch_skill_files_from_archive(
         self,
@@ -310,7 +357,7 @@ class GitHubSkillIngester(BaseSkillIngester):
         repo: str,
         branch: str,
         skills_path: str = "",
-    ) -> list[dict[str, Any]]:
+    ) -> list[ArchivedSkill]:
         """Fetch all SKILL.md files from a single repository tarball.
 
         One archive fetch avoids the per-file raw.githubusercontent.com
@@ -361,13 +408,15 @@ class GitHubSkillIngester(BaseSkillIngester):
         )
 
         stats = {"created": 0, "updated": 0, "unchanged": 0, "errors": 0}
-        archive_paths = {file_info["path"] for file_info in skill_files}
+        archive_paths = {archived.path for archived in skill_files}
 
         # Session is expected to be an admin session (bypasses RLS)
-        for file_info in skill_files:
-            path = file_info["path"]
+        for archived in skill_files:
+            path = archived.path
             try:
-                parsed = self.parser.parse_content(file_info["content_bytes"].decode("utf-8"), path)
+                parsed = self.parser.parse_content(
+                    archived.content.decode("utf-8"), path, archived.files
+                )
             except (SkillParseError, UnicodeDecodeError) as e:
                 stats["errors"] += 1
                 logger.warning("Error processing %s: %s", path, e)
@@ -446,6 +495,7 @@ class GitHubSkillIngester(BaseSkillIngester):
                     category=parsed.category,
                     description=parsed.description,
                     content=parsed.content,
+                    files=parsed.files,
                     tags=parsed.tags,
                     source_id=source.id,
                     source_path=parsed.source_path,
@@ -469,6 +519,7 @@ class GitHubSkillIngester(BaseSkillIngester):
             existing.category = parsed.category
             existing.description = parsed.description
             existing.content = parsed.content
+            existing.files = parsed.files
             existing.tags = parsed.tags
             existing.content_hash = parsed.content_hash
             existing.version = existing.version + 1
@@ -507,12 +558,23 @@ class LocalSkillIngester(BaseSkillIngester):
             raise ValueError(f"Path does not exist: {base_path}")
 
         stats = {"created": 0, "updated": 0, "unchanged": 0, "errors": 0}
+        root = Path(source.path)
+        files = {
+            PurePosixPath(path.relative_to(root).as_posix()): path.read_bytes()
+            for path in base_path.rglob("*")
+            if path.is_file()
+        }
+        skill_mds = [path for path in files if path.name == "SKILL.md"]
+        shipped = collect_skill_files(skill_mds, files)
 
         # Session is expected to be an admin session (bypasses RLS)
-        for md_file in base_path.rglob("**/SKILL.md"):
+        for skill_md in skill_mds:
+            md_file = root / skill_md
             try:
-                relative_path = str(md_file.relative_to(Path(source.path)))
-                parsed = self.parser.parse_file(md_file)
+                relative_path = str(skill_md)
+                parsed = self.parser.parse_content(
+                    files[skill_md].decode("utf-8"), relative_path, shipped[skill_md]
+                )
 
                 stmt = select(Skill).where(
                     Skill.source_id == source.id,
@@ -531,6 +593,7 @@ class LocalSkillIngester(BaseSkillIngester):
                     existing.category = parsed.category
                     existing.description = parsed.description
                     existing.content = parsed.content
+                    existing.files = parsed.files
                     existing.tags = parsed.tags
                     existing.content_hash = parsed.content_hash
                     existing.version = existing.version + 1
@@ -560,6 +623,7 @@ class LocalSkillIngester(BaseSkillIngester):
                         category=parsed.category,
                         description=parsed.description,
                         content=parsed.content,
+                        files=parsed.files,
                         tags=parsed.tags,
                         source_id=source.id,
                         source_path=relative_path,
