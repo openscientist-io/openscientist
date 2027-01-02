@@ -63,7 +63,7 @@ from statsmodels.stats.multitest import multipletests
 
 # Load expression data (genes × samples)
 # Rows = genes, Columns = samples
-expr_data = pd.read_csv("expression_data.csv", index_col=0)
+expr_data = data.set_index(data.columns[0])
 
 # Define groups
 group1_samples = ["Sample1", "Sample2", "Sample3"]
@@ -118,7 +118,7 @@ plt.figure(figsize=(8, 6))
 plt.scatter(
     results_df["log2FC"],
     -np.log10(results_df["p_adj"]),
-    alpha=0.5, s=10, c="gray"
+    alpha=0.5, s=10, c="C7"
 )
 
 # Highlight significant genes
@@ -126,17 +126,17 @@ sig_mask = (results_df["p_adj"] < 0.05) & (abs(results_df["log2FC"]) > 1)
 plt.scatter(
     results_df.loc[sig_mask, "log2FC"],
     -np.log10(results_df.loc[sig_mask, "p_adj"]),
-    alpha=0.7, s=20, c="red", label="Significant"
+    alpha=0.7, s=20, c="C3", label="Significant"
 )
 
 plt.xlabel("log2 Fold Change")
 plt.ylabel("-log10(adjusted p-value)")
-plt.axhline(-np.log10(0.05), linestyle="--", color="black", linewidth=0.5)
-plt.axvline(-1, linestyle="--", color="black", linewidth=0.5)
-plt.axvline(1, linestyle="--", color="black", linewidth=0.5)
+plt.axhline(-np.log10(0.05), linestyle="--", color="C7", linewidth=0.5)
+plt.axvline(-1, linestyle="--", color="C7", linewidth=0.5)
+plt.axvline(1, linestyle="--", color="C7", linewidth=0.5)
 plt.title("Volcano Plot")
 plt.legend()
-plt.savefig("volcano_plot.png", dpi=300)
+plt.show()
 ```
 
 ## Single-Cell Differential Expression: Beware Pseudoreplication
@@ -169,7 +169,7 @@ import anndata as ad
 import pandas as pd
 
 # adata: cells × genes; obs has "sample_id", "cell_type", "condition"
-adata = ad.read_h5ad("single_cell.h5ad")
+adata = ad.read_h5ad(data_files[i]["path"])
 
 # Aggregate raw counts -> one pseudobulk profile per sample, for one cell type
 def pseudobulk(adata, cell_type):
