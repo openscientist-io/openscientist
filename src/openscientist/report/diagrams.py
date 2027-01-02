@@ -72,9 +72,11 @@ _DEFAULT_STYLE = (
     "-Ecolor=#5d6d7e",
 )
 
-# An opening fence and the info string that marks a Graphviz block. Backticks
-# later in the line make it inline code.
-_FENCE_OPEN = re.compile(r"^(?P<indent> *)(?P<fence>`{3,}+(?!.*`)|~{3,})\s*(?P<info>[\w+-]*)")
+# An opening fence, in a block quote or not, and the info string that marks a
+# Graphviz block. Backticks later in the line make it inline code.
+_FENCE_OPEN = re.compile(
+    r"^(?P<quote>(?: *>)*)(?P<indent> *)(?P<fence>`{3,}+(?!.*`)|~{3,})\s*(?P<info>[\w+-]*)"
+)
 _NAMES_DRAWING = re.compile(r"\bicon\b")
 # Graphviz escapes the agent's text, so only an inserted drawing matches.
 _SHOWN_DRAWING = re.compile(r'<svg data-drawing="([^"]+)"')
@@ -308,13 +310,19 @@ class _DiagramPreprocessor(Preprocessor):  # type: ignore[misc]
             # A fence indented further belongs to the block's own text.
             deepest = len(match["indent"]) + 3
             close = re.compile(rf"^ {{0,{deepest}}}{re.escape(fence[0])}{{{len(fence)},}}\s*$")
-            end = next(
-                (i for i in range(index + 1, len(lines)) if close.match(lines[i])), len(lines)
-            )
-            block = lines[index : end + 1]
-            if match["info"].lower() in ("dot", "graphviz") and end < len(lines):
+            quote = match["quote"]
+            marker = re.compile(rf"(?: *>){{{quote.count('>')}}}")
+            source: list[str] = []
+            closed = False
+            end = index + 1
+            # A block ends with its quote, closed or not.
+            while not closed and end < len(lines) and (quoted := marker.match(lines[end])):
+                source.append(lines[end][quoted.end() :])
+                closed = close.match(source[-1]) is not None
+                end += 1
+            if match["info"].lower() in ("dot", "graphviz") and closed:
                 rendered = _diagram_html(
-                    "\n".join(block[1:-1]),
+                    "\n".join(source[:-1]),
                     deadline=deadline,
                     allowed=diagram_count < MAX_REPORT_DIAGRAMS,
                 )
@@ -323,11 +331,11 @@ class _DiagramPreprocessor(Preprocessor):  # type: ignore[misc]
                     drawing = load_catalogue()[html.unescape(name)]
                     self._drawings[drawing.id] = drawing
                 placeholder = self.md.htmlStash.store(rendered)
-                # The indent keeps the diagram in a list item that the block was in.
-                out.extend(["", match["indent"] + placeholder, ""])
+                # The prefix keeps the diagram in the quote or list item of the block.
+                out.extend([quote, quote + match["indent"] + placeholder, quote])
             else:
-                out.extend(block)
-            index = end + 1
+                out.extend(lines[index:end])
+            index = end
         return out
 
 

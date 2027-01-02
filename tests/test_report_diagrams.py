@@ -164,6 +164,38 @@ def test_a_diagram_inside_a_list_is_drawn(tmp_path: Path, indent: str) -> None:
 
 
 @pytest.mark.requires_graphviz
+@pytest.mark.parametrize("quote", ["> ", ">", "> > "])
+def test_a_diagram_inside_a_block_quote_is_drawn(tmp_path: Path, quote: str) -> None:
+    lines = ("Before", "", "```dot", "digraph {", "", "a -> b }", "```", "After")
+    html = _render(tmp_path, "\n".join(quote + line for line in lines) + "\n\nOutside\n")
+    quoted = html[html.index("<blockquote>") : html.rindex("</blockquote>")]
+    assert '<figure class="diagram"><svg' in quoted
+    assert "Before" in quoted
+    assert "After" in quoted
+    assert "digraph" not in html
+    assert "<p>Outside</p>" in html
+
+
+@pytest.mark.requires_graphviz
+@pytest.mark.parametrize(
+    ("item", "prefix"), [("> - Step\n>\n", ">     "), ("- Step\n\n", "    > ")]
+)
+def test_a_diagram_in_a_quote_and_a_list_is_drawn(tmp_path: Path, item: str, prefix: str) -> None:
+    block = "\n".join(prefix + line for line in ("```dot", "digraph { a -> b }", "```"))
+    html = _render(tmp_path, f"{item}{block}\n")
+    assert '<figure class="diagram"><svg' in html[html.index("<li>") : html.index("</li>")]
+    assert "<blockquote>" in html
+    assert "digraph" not in html
+
+
+@pytest.mark.requires_graphviz
+def test_an_unclosed_block_in_a_quote_does_not_hide_the_next_diagram(tmp_path: Path) -> None:
+    html = _render(tmp_path, "> ```dot\n> digraph { a }\n\n```dot\ndigraph { c -> d }\n```\n")
+    assert html.count('<figure class="diagram"><svg') == 1
+    assert "digraph { a }" in html
+
+
+@pytest.mark.requires_graphviz
 def test_a_line_of_inline_code_does_not_hide_the_next_diagram(tmp_path: Path) -> None:
     html = _render(tmp_path, "```x = 1``` sets it.\n\n```dot\ndigraph { a -> b }\n```\n")
     assert "<code>x = 1</code> sets it." in html
