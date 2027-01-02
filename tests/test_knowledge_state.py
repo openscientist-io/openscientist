@@ -448,6 +448,17 @@ class TestGetReportOutline:
         # Uncited paper's abstract SHOULD appear
         assert "Abstract: This abstract should appear" in outline
 
+    def test_keeps_abstract_of_paper_cited_only_by_a_mismatched_snippet(self, ks):
+        ks.add_literature("66666666", "Misquoted Paper", "Actual text of the abstract")
+        ks.add_finding(
+            "A Finding",
+            "evidence",
+            citations=[{"pmid": "66666666", "snippet": "Words never in it", "explanation": "x"}],
+        )
+        outline = ks.get_report_outline()
+        assert "[mismatch]" in outline
+        assert "Abstract: Actual text of the abstract" in outline
+
     def test_report_outline_counts_every_outcome(self, ks):
         for status in ("supported", "partially_supported", "rejected", "inconclusive", "testing"):
             ks.update_hypothesis(ks.add_hypothesis(f"Stub {status}"), {"status": status})

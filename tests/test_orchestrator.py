@@ -8,6 +8,7 @@ unit testing.
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,11 +18,13 @@ from uuid import uuid4
 import pytest
 
 from openscientist.agent.base import TurnOutcome
+from openscientist.knowledge_state import KnowledgeState
 from openscientist.orchestrator import (
     get_version_metadata,
     increment_ks_iteration,
 )
 from openscientist.settings import clear_settings_cache
+from openscientist.transcript import TranscriptEntry
 
 # ─── get_version_metadata ─────────────────────────────────────────────
 
@@ -1489,103 +1492,117 @@ class TestReportGenerationPhase:
         assert ok is False
         assert len(calls) == report._MAX_REPORT_ATTEMPTS
 
-    @pytest.mark.asyncio
-    async def test_consensus_retries_until_recorded(self, tmp_path: Path):
+    @staticmethod
+    async def _consensus_attempts(
+        tmp_path: Path, ks: KnowledgeState, turn: Callable[[int], list[TranscriptEntry]]
+    ) -> int:
+        """Run the consensus step with ``turn`` playing each numbered attempt,
+        and return how many attempts it took."""
         from openscientist.agent.base import IterationResult
-        from openscientist.knowledge_state import KnowledgeState
         from openscientist.orchestrator import report
 
-        ks = KnowledgeState("j", "Q?", 3)
-        calls: list[str] = []
+        attempts = 0
 
         async def fake_run(prompt: str, *, reset_session: bool = False) -> IterationResult:
-            calls.append(prompt)
-            if len(calls) == 2:  # model records it on the second attempt
-                ks.data["consensus_answer"] = "A"
+            nonlocal attempts
+            attempts += 1
             return IterationResult(
-                outcome=TurnOutcome.COMPLETED, output="", tool_calls=0, transcript=[]
+                outcome=TurnOutcome.COMPLETED, output="", tool_calls=1, transcript=turn(attempts)
             )
 
         with patch.object(KnowledgeState, "load_from_database", return_value=ks):
             await report._set_consensus_answer(
                 SimpleNamespace(
                     run_iteration=fake_run,
-                    file_write_tool="Write",
-                    skills_subdir=None,
-                    model_profile=SimpleNamespace(context_window_tokens=131072),
                     prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
                 ),  # type: ignore[arg-type]
                 tmp_path,
                 "Q?",
             )
+        return attempts
+
+    @staticmethod
+    def _set_consensus(
+        ks: KnowledgeState,
+        answer: str,
+        *,
+        tool: str = "set_consensus_answer",
+        success: bool | None = True,
+    ) -> list[TranscriptEntry]:
+        """The transcript of a ``set_consensus_answer`` call, storing ``answer``
+        unless the call fails, with no result when ``success`` is None."""
+        from openscientist.transcript.variants import ToolCall, ToolResult
+
+        if success is not False:
+            ks.data["consensus_answer"] = answer
+        entries: list[TranscriptEntry] = [
+            ToolCall(id="call", tool=tool, arguments={"answer": answer})
+        ]
+        if success is not None:
+            entries.append(ToolResult(call_id="call", output="", success=success))
+        return entries
+
+    @pytest.mark.asyncio
+    async def test_consensus_retries_until_recorded(self, tmp_path: Path):
+        ks = KnowledgeState("j", "Q?", 3)
+        attempts = await self._consensus_attempts(
+            tmp_path, ks, lambda attempt: self._set_consensus(ks, "A") if attempt == 2 else []
+        )
         assert ks.data["consensus_answer"] == "A"
-        assert len(calls) == 2  # first attempt + one retry
+        assert attempts == 2
 
     @pytest.mark.asyncio
     async def test_consensus_rejects_stale_baseline(self, tmp_path: Path):
-        # On regeneration the KS already holds the prior run's consensus. A turn
-        # that does not write a new one must NOT be accepted as fresh, so the
-        # model is re-asked until attempts run out (the stale value is never
-        # mistaken for this turn's output).
-        from openscientist.agent.base import IterationResult
-        from openscientist.knowledge_state import KnowledgeState
         from openscientist.orchestrator import report
 
         ks = KnowledgeState("j", "Q?", 3)
         ks.data["consensus_answer"] = "STALE from a prior run"
-        calls: list[str] = []
-
-        async def fake_run(prompt: str, *, reset_session: bool = False) -> IterationResult:
-            calls.append(prompt)  # never writes a new consensus
-            return IterationResult(
-                outcome=TurnOutcome.COMPLETED, output="", tool_calls=0, transcript=[]
-            )
-
-        with patch.object(KnowledgeState, "load_from_database", return_value=ks):
-            await report._set_consensus_answer(
-                SimpleNamespace(
-                    run_iteration=fake_run,
-                    file_write_tool="Write",
-                    skills_subdir=None,
-                    prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
-                ),  # type: ignore[arg-type]
-                tmp_path,
-                "Q?",
-            )
-        # Re-asked the full budget; the stale value was never accepted as fresh.
-        assert len(calls) == report._MAX_CONSENSUS_ATTEMPTS
+        attempts = await self._consensus_attempts(tmp_path, ks, lambda attempt: [])
+        assert attempts == report._MAX_CONSENSUS_ATTEMPTS
 
     @pytest.mark.asyncio
     async def test_consensus_accepts_a_freshly_changed_answer_over_baseline(self, tmp_path: Path):
-        from openscientist.agent.base import IterationResult
-        from openscientist.knowledge_state import KnowledgeState
+        ks = KnowledgeState("j", "Q?", 3)
+        ks.data["consensus_answer"] = "OLD"
+        attempts = await self._consensus_attempts(
+            tmp_path, ks, lambda attempt: self._set_consensus(ks, "NEW") if attempt == 2 else []
+        )
+        assert ks.data["consensus_answer"] == "NEW"
+        assert attempts == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool", "success"),
+        [
+            ("mcp__openscientist__set_consensus_answer", None),
+            ("set_consensus_answer", True),
+            ("mcp__openscientist_tools_set_consensus_answer", True),
+        ],
+        ids=["claude", "codex", "omp"],
+    )
+    async def test_consensus_accepts_a_restated_answer(
+        self, tmp_path: Path, tool: str, success: bool | None
+    ):
+        ks = KnowledgeState("j", "Q?", 3)
+        ks.data["consensus_answer"] = "Same answer"
+        attempts = await self._consensus_attempts(
+            tmp_path,
+            ks,
+            lambda attempt: self._set_consensus(ks, "Same answer", tool=tool, success=success),
+        )
+        assert attempts == 1
+
+    @pytest.mark.asyncio
+    async def test_consensus_retries_a_failed_call(self, tmp_path: Path):
         from openscientist.orchestrator import report
 
         ks = KnowledgeState("j", "Q?", 3)
         ks.data["consensus_answer"] = "OLD"
-        calls: list[str] = []
-
-        async def fake_run(prompt: str, *, reset_session: bool = False) -> IterationResult:
-            calls.append(prompt)
-            if len(calls) == 2:  # model writes a NEW consensus on the second attempt
-                ks.data["consensus_answer"] = "NEW"
-            return IterationResult(
-                outcome=TurnOutcome.COMPLETED, output="", tool_calls=0, transcript=[]
-            )
-
-        with patch.object(KnowledgeState, "load_from_database", return_value=ks):
-            await report._set_consensus_answer(
-                SimpleNamespace(
-                    run_iteration=fake_run,
-                    file_write_tool="Write",
-                    skills_subdir=None,
-                    prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""),
-                ),  # type: ignore[arg-type]
-                tmp_path,
-                "Q?",
-            )
-        assert ks.data["consensus_answer"] == "NEW"
-        assert len(calls) == 2
+        attempts = await self._consensus_attempts(
+            tmp_path, ks, lambda attempt: self._set_consensus(ks, "NEW", success=False)
+        )
+        assert ks.data["consensus_answer"] == "OLD"
+        assert attempts == report._MAX_CONSENSUS_ATTEMPTS
 
     @pytest.mark.asyncio
     async def test_phase_happy_path(self, tmp_path: Path):

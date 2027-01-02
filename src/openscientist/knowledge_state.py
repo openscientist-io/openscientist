@@ -14,6 +14,8 @@ from openscientist.database.session import SessionOpener
 # definitions before the file-write call is emitted. Applies only when no budget is given.
 _DEFAULT_REPORT_OUTLINE_BUDGET_CHARS = 8000
 
+_VERIFIED_CITATION_STATUSES = ("verified", "verified_normalized")
+
 HYPOTHESIS_OUTCOMES = ("supported", "partially_supported", "rejected", "inconclusive")
 HYPOTHESIS_STATUSES = ("pending", "testing", *HYPOTHESIS_OUTCOMES)
 
@@ -300,8 +302,9 @@ class KnowledgeState:
 
         Args:
             budget_chars: Character budget for the run's detailed facts and the
-                uncited-paper abstracts. The facts take it first. If they alone
-                exceed it, the iteration summaries shrink to their straplines.
+                abstracts of papers without a verified snippet. The facts take it
+                first. If they alone exceed it, the iteration summaries shrink to
+                their straplines.
                 Abstracts fill what remains, each in full, and the rest are
                 omitted with a note. The caller derives this from the model's
                 context window so the prompt cannot overflow it. Defaults to a
@@ -341,13 +344,13 @@ class KnowledgeState:
         parts.extend(findings_lines)
         parts.extend(hypotheses_lines)
 
-        # Cited papers get title+PMID only, since the citation snippet is the
-        # grounding. Uncited papers include full abstracts as fallback.
-        cited_pmids: set[str] = set()
+        # A paper with a verified snippet gets title+PMID only, since the snippet
+        # is the grounding. Every other paper includes its full abstract.
+        grounded_pmids: set[str] = set()
         for finding in self.data["findings"]:
             for c in finding.get("citations", []):
-                if c.get("pmid"):
-                    cited_pmids.add(str(c["pmid"]))
+                if c.get("pmid") and c.get("validation_status") in _VERIFIED_CITATION_STATUSES:
+                    grounded_pmids.add(str(c["pmid"]))
 
         if self.data["literature"]:
             parts.append(f"## Literature ({len(self.data['literature'])} papers)")
@@ -357,7 +360,7 @@ class KnowledgeState:
                 pmid_str = f" (PMID: {lit['pmid']})" if lit.get("pmid") else ""
                 parts.append(f"- **{lit['title']}**{pmid_str}")
                 # Full abstracts until the budget is reached, so a large list cannot overflow the context.
-                if str(lit.get("pmid", "")) not in cited_pmids:
+                if str(lit.get("pmid", "")) not in grounded_pmids:
                     abstract = lit.get("abstract", "")
                     if not abstract:
                         continue
