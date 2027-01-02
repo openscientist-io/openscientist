@@ -54,6 +54,22 @@ def test_tag_inside_fenced_code_block_is_left_raw() -> None:
     assert "show {{figure:x.png|caption=C}} here" in out
 
 
+@pytest.mark.parametrize("code", ["`{{figure:x.png}}`", "`` `{{figure:x.png|caption=C}}` ``"])
+def test_a_tag_in_inline_code_is_left_raw(code: str) -> None:
+    out = isolate_figure_tags(f"Write {code} here.{{{{figure:fa.png|caption=In `bold`}}}}")
+    assert out == f"Write {code} here.\n\n{{{{figure:fa.png|caption=In `bold`}}}}\n\n"
+
+
+def test_an_unpaired_backtick_does_not_hide_a_tag() -> None:
+    out = isolate_figure_tags("The 5` end.{{figure:fa.png}}")
+    assert out == "The 5` end.\n\n{{figure:fa.png}}\n\n"
+
+
+def test_a_line_of_inline_code_does_not_hide_the_next_tag() -> None:
+    src = "```x = 1``` sets it.\n\nFinding."
+    assert isolate_figure_tags(src + "{{figure:fa.png}}") == src + "\n\n{{figure:fa.png}}\n\n"
+
+
 def test_genuine_table_row_is_left_intact() -> None:
     src = "| Metabolite | p |\n| FA 16:0 | 0.008 |"
     assert isolate_figure_tags(src) == src

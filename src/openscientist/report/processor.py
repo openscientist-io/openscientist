@@ -20,8 +20,14 @@ _FIGURE_TAG_RE = re.compile(
     r"\}\}"
 )
 
-# A line that opens or closes a fenced code block (``` or ~~~).
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# A figure tag outside inline code, or a span of inline code.
+_TAG_OR_CODE_RE = re.compile(
+    rf"(?P<code>(?<![\\`])(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`))|{_FIGURE_TAG_RE.pattern}"
+)
+
+# A line that opens or closes a fenced code block (``` or ~~~). Backticks later
+# in the line make it inline code.
+_FENCE_RE = re.compile(r"^\s*(?:`{3,}+(?!.*`)|~~~)")
 
 
 def isolate_figure_tags(markdown: str) -> str:
@@ -31,8 +37,8 @@ def isolate_figure_tags(markdown: str) -> str:
     The report model routinely appends figure tags to the end of bullet/text
     lines, but the HTML renderer only fires on a tag that is alone in its own
     block; without this step inline tags are left as raw text and no image
-    embeds. Tags inside fenced code blocks and markdown table rows are left
-    untouched (isolating them would corrupt the code/table).
+    embeds. Tags inside code and markdown table rows are left untouched
+    (isolating them would corrupt the code/table).
     """
     out: list[str] = []
     in_fence = False
@@ -49,7 +55,7 @@ def isolate_figure_tags(markdown: str) -> str:
         if "|" in _FIGURE_TAG_RE.sub("", line):
             out.append(line)
             continue
-        out.append(_FIGURE_TAG_RE.sub(lambda m: "\n\n" + m.group(0) + "\n\n", line))
+        out.append(_TAG_OR_CODE_RE.sub(lambda m: m[0] if m["code"] else f"\n\n{m[0]}\n\n", line))
     return "\n".join(out)
 
 
