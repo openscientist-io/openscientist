@@ -107,12 +107,24 @@ async def get_share_permission(job_id: str, user_id: UUID) -> str | None:
         return result.scalar_one_or_none()
 
 
-async def set_requested_items(job_id: str, user_id: UUID, items: Sequence[RequestedItem]) -> bool:
-    """Replace what the job's question asks for, where RLS lets ``user_id``
-    change the job, and say whether it was replaced."""
+async def set_requested_items(
+    job_id: str,
+    user_id: UUID,
+    items: Sequence[RequestedItem],
+    *,
+    replacing: Sequence[RequestedItem] | None,
+) -> bool:
+    """Replace what the job's question asks for with ``items``, where RLS lets
+    ``user_id`` change the job and the job still holds ``replacing`` (``None``
+    for nothing recorded), and say whether it was replaced."""
+    held = (
+        JobModel.requested_items.is_(None)
+        if replacing is None
+        else JobModel.requested_items == [item.model_dump() for item in replacing]
+    )
     statement = (
         update(JobModel)
-        .where(JobModel.id == UUID(job_id))
+        .where(JobModel.id == UUID(job_id), held)
         .values(requested_items=[item.model_dump() for item in items])
         .returning(JobModel.id)
     )

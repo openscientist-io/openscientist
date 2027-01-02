@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 from nicegui import ui
 from nicegui.client import Client
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from openscientist import web_app
@@ -140,6 +140,12 @@ async def _click(client: Client, button: ui.element) -> None:
         await asyncio.sleep(0)
 
 
+async def _set(test_engine: AsyncEngine, job_id: str, **values: object) -> None:
+    async with AsyncSession(test_engine) as db:
+        await db.execute(update(Job).where(Job.id == UUID(job_id)).values(**values))
+        await db.commit()
+
+
 async def _recorded(test_engine: AsyncEngine, job_id: str) -> list[dict[str, str]] | None:
     async with AsyncSession(test_engine) as db:
         return (
@@ -174,7 +180,7 @@ async def test_the_owner_or_an_edit_share_changes_the_items(
     client = await _open(served_page, job[role], job["job_id"])
     edit = _button(client, _EDIT)
     assert edit is not None
-    await _click(client, edit)
+    await fire_clicks(edit, client, monkeypatch)
 
     with client:
         _marked(client, "requested-kind", ui.select)[1].value = "deliverable"
@@ -207,7 +213,7 @@ async def test_moving_and_removing_items_keeps_the_order_shown(
     client = await _open(served_page, job["owner"], job["job_id"])
     edit = _button(client, _EDIT)
     assert edit is not None
-    await _click(client, edit)
+    await fire_clicks(edit, client, monkeypatch)
 
     add = _button(client, "Add item")
     assert add is not None
@@ -225,6 +231,56 @@ async def test_moving_and_removing_items_keeps_the_order_shown(
 
 
 @pytest.mark.asyncio
+async def test_a_running_job_opens_the_editor_with_what_the_agent_recorded_since(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _set(test_engine, job["job_id"], status="running", requested_items=None)
+    client = await _open(served_page, job["owner"], job["job_id"])
+    assert [label.text for label in _marked(client, "requested-none", ui.label)] == [
+        "Nothing recorded yet."
+    ]
+
+    await _set(test_engine, job["job_id"], requested_items=_RECORDED)
+    edit = _button(client, _EDIT)
+    assert edit is not None
+    await fire_clicks(edit, client, monkeypatch)
+
+    assert [field.value for field in _marked(client, "requested-label", ui.input)] == [
+        item["label"] for item in _RECORDED
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_save_leaves_items_that_changed_after_the_editor_opened(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    job: dict[str, str],
+    served_page: ServedPage,
+    monkeypatch: pytest.MonkeyPatch,
+    notices: list[str],
+) -> None:
+    meanwhile = [{"kind": "test", "label": "whether the segment replicates late"}]
+    client = await _open(served_page, job["owner"], job["job_id"])
+    edit = _button(client, _EDIT)
+    assert edit is not None
+    await fire_clicks(edit, client, monkeypatch)
+
+    await _set(test_engine, job["job_id"], requested_items=meanwhile)
+    with client:
+        _marked(client, "requested-label", ui.input)[0].value = "a disease picked from DOID"
+    await fire_clicks(_marked(client, "requested-save", ui.button)[0], client, monkeypatch)
+
+    assert await _recorded(test_engine, job["job_id"]) == meanwhile
+    assert notices == [
+        "Not saved, because the items changed since the dialog opened. The page now shows them."
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_view_share_cannot_change_the_items(
     database: Forwarder, test_engine: AsyncEngine, job: dict[str, str]
 ) -> None:
@@ -232,6 +288,7 @@ async def test_a_view_share_cannot_change_the_items(
         job["job_id"],
         UUID(job["viewer_id"]),
         [RequestedItem(kind="deliverable", label="a disease picked from MONDO")],
+        replacing=[RequestedItem.model_validate(item) for item in _RECORDED],
     )
 
     assert changed is False

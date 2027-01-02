@@ -211,6 +211,7 @@ async def _render_research_question_card(context: _JobDetailContext) -> None:
             [RequestedItem.model_validate(item) for item in config.get("requested_items") or ()],
             can_change=context.is_owner or context.can_edit,
             report_written=context.job_info.report_regenerable,
+            ended=context.job_info.status in _ENDED,
         )
         if context.direct_access:
             await render_attachments(partial(load_attachment_page, context.job_id, context.user_id))

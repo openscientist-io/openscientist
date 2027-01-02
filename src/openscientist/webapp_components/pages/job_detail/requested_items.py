@@ -3,13 +3,13 @@ and the dialog in which the owner or an edit share changes it."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
 from nicegui import ui
 
-from openscientist.job.repository import set_requested_items
+from openscientist.job.repository import get_job, set_requested_items
 from openscientist.requested_items import LABEL_MAX_LENGTH, RequestedItem
 from openscientist.webapp_components.components.common import (
     name_icon_button,
@@ -34,6 +34,7 @@ def render_requested_items(
     *,
     can_change: bool,
     report_written: bool,
+    ended: bool,
 ) -> None:
     """The items in the order asked, each with its kind, and for an owner or an
     edit share the button that changes them."""
@@ -42,13 +43,15 @@ def render_requested_items(
     with ui.row().classes("w-full items-center gap-1 mt-3"):
         ui.label("Asked for").classes("text-xs font-bold text-gray-600")
         if can_change:
-            open_editor = _editor(job_id, user_id, items, report_written=report_written)
+            open_editor = _editor(job_id, user_id, report_written=report_written)
             edit = ui.button(icon="edit", on_click=open_editor).props("flat round dense size=sm")
             name_icon_button(edit, "Change what the question asks for")
     if not items:
-        ui.label("Nothing recorded, so the report treats the question as a test.").classes(
-            "text-sm text-gray-500 italic"
-        )
+        ui.label(
+            "Nothing recorded, so the report treats the question as a test."
+            if ended
+            else "Nothing recorded yet."
+        ).classes("text-sm text-gray-500 italic").mark("requested-none")
         return
     with ui.element("ol").classes("list-decimal pl-6"):
         for item in items:
@@ -59,14 +62,23 @@ def render_requested_items(
                 )
 
 
-def _editor(
-    job_id: str, user_id: str, saved: Sequence[RequestedItem], *, report_written: bool
-) -> Callable[[], None]:
-    """Build the dialog, returning what opens it with the saved items."""
-    drafts: list[_Draft] = []
+async def _held(job_id: str, user_id: str) -> list[RequestedItem] | None:
+    """The items the job holds now, ``None`` when nothing is recorded."""
+    job = await get_job(job_id, UUID(user_id))
+    if job is None or job.requested_items is None:
+        return None
+    return [RequestedItem.model_validate(item) for item in job.requested_items]
 
-    def open_with_saved() -> None:
-        drafts[:] = [_Draft(item.kind, item.label) for item in saved]
+
+def _editor(job_id: str, user_id: str, *, report_written: bool) -> Callable[[], Awaitable[None]]:
+    """Build the dialog, returning what opens it with the items the job holds."""
+    drafts: list[_Draft] = []
+    opened: list[RequestedItem] | None = None
+
+    async def open_with_held() -> None:
+        nonlocal opened
+        opened = await _held(job_id, user_id)
+        drafts[:] = [_Draft(item.kind, item.label) for item in opened or ()]
         rows.refresh()
         dialog.open()
 
@@ -88,8 +100,17 @@ def _editor(
         if not items:
             ui.notify("Name at least one thing the question asks for.", type="warning")
             return
-        if not await set_requested_items(job_id, UUID(user_id), items):
-            ui.notify("Only the owner and edit shares can change this.", type="negative")
+        if not await set_requested_items(job_id, UUID(user_id), items, replacing=opened):
+            if await _held(job_id, user_id) == opened:
+                ui.notify("Only the owner and edit shares can change this.", type="negative")
+                return
+            ui.notify(
+                "Not saved, because the items changed since the dialog opened. "
+                "The page now shows them.",
+                type="warning",
+            )
+            dialog.close()
+            ui.navigate.reload()
             return
         ui.notify(
             "Saved. The next report regeneration uses it." if report_written else "Saved.",
@@ -108,7 +129,7 @@ def _editor(
         render_dialog_actions(on_confirm=save, on_cancel=dialog.close, confirm_label="Save").mark(
             "requested-save"
         )
-    return open_with_saved
+    return open_with_held
 
 
 def _render_row(
