@@ -26,7 +26,7 @@ from openscientist.orchestrator.iteration import (
 from openscientist.orchestrator.provenance import _STAMP_DEADLINE_SECONDS
 from openscientist.providers.base import Provider
 from openscientist.run_environment import run_environment_text
-from openscientist.transcript import TranscriptEntry
+from openscientist.transcript import ToolCall, ToolResult, TranscriptEntry
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +134,7 @@ async def _write_report_html(report_path: Path) -> None:
 # a bounded number of times, and fail the job honestly if the attempts are exhausted.
 _MAX_REPORT_ATTEMPTS = 3
 _MAX_CONSENSUS_ATTEMPTS = 3
+_CONSENSUS_TOOL = "set_consensus_answer"
 
 
 def _prompt_too_long(result: IterationResult) -> bool:
@@ -283,14 +284,13 @@ async def _run_report_turn(
 async def _set_consensus_answer(
     executor: AbstractAgent[Provider], job_dir: Path, research_question: str
 ) -> None:
-    """Run the consensus turn, re-asking until the model records a fresh answer.
+    """Run the consensus turn, re-asking until the model records an answer.
 
-    A freshness guard mirrors the report file's. Only a value written this
-    turn is accepted, so a regenerated report cannot ship the stale consensus.
-    If the attempts are exhausted the job completes with the prior consensus
-    (logged), rather than fabricating one.
+    Only an answer recorded this turn is accepted, even one equal to the stored
+    answer, so a regenerated report cannot ship the stale consensus. If the
+    attempts are exhausted the job completes with the prior consensus (logged),
+    rather than fabricating one.
     """
-    baseline = (await KnowledgeState.load_from_database(job_dir.name)).data.get("consensus_answer")
     tool_prefix = executor.prompt_fragments().mcp_tool_prefix
     for attempt in range(1, _MAX_CONSENSUS_ATTEMPTS + 1):
         prompt = (
@@ -298,11 +298,10 @@ async def _set_consensus_answer(
             if attempt == 1
             else build_consensus_retry_prompt(research_question, tool_prefix=tool_prefix)
         )
-        await executor.run_iteration(prompt, reset_session=False)
-        current = (await KnowledgeState.load_from_database(job_dir.name)).data.get(
-            "consensus_answer"
-        )
-        if current and current != baseline:
+        result = await executor.run_iteration(prompt, reset_session=False)
+        if _consensus_recorded(result.transcript) and (
+            await KnowledgeState.load_from_database(job_dir.name)
+        ).data.get("consensus_answer"):
             if attempt > 1:
                 logger.info("Consensus recorded on attempt %d", attempt)
             return
@@ -313,6 +312,24 @@ async def _set_consensus_answer(
                 _MAX_CONSENSUS_ATTEMPTS,
             )
     logger.warning("Consensus answer not recorded after %d attempts", _MAX_CONSENSUS_ATTEMPTS)
+
+
+def _consensus_recorded(transcript: list[TranscriptEntry]) -> bool:
+    """Whether the turn called ``set_consensus_answer`` without a failed result.
+
+    Each harness prefixes the tool name differently, and Claude Code transcripts
+    hold no tool results, so a call without a result counts.
+    """
+    calls = {
+        entry.id
+        for entry in transcript
+        if isinstance(entry, ToolCall)
+        and (entry.tool == _CONSENSUS_TOOL or entry.tool.endswith(f"_{_CONSENSUS_TOOL}"))
+    }
+    failed = {
+        entry.call_id for entry in transcript if isinstance(entry, ToolResult) and not entry.success
+    }
+    return bool(calls - failed)
 
 
 async def _begin_report_phase(job_dir: Path) -> None:
