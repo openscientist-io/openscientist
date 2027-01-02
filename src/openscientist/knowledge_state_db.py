@@ -101,6 +101,7 @@ async def upsert_hypotheses(state: KnowledgeState, session: AsyncSession, job_uu
                 Hypothesis(
                     job_id=job_uuid,
                     iteration=hypothesis_data["iteration_proposed"],
+                    tested_at_iteration=hypothesis_data["tested_at_iteration"],
                     text=hypothesis_data["statement"],
                     status=hypothesis_data["status"],
                     confidence=None,
@@ -114,6 +115,7 @@ async def upsert_hypotheses(state: KnowledgeState, session: AsyncSession, job_uu
             )
             continue
         existing.status = hypothesis_data["status"]
+        existing.tested_at_iteration = hypothesis_data["tested_at_iteration"]
         existing.test_strategy = hypothesis_data.get("test_code")
         existing.supporting_evidence = sanitize_for_json({"result": hypothesis_data.get("result")})
 
@@ -389,7 +391,7 @@ async def load_hypotheses(session: AsyncSession, job_uuid: UUID, ks: KnowledgeSt
                 "statement": hypothesis.text,
                 "status": hypothesis.status,
                 "proposed_by": "agent",
-                "tested_at_iteration": None,
+                "tested_at_iteration": hypothesis.tested_at_iteration,
                 "test_code": hypothesis.test_strategy,
                 "result": (
                     hypothesis.supporting_evidence.get("result")

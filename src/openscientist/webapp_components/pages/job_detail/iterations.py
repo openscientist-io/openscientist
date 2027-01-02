@@ -317,7 +317,7 @@ def _iteration_hypotheses(iter_ks_data: dict[str, Any], iter_num: int) -> list[d
         hypothesis
         for hypothesis in iter_ks_data.get("hypotheses", [])
         if hypothesis.get("iteration_proposed") == iter_num
-        or hypothesis.get("iteration_tested") == iter_num
+        or hypothesis.get("tested_at_iteration") == iter_num
     ]
 
 
