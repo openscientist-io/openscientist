@@ -24,6 +24,7 @@ from openscientist_launcher.catalog import (
     DOWNLOAD_MOUNT,
     DOWNLOADS_DIR,
     Kind,
+    pinned_relative_path,
 )
 from openscientist_launcher.datasets import DATASET_SLUG, SOURCE_KEY
 from openscientist_launcher.templates import DOWNLOAD_LABEL, MARKER_LABEL
@@ -44,6 +45,13 @@ _CONTRACT_KEYS = {
     "uberon-2026-11-05": "uberon",
     "cl-2026-12-22": "cl",
     "chebi-rel257": "chebi",
+    "open-targets-26.12": "open-targets-26-12",
+    "gwas-gcst90704646": "gwas-gcst90704646",
+    "pathway-identifiers-2026": "pathway-identifiers-2026",
+    "string-intact-2026": "string-intact-2026",
+    "alliance-models-9.0.0": "alliance-models-9-0-0",
+    "mp-2026-12-17": "mp",
+    "ado-2023-09-20": "ado",
 }
 
 
@@ -182,7 +190,9 @@ def test_the_catalog_holds_the_contract_entries_within_the_registry_bounds() -> 
         assert 1 <= len(entry.description.strip()) <= 1024
         assert 0 < len(entry.agent_notes) <= 20000
         assert entry.disk_bytes > entry.download_bytes
-        assert len({pinned.name for pinned in entry.files}) == len(entry.files)
+        assert len({pinned_relative_path(entry, pinned) for pinned in entry.files}) == len(
+            entry.files
+        )
         for pinned in entry.files:
             assert pinned.url.startswith("https://")
             assert re.fullmatch(r"[0-9a-f]{64}", pinned.sha256)
