@@ -47,7 +47,7 @@ def test_the_iteration_prompt_leaves_feedback_alone() -> None:
 
 
 def test_the_iteration_prompt_names_the_knowledge_state_reader() -> None:
-    """A session reset at iteration 6 sees only the summary's latest findings."""
+    """A session reset at iteration 6 sees only the summary's counts."""
     prompt = build_iteration_prompt(6, 10, _ks(), tool_prefix=_PREFIX)
     assert f"`{_PREFIX}read_knowledge_state`" in prompt
 

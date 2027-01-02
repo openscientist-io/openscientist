@@ -224,11 +224,13 @@ async def upsert_analysis_log(state: KnowledgeState, session: AsyncSession, job_
                 "action",
                 "timestamp",
                 "output",
+                "error",
+                "traceback",
                 "success",
                 "execution_time",
             }
         }
-        output = log_entry.get("output")
+        output, error, traceback = (log_entry.get(key) for key in ("output", "error", "traceback"))
         session.add(
             AnalysisLog(
                 job_id=job_uuid,
@@ -237,7 +239,16 @@ async def upsert_analysis_log(state: KnowledgeState, session: AsyncSession, job_
                 action_type=log_entry["action"],
                 description=description,
                 input_data=sanitize_for_json(input_data) or None,
-                output=AnalysisLogOutput(job_id=job_uuid, output=output) if output else None,
+                output=(
+                    AnalysisLogOutput(
+                        job_id=job_uuid,
+                        output=output or "",
+                        error=error or None,
+                        traceback=traceback or None,
+                    )
+                    if output or error or traceback
+                    else None
+                ),
                 duration_seconds=(
                     float(log_entry["execution_time"])
                     if log_entry.get("execution_time") is not None
@@ -381,7 +392,9 @@ def new_from_job_record(job_id: str, job: JobModel) -> KnowledgeState:
 async def load_hypotheses(session: AsyncSession, job_uuid: UUID, ks: KnowledgeState) -> None:
     """Load hypotheses rows into knowledge state format."""
     result = await session.execute(
-        select(Hypothesis).where(Hypothesis.job_id == job_uuid).order_by(Hypothesis.created_at)
+        select(Hypothesis)
+        .where(Hypothesis.job_id == job_uuid)
+        .order_by(Hypothesis.created_at, Hypothesis.id)
     )
     for hypothesis in result.scalars().all():
         ks.data["hypotheses"].append(
@@ -406,7 +419,7 @@ async def load_hypotheses(session: AsyncSession, job_uuid: UUID, ks: KnowledgeSt
 async def load_findings(session: AsyncSession, job_uuid: UUID, ks: KnowledgeState) -> None:
     """Load findings rows into knowledge state format."""
     result = await session.execute(
-        select(Finding).where(Finding.job_id == job_uuid).order_by(Finding.created_at)
+        select(Finding).where(Finding.job_id == job_uuid).order_by(Finding.created_at, Finding.id)
     )
     for finding in result.scalars().all():
         finding_data = finding.data or {}
@@ -428,7 +441,9 @@ async def load_findings(session: AsyncSession, job_uuid: UUID, ks: KnowledgeStat
 async def load_literature(session: AsyncSession, job_uuid: UUID, ks: KnowledgeState) -> None:
     """Load literature rows into knowledge state format."""
     result = await session.execute(
-        select(Literature).where(Literature.job_id == job_uuid).order_by(Literature.created_at)
+        select(Literature)
+        .where(Literature.job_id == job_uuid)
+        .order_by(Literature.created_at, Literature.id)
     )
     for literature in result.scalars().all():
         extra = literature.extra_metadata or {}
@@ -454,6 +469,8 @@ def _serialized_log_entry(
     duration_seconds: float | None,
     input_data: dict[str, Any] | None,
     output: str | None,
+    error: str | None,
+    traceback: str | None,
 ) -> dict[str, Any]:
     """One analysis log row in knowledge state format."""
     serialized: dict[str, Any] = {
@@ -467,8 +484,9 @@ def _serialized_log_entry(
         serialized["execution_time"] = duration_seconds
     if input_data:
         serialized.update(input_data)
-    if output:
-        serialized["output"] = output
+    for key, value in (("output", output), ("error", error), ("traceback", traceback)):
+        if value:
+            serialized[key] = value
     return serialized
 
 
@@ -567,9 +585,8 @@ async def load_iteration_analysis_log(
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """One iteration's log rows in knowledge state format, oldest first, each
-    output cut to ``output_chars`` plus one character, so a caller can tell a
-    cut output from a whole one."""
-    output = func.left(AnalysisLogOutput.output, output_chars + 1).label("output")
+    output, error and traceback cut to ``output_chars`` plus one character, so
+    a caller can tell a cut text from a whole one."""
     query = (
         select(
             AnalysisLog.action_type,
@@ -578,7 +595,14 @@ async def load_iteration_analysis_log(
             AnalysisLog.success,
             AnalysisLog.duration_seconds,
             AnalysisLog.input_data,
-            output,
+            *(
+                func.left(column, output_chars + 1).label(column.key)
+                for column in (
+                    AnalysisLogOutput.output,
+                    AnalysisLogOutput.error,
+                    AnalysisLogOutput.traceback,
+                )
+            ),
         )
         .outerjoin(AnalysisLogOutput, AnalysisLogOutput.analysis_log_id == AnalysisLog.id)
         .where(AnalysisLog.job_id == job_uuid, AnalysisLog.iteration == iteration)
@@ -597,6 +621,8 @@ async def load_iteration_analysis_log(
             row.duration_seconds,
             row.input_data,
             row.output,
+            row.error,
+            row.traceback,
         )
         for row in result.all()
     ]
@@ -627,7 +653,7 @@ async def load_feedback_history(session: AsyncSession, job_uuid: UUID, ks: Knowl
     result = await session.execute(
         select(FeedbackHistory)
         .where(FeedbackHistory.job_id == job_uuid)
-        .order_by(FeedbackHistory.created_at)
+        .order_by(FeedbackHistory.created_at, FeedbackHistory.id)
     )
     for feedback in result.scalars().all():
         ks.data["feedback_history"].append(

@@ -20,6 +20,7 @@ from openscientist.knowledge_state import KnowledgeState
 from openscientist.phenix_setup import setup_phenix_env
 from openscientist.settings import TOOLS_ENV, offered_tool_path, phenix_installation_ok
 from openscientist_tools.job_paths import OutsideJobDirError, resolve_job_file
+from openscientist_tools.run_log import log_run
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
 
@@ -248,7 +249,7 @@ async def compare_structures(
     return result
 
 
-def parse_alphafold_confidence(alphafold_pdb: str, pae_json: str | None = None) -> str:
+async def parse_alphafold_confidence(alphafold_pdb: str, pae_json: str | None = None) -> str:
     """Extract AlphaFold confidence metrics (pLDDT) from a PDB file.
 
     Args:
@@ -258,21 +259,34 @@ def parse_alphafold_confidence(alphafold_pdb: str, pae_json: str | None = None) 
     Returns:
         Per-residue confidence scores and summary statistics
     """
+    success, text = _alphafold_confidence(alphafold_pdb, pae_json)
+    await log_run(
+        "parse_alphafold_confidence",
+        f"AlphaFold confidence of {alphafold_pdb}",
+        success=success,
+        text=text,
+        input_files=[name for name in (alphafold_pdb, pae_json) if name],
+    )
+    return text
+
+
+def _alphafold_confidence(alphafold_pdb: str, pae_json: str | None) -> tuple[bool, str]:
+    """Whether the confidence was read, and the report or why it was not."""
     try:
         pdb_path = _resolve_phenix_file(alphafold_pdb)
     except (OutsideJobDirError, OSError):
-        return f"❌ File not readable inside the job directory ({alphafold_pdb})"
+        return False, f"❌ File not readable inside the job directory ({alphafold_pdb})"
 
     if not pdb_path.exists():
-        return f"❌ Error: File not found: {alphafold_pdb}"
+        return False, f"❌ Error: File not found: {alphafold_pdb}"
 
     try:
         residues, plddts = _extract_ca_confidence(pdb_path)
     except (OSError, ValueError) as e:
-        return f"❌ Error parsing AlphaFold file: {e}"
+        return False, f"❌ Error parsing AlphaFold file: {e}"
 
     if not plddts:
-        return "❌ Error: No CA atoms found in PDB file"
+        return False, "❌ Error: No CA atoms found in PDB file"
 
     avg_plddt = sum(plddts) / len(plddts)
     min_plddt = min(plddts)
@@ -301,15 +315,15 @@ def parse_alphafold_confidence(alphafold_pdb: str, pae_json: str | None = None) 
         try:
             pae_path = _resolve_phenix_file(pae_json)
         except (OutsideJobDirError, OSError):
-            return f"❌ File not readable inside the job directory ({pae_json})"
+            return False, f"❌ File not readable inside the job directory ({pae_json})"
         try:
             pae_count = _load_pae_entry_count(pae_path)
         except (OSError, ValueError, json.JSONDecodeError) as e:
-            return f"❌ Error parsing AlphaFold file: {e}"
+            return False, f"❌ Error parsing AlphaFold file: {e}"
         if pae_count is not None:
             output.append(f"\nPAE data loaded: {pae_count} entries")
 
-    return "\n".join(output)
+    return True, "\n".join(output)
 
 
 def _phenix_installed() -> bool:

@@ -167,9 +167,11 @@ the scientist's suggestions with your own analysis of what will be most producti
 ---
 """
     instructions = namespace_tool_mentions(
-        """The summary above shows only the latest findings. `read_knowledge_state` lists every
-recorded finding, hypothesis and paper, and takes words to search for. Call it before recording
-a finding to check that it is not recorded already.
+        """The summary above only counts what is recorded. `read_knowledge_state` lists the findings,
+hypotheses, papers, iteration summaries, owner feedback and the runs of every iteration with their
+code, output and errors, a page at a time, and gives the full record of the ids you ask. Call it
+before recording a finding to check that it is not recorded already, and before rerunning an
+analysis.
 
 An iteration is not complete until you run analysis and record it:
 1. Call `execute_code` and/or `search_pubmed` this turn to make real progress.

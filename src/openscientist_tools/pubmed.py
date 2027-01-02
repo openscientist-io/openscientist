@@ -10,6 +10,8 @@ from openscientist.literature import search_pubmed as _backend_search_pubmed
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
 
+_ABSTRACT_CHARS = 1500
+
 
 @mcp.tool()
 async def search_pubmed(query: str, max_results: int = 10, description: str = "") -> str:
@@ -31,13 +33,16 @@ async def search_pubmed(query: str, max_results: int = 10, description: str = ""
 
     papers = await asyncio.to_thread(_backend_search_pubmed, query, max_results=max_results)
 
+    # The database keeps one paper per title, so a title already recorded keeps its id.
+    ids = {entry["title"]: entry["id"] for entry in ks.data["literature"]}
     for paper in papers:
-        ks.add_literature(
-            pmid=paper["pmid"],
-            title=paper["title"],
-            abstract=paper["abstract"],
-            search_query=query,
-        )
+        if paper["title"] not in ids:
+            ids[paper["title"]] = ks.add_literature(
+                pmid=paper["pmid"],
+                title=paper["title"],
+                abstract=paper["abstract"],
+                search_query=query,
+            )
 
     ks.log_analysis(
         action="search_pubmed",
@@ -50,15 +55,24 @@ async def search_pubmed(query: str, max_results: int = 10, description: str = ""
     if not papers:
         return f"No papers found for query: '{query}'"
 
-    return _format_papers_markdown(query, papers)
+    return _format_papers_markdown(query, papers, ids)
 
 
-def _format_papers_markdown(query: str, papers: list[dict[str, Any]]) -> str:
+def _format_papers_markdown(query: str, papers: list[dict[str, Any]], ids: dict[str, str]) -> str:
     parts = [f"Found {len(papers)} papers for query: '{query}'\n"]
     for i, paper in enumerate(papers, 1):
+        paper_id = ids[paper["title"]]
+        abstract = paper["abstract"]
+        if len(abstract) > _ABSTRACT_CHARS:
+            abstract = (
+                f"{abstract[:_ABSTRACT_CHARS]}… [cut at {_ABSTRACT_CHARS:,} of "
+                f"{len(abstract):,} characters, read it whole with "
+                f'read_knowledge_state(ids=["{paper_id}"])]'
+            )
         parts.append(
-            f"\n{i}. **{paper['title']}** (PMID: {paper['pmid']}, {paper.get('year', 'N/A')})\n"
+            f"\n{i}. **{paper['title']}** ({paper_id}, PMID: {paper['pmid']}, "
+            f"{paper.get('year', 'N/A')})\n"
             f"   Authors: {paper.get('authors', 'Unknown')}\n"
-            f"   Abstract: {paper['abstract'][:1500]}\n"
+            f"   Abstract: {abstract}\n"
         )
     return "".join(parts)

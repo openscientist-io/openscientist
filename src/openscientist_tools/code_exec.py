@@ -283,7 +283,17 @@ async def execute_code(
                 timeout=requested_timeout(language),
             )
     except BrokerError as exc:
-        return f"❌ ERROR: code execution service unavailable: {exc}"
+        error = f"code execution service unavailable: {exc}"
+        ks.log_analysis(
+            action="execute_code",
+            code=code,
+            language=language,
+            description=description,
+            success=False,
+            error=error,
+        )
+        await ks.save_to_database(STATE.job_id)
+        return f"❌ ERROR: {error}"
 
     figures = _saved_figures(result.get("plots", []), provenance_dir)
     figure_notes = _describe_figures(figures)
@@ -296,6 +306,8 @@ async def execute_code(
         language=language,
         description=description,
         output=result.get("output", ""),
+        error=result.get("error"),
+        traceback=result.get("traceback"),
         success=result["success"],
         execution_time=result["execution_time"],
         plots=[f"provenance/{figure.name}" for figure in figures],

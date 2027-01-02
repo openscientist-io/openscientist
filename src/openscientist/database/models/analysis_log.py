@@ -107,5 +107,7 @@ class AnalysisLogOutput(Base):
     analysis_log_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
     job_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False, index=True)
     output: Mapped[str] = mapped_column(Text, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    traceback: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     analysis_log: Mapped[AnalysisLog] = relationship(back_populates="output")
