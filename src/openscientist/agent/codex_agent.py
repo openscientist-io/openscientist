@@ -121,7 +121,11 @@ class CodexAgent(AbstractAgent[CodexCompatible]):
         """Write the per-job ``$CODEX_HOME/config.toml`` selecting the
         provider and wiring the ``openscientist-tools`` MCP server. An
         air-gapped run turns off codex's web search, which asks OpenAI to
-        search and which the LLM proxy refuses."""
+        search and which the LLM proxy refuses.
+
+        ``required`` makes codex wait for the tools server, which takes over a
+        second to start, before the first request of a thread, and fail the
+        thread if the server cannot start."""
         from openscientist.exec_broker_client import tool_call_limit_seconds
         from openscientist.settings import get_settings
 
@@ -137,6 +141,7 @@ class CodexAgent(AbstractAgent[CodexCompatible]):
             f"[mcp_servers.{_MCP_SERVER_NAME}]",
             f"command = {_toml_str(sys.executable)}",
             'args = ["-m", "openscientist_tools"]',
+            "required = true",
             f"tool_timeout_sec = {tool_call_limit_seconds()}",
             f"[mcp_servers.{_MCP_SERVER_NAME}.env]",
             *(f"{key} = {_toml_str(value)}" for key, value in self._mcp_env().items()),
