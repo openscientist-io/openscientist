@@ -297,14 +297,18 @@ def _render_iteration_literature(
 
 _HYPOTHESIS_STATUS_CLASSES: dict[str, str] = {
     "supported": "bg-green-50 border-l-4 border-l-green-500",
+    "partially_supported": "bg-amber-50 border-l-4 border-l-amber-500",
     "rejected": "bg-red-50 border-l-4 border-l-red-400",
+    "inconclusive": "bg-gray-50 border-l-4 border-l-gray-400",
     "testing": "bg-blue-50 border-l-4 border-l-blue-400",
     "pending": "bg-gray-50",
 }
 
 _HYPOTHESIS_STATUS_LABEL_CLASSES: dict[str, str] = {
     "supported": "text-green-700",
+    "partially_supported": "text-amber-700",
     "rejected": "text-red-700",
+    "inconclusive": "text-gray-700",
     "testing": "text-blue-700",
     "pending": "text-gray-500",
 }
@@ -347,7 +351,9 @@ def _render_iteration_hypotheses(iter_ks_data: dict[str, Any], iter_num: int) ->
             label_class = _HYPOTHESIS_STATUS_LABEL_CLASSES.get(status, "text-gray-500")
             with ui.card().classes(f"w-full mb-2 {card_class}"):
                 ui.label(hyp.get("statement", "")).classes("font-bold text-gray-800 text-sm")
-                ui.label(f"Status: {status}").classes(f"text-xs {label_class} mt-1")
+                ui.label(f"Status: {status.replace('_', ' ')}").classes(
+                    f"text-xs {label_class} mt-1"
+                )
                 result = hyp.get("result") or {}
                 if result.get("summary"):
                     ui.label(result["summary"]).classes("text-sm text-gray-700 mt-1")

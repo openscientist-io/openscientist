@@ -317,10 +317,11 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 **update_hypothesis** - Record test results for a hypothesis
 
 - `hypothesis_id`: ID returned by `add_hypothesis` (e.g., `"H001"`)
-- `status`: `"supported"`, `"refuted"`, `"partially_supported"`, or `"inconclusive"`
-- `result`: Brief description of the test result
-- `p_value`: Statistical p-value as a float (use 0.0 if not applicable)
-- `effect_size`: Effect size as a float (use 0.0 if not applicable)""")
+- `status`: `"testing"`, `"supported"`, `"partially_supported"`, `"rejected"`, or `"inconclusive"`
+- `result_summary`: Brief description of the test result
+- `p_value`: Statistical p-value as text (e.g., `"p=0.003"`)
+- `effect_size`: Effect size as text (e.g., `"Cohen's d=0.8"`)
+- `conclusion`: What the result means for the research question""")
 
     # Remaining core tools
     parts.append("""
@@ -361,7 +362,7 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 2. Test the hypothesis:
    - With data:       execute_code(code="...", description="Testing H001")
    - With literature: search_pubmed(query="...", description="Evidence for H001")
-3. update_hypothesis("H001", status="supported", result="...", p_value=0.003, effect_size=0.8)
+3. update_hypothesis("H001", status="supported", result_summary="...", p_value="p=0.003", effect_size="d=0.8")
 4. If supported → update_knowledge_state(title="...", evidence="...")
 ```
 
@@ -495,7 +496,9 @@ types you may encounter (genomics, metabolomics, data-science, etc.).
     if use_hypotheses:
         parts.append("""\
 - **Positive**: Update hypothesis to `"supported"`, then record to knowledge state
-- **Negative**: Update hypothesis to `"refuted"`. This is also valuable, because it rules out possibilities""")
+- **Partial**: Update hypothesis to `"partially_supported"`, and say in `result_summary` which part held
+- **Negative**: Update hypothesis to `"rejected"`. This is also valuable, because it rules out possibilities
+- **Undecided**: Update hypothesis to `"inconclusive"` when the test cannot tell either way""")
     else:
         parts.append("""\
 - **Positive**: Record confirmed findings to the knowledge state

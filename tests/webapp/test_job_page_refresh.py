@@ -538,6 +538,31 @@ async def test_a_hypothesis_shows_in_the_iteration_that_tested_it(
 
 
 @pytest.mark.asyncio
+async def test_a_partially_supported_hypothesis_shows_its_status_in_words(
+    database: Forwarder,
+    running_job: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    job = running_job
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        db.add(
+            Hypothesis(
+                job_id=UUID(job["job_id"]),
+                iteration=2,
+                text="Cold induces carnosine",
+                status="partially_supported",
+            )
+        )
+        await db.commit()
+    client = await _build(served_page, job)
+
+    card2 = _card(client, 2)
+    await _open_card(client, card2)
+    assert "Status: partially supported" in _body_text(card2)
+
+
+@pytest.mark.asyncio
 async def test_a_new_finding_rerenders_the_open_card_and_marks_its_border(
     database: Forwarder,
     running_job: dict[str, str],

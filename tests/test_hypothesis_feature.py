@@ -1062,7 +1062,7 @@ class TestGenerateJobClaudeMd:
         assert "Use `add_hypothesis` to formally record each hypothesis" in content
         assert "Use `update_hypothesis` to record results" in content
         assert 'Update hypothesis to `"supported"`' in content
-        assert 'Update hypothesis to `"refuted"`' in content
+        assert 'Update hypothesis to `"rejected"`' in content
 
     def test_without_hypotheses_omits_hypothesis_approach_steps(self) -> None:
         from openscientist.prompts import generate_job_claude_md
