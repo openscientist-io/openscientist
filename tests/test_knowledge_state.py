@@ -258,24 +258,37 @@ class TestGetSummary:
         summary = ks.get_summary()
         assert "Iteration 1" in summary
 
-    def test_includes_findings(self, ks):
+    def test_counts_each_kind_and_each_hypothesis_status(self, ks):
         ks.add_finding("Key discovery", "p=0.001")
-        summary = ks.get_summary()
-        assert "Key discovery" in summary
-        assert "Findings confirmed: 1" in summary
-
-    def test_includes_pending_hypotheses(self, ks):
         ks.add_hypothesis("X causes Y")
-        summary = ks.get_summary()
-        assert "X causes Y" in summary
-        assert "Pending Hypotheses" in summary
-
-    def test_includes_rejected_hypotheses(self, ks):
         hid = ks.add_hypothesis("Bad idea")
         ks.update_hypothesis(hid, {"status": "rejected", "result": {"conclusion": "No effect"}})
+        ks.add_literature("1", "A paper", "An abstract")
+        ks.add_iteration_summary(1, "Looked at X", "X")
+        ks.add_feedback("Try Y", after_iteration=1)
         summary = ks.get_summary()
-        assert "Rejected Hypotheses" in summary
-        assert "Bad idea" in summary
+        assert "- Findings: 1\n" in summary
+        assert (
+            "- Hypotheses: 2 (1 pending, 0 testing, 0 supported, 0 partially supported, "
+            "1 rejected, 0 inconclusive)\n"
+        ) in summary
+        assert "- Papers: 1\n" in summary
+        assert "- Iteration summaries: 1\n" in summary
+        assert "- Owner feedback: 1\n" in summary
+        for recorded in ("Key discovery", "X causes Y", "Bad idea", "A paper", "Try Y"):
+            assert recorded not in summary
+
+    def test_keeps_its_size_as_the_job_grows(self, ks):
+        small = len(ks.get_summary())
+        for number in range(60):
+            ks.add_finding(f"Finding {number}", "p=0.01")
+            ks.add_hypothesis(f"Hypothesis {number}")
+        for number in range(2000):
+            ks.add_literature(str(number), f"Paper {number}", "An abstract")
+        for iteration in range(1, 21):
+            ks.add_iteration_summary(iteration, "Summary", "Strapline")
+            ks.add_feedback("Feedback", after_iteration=iteration)
+        assert len(ks.get_summary()) <= small + 10
 
     def test_data_section_states_only_what_setup_records(self, ks):
         """Setup records file names, type and size, never sample or feature

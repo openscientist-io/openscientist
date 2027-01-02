@@ -42,7 +42,9 @@ from openscientist.report.figures import build_figure_inventory
 from openscientist.settings import clear_settings_cache
 from openscientist_tools import code_exec as code_exec_module
 from openscientist_tools.code_exec import MAX_FIGURE_CORRECTIONS, execute_code
+from openscientist_tools.knowledge import read_knowledge_state
 from openscientist_tools.state import STATE
+from tests.bound_job import bound_job
 from tests.launcher import (
     EXECUTOR_IMAGE,
     Launcher,
@@ -500,21 +502,45 @@ async def test_execute_code_failure_returns_error_format(
     assert last_log["success"] is False
 
 
+async def test_a_failed_run_keeps_its_error_and_traceback(
+    monkeypatch: pytest.MonkeyPatch, state_job_dir: Path, _apply_migrations_once: None
+) -> None:
+    _mock_broker(
+        monkeypatch,
+        {
+            "success": False,
+            "output": "partial output here",
+            "error": "ZeroDivisionError: division by zero",
+            "traceback": "Traceback (most recent call last):\n  File cell, line 1",
+            "execution_time": 0.1,
+            "plots": [],
+        },
+    )
+    async with bound_job(monkeypatch):
+        await execute_code("print(1/0)", description="divide")
+        details = await read_knowledge_state(ids=["R001"])
+    assert "partial output here" in details
+    assert "ZeroDivisionError: division by zero" in details
+    assert "Traceback (most recent call last):\n  File cell, line 1" in details
+
+
 async def test_execute_code_broker_unavailable_returns_error(
-    monkeypatch: pytest.MonkeyPatch,
-    state_job_dir: Path,
-    patched_ks_persistence: KnowledgeState,
+    monkeypatch: pytest.MonkeyPatch, state_job_dir: Path, _apply_migrations_once: None
 ) -> None:
     broker = _mock_broker(monkeypatch, {})
     broker.side_effect = BrokerError("connection refused")
 
-    result = await execute_code("print('hi')")
+    async with bound_job(monkeypatch):
+        result = await execute_code("print('hi')", description="greet")
+        failed = await read_knowledge_state(kind="runs", status="failed")
+        details = await read_knowledge_state(ids=["R001"])
     # The transport error is surfaced, so the agent can tell a dead service
     # apart from a failed execution
     assert result.startswith("❌")
     assert "connection refused" in result
-    # A transport failure is exceptional: nothing is logged as an execution.
-    assert patched_ks_persistence.data["analysis_log"] == []
+    assert "R001 · iteration 1 · execute_code python · failed · greet" in failed
+    assert "print('hi')" in details
+    assert "code execution service unavailable: connection refused" in details
 
 
 async def test_execute_code_python_with_data_files(

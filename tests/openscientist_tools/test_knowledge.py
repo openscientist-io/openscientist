@@ -27,6 +27,7 @@ from openscientist_tools.knowledge import (
     update_knowledge_state,
 )
 from openscientist_tools.state import STATE
+from tests.bound_job import bound_job
 
 
 @asynccontextmanager
@@ -69,26 +70,27 @@ async def _spawned_for_job(
             await cleanup.commit()
 
 
+_LONG_ABSTRACT = "Carnosine rose in the cold. " + "Detail " * 400 + "END-OF-ABSTRACT."
+
+
 @asynccontextmanager
 async def _seeded_job(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[UUID, None]:
-    """A job holding more findings than the iteration summary shows, a tested
-    hypothesis and two papers, bound to `STATE.job_id`."""
-    job_id = uuid4()
-    async with async_session_local() as setup:
-        setup.add(
-            Job(
-                id=job_id,
-                research_question="read tool test",
-                llm_provider="mock",
-                llm_config={"model": "mock-model-v1"},
-                status="pending",
-            )
-        )
-        await setup.commit()
-    try:
+    """A job holding findings over two iterations, one with a citation, a tested
+    hypothesis, three papers, an iteration summary, owner feedback, a literature
+    search and two runs, one failed, bound to `STATE.job_id`."""
+    async with bound_job(monkeypatch) as job_id:
         ks = await KnowledgeState.load_from_database(str(job_id))
-        ks.add_finding(title="Carnosine rises in Cold-adapted cells", evidence="p=0.002, d=1.1")
-        for number in range(2, 6):
+        ks.add_literature(pmid="111", title="Carnosine in cold stress", abstract=_LONG_ABSTRACT)
+        ks.add_literature(pmid="222", title="Heat shock proteins", abstract="Heat.")
+        ks.add_literature(pmid="333", title="Sleep after cold exposure", abstract="Sleep.")
+        ks.add_finding(
+            title="Carnosine rises in Cold-adapted cells",
+            evidence="p=0.002, d=1.1",
+            citations=[
+                {"pmid": "111", "snippet": "Carnosine rose in the cold.", "explanation": "direct"}
+            ],
+        )
+        for number in range(2, 4):
             ks.add_finding(title=f"Marker {number} unchanged", evidence=f"p=0.{number}")
         ks.data["findings"][1]["biological_interpretation"] = "Unlike cold carnosine levels"
         ks.add_hypothesis(statement="Cold induces carnosine synthesis")
@@ -97,16 +99,33 @@ async def _seeded_job(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[UUID, N
             {"status": "supported", "result": {"summary": "CARNS1 up", "conclusion": "holds"}},
         )
         ks.add_hypothesis(statement="Heat lowers marker 3")
-        ks.add_literature(pmid="111", title="Carnosine in cold stress", abstract="...")
-        ks.add_literature(pmid="222", title="Heat shock proteins", abstract="...")
-        ks.add_literature(pmid="333", title="Sleep after cold exposure", abstract="...")
+        ks.log_analysis(action="search_pubmed", query="cold carnosine", description="search")
+        ks.log_analysis(
+            action="execute_code",
+            code="print(rows)",
+            output="120 rows",
+            language="python",
+            description="count rows",
+            success=True,
+            execution_time=0.5,
+        )
+        ks.add_iteration_summary(1, "Tested the cold markers one by one.", "Cold markers")
+        ks.add_feedback("Look at heat next", after_iteration=1)
+        ks.data["iteration"] = 2
+        for number in range(4, 6):
+            ks.add_finding(title=f"Marker {number} unchanged", evidence=f"p=0.{number}")
+        ks.log_analysis(
+            action="execute_code",
+            code="1/0",
+            output="partial",
+            language="python",
+            description="divide",
+            success=False,
+            error="ZeroDivisionError: division by zero",
+            traceback="Traceback (most recent call last):\n  line 1",
+        )
         await ks.save_to_database(str(job_id))
-        monkeypatch.setattr(STATE, "job_id", str(job_id))
         yield job_id
-    finally:
-        async with async_session_local() as cleanup:
-            await cleanup.execute(delete(Job).where(Job.id == job_id))
-            await cleanup.commit()
 
 
 def _text(result: object) -> str:
@@ -419,34 +438,95 @@ async def test_update_hypothesis_via_subprocess(
             await cleanup.commit()
 
 
-async def test_read_knowledge_state_lists_every_recorded_item(
+async def test_read_knowledge_state_starts_with_the_first_lines_of_every_kind(
     monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
 ) -> None:
     async with _seeded_job(monkeypatch):
         result = await read_knowledge_state()
-    assert "F001: Carnosine rises in Cold-adapted cells" in result
-    assert "p=0.002, d=1.1" in result
-    assert "F005: Marker 5 unchanged" in result
-    assert "H001 [supported]: Cold induces carnosine synthesis" in result
-    assert "CARNS1 up" in result
-    assert "holds" in result
-    assert "H002 [pending]: Heat lowers marker 3" in result
-    assert "L001 PMID:111: Carnosine in cold stress" in result
-    assert "L002 PMID:222: Heat shock proteins" in result
+    for line in (
+        "F001 · iteration 1 · Carnosine rises in Cold-adapted cells",
+        "H001 [supported] · iteration 1 · Cold induces carnosine synthesis",
+        "L001 · PMID 111 · iteration 1 · Carnosine in cold stress",
+        "I1 · Cold markers",
+        "O1 · after iteration 1 · Look at heat next",
+        "R001 · iteration 1 · execute_code python · succeeded · count rows",
+        "R002 · iteration 2 · execute_code python · failed · divide",
+    ):
+        assert line in result
+    assert "search_pubmed" not in result
+    assert "p=0.002" not in result
 
 
-async def test_read_knowledge_state_keeps_items_holding_every_word(
+async def test_a_listing_gives_index_lines_a_page_at_a_time_with_the_total(
     monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
 ) -> None:
     async with _seeded_job(monkeypatch):
-        result = await read_knowledge_state(query="cold CARNOSINE")
-    assert "F001" in result
-    assert "H001" in result
-    assert "L001" in result
-    assert "F002" not in result
-    assert "H002" not in result
+        listing = await read_knowledge_state(kind="findings")
+        rest = await read_knowledge_state(kind="findings", cursor=3)
+    assert "Findings 1–5 of 5" in listing
+    assert "F005 · iteration 2 · Marker 5 unchanged" in listing
+    assert "p=0.002" not in listing
+    assert "Unlike cold" not in listing
+    assert "Findings 4–5 of 5" in rest
+    assert "F003" not in rest
+
+
+async def test_details_come_only_for_the_ids_asked(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
+) -> None:
+    async with _seeded_job(monkeypatch):
+        result = await read_knowledge_state(ids=["F001", "f002", "L001", "H001", "I1", "O1"])
+    assert "p=0.002, d=1.1" in result
+    assert 'PMID 111 [verified]: "Carnosine rose in the cold."' in result
+    assert "Unlike cold carnosine levels" in result
+    assert _LONG_ABSTRACT in result
+    assert "CARNS1 up" in result
+    assert "holds" in result
+    assert "Tested the cold markers one by one." in result
+    assert "Look at heat next" in result
     assert "L002" not in result
-    assert "L003" not in result
+    assert "F003" not in result
+
+
+async def test_a_failed_run_reads_back_with_its_code_output_error_and_traceback(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
+) -> None:
+    async with _seeded_job(monkeypatch):
+        result = await read_knowledge_state(ids=["R002"])
+    for part in (
+        "1/0",
+        "partial",
+        "ZeroDivisionError: division by zero",
+        "Traceback (most recent call last):\n  line 1",
+    ):
+        assert part in result
+    assert "120 rows" not in result
+
+
+async def test_a_listing_keeps_items_matching_every_filter(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
+) -> None:
+    async with _seeded_job(monkeypatch):
+        supported = await read_knowledge_state(kind="hypotheses", status="supported")
+        later = await read_knowledge_state(kind="findings", iteration=2)
+        cold = await read_knowledge_state(kind="literature", query="cold CARNOSINE")
+        in_abstract = await read_knowledge_state(kind="literature", query="end-of-abstract")
+        failed = await read_knowledge_state(kind="runs", status="failed")
+        everywhere = await read_knowledge_state(query="cold carnosine")
+    assert "H001" in supported
+    assert "H002" not in supported
+    assert re.findall(r"^F\d+", later, re.MULTILINE) == ["F004", "F005"]
+    assert "L001" in cold
+    assert "L003" not in cold
+    assert "L001" in in_abstract
+    assert "R002" in failed
+    assert "R001" not in failed
+    assert "F001" in everywhere
+    assert "F002" in everywhere
+    assert "H001" in everywhere
+    assert "L001" in everywhere
+    assert "F003" not in everywhere
+    assert "L002" not in everywhere
 
 
 async def test_read_knowledge_state_says_when_nothing_matches(
@@ -454,7 +534,85 @@ async def test_read_knowledge_state_says_when_nothing_matches(
 ) -> None:
     async with _seeded_job(monkeypatch):
         result = await read_knowledge_state(query="ketamine")
-    assert result == "Nothing recorded matches 'ketamine'."
+        missing = await read_knowledge_state(ids=["F099"])
+    assert result == "Nothing recorded matches these filters."
+    assert "Not recorded: F099" in missing
+
+
+@pytest.mark.parametrize(
+    ("arguments", "refusal"),
+    [
+        ({"ids": ["F001"], "kind": "findings"}, "ids alone"),
+        ({"ids": ["X1"]}, "Unknown id 'X1'"),
+        ({"status": "supported"}, "status"),
+        ({"kind": "findings", "status": "supported"}, "status"),
+        ({"kind": "hypotheses", "status": "refuted"}, "refuted"),
+        ({"cursor": 50}, "cursor"),
+    ],
+)
+async def test_read_knowledge_state_refuses_arguments_it_cannot_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    _apply_migrations_once: None,
+    arguments: dict[str, object],
+    refusal: str,
+) -> None:
+    async with _seeded_job(monkeypatch):
+        result = await read_knowledge_state(**arguments)  # type: ignore[arg-type]
+    assert result.startswith("❌")
+    assert refusal in result
+
+
+_ANSWER_BOUND = 50_000
+
+
+async def test_answers_stay_bounded_for_a_job_of_60_findings_2000_papers_and_250_runs(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
+) -> None:
+    async with bound_job(monkeypatch) as job_id:
+        ks = await KnowledgeState.load_from_database(str(job_id))
+        for number in range(1, 2001):
+            ks.add_literature(pmid=str(number), title=f"Paper {number}", abstract="a" * 2500)
+        for number in range(1, 61):
+            ks.add_finding(
+                title=f"Finding {number}",
+                evidence="e" * 500,
+                citations=[{"pmid": "1", "snippet": "a" * 300, "explanation": "x" * 300}] * 5,
+            )
+            ks.data["findings"][-1]["biological_interpretation"] = "i" * 3000
+        for number in range(1, 251):
+            ks.log_analysis(
+                action="execute_code",
+                code="c" * 20_000,
+                output="o" * 10_000,
+                language="python",
+                description=f"run {number}",
+                success=number % 2 == 0,
+                error="E" * 10_000,
+                traceback="T" * 10_000,
+            )
+        await ks.save_to_database(str(job_id))
+
+        answers = [await read_knowledge_state()]
+        for kind in ("findings", "literature", "runs"):
+            answers.append(await read_knowledge_state(kind=kind))
+        answers.append(await read_knowledge_state(kind="runs", status="failed", query="ccc"))
+        listed: list[str] = []
+        cursor = 0
+        while len(listed) < 2000:
+            page = await read_knowledge_state(kind="literature", cursor=cursor)
+            answers.append(page)
+            lines = [line for line in page.splitlines() if re.match(r"L\d", line)]
+            assert lines
+            listed.extend(lines)
+            cursor += len(lines)
+        runs = await read_knowledge_state(ids=[f"R{number}" for number in range(1, 51)])
+        answers.append(runs)
+        answers.append(await read_knowledge_state(ids=[f"F{number}" for number in range(1, 51)]))
+
+    assert max(map(len, answers)) <= _ANSWER_BOUND
+    assert listed == [f"L{n:03d} · PMID {n} · iteration 1 · Paper {n}" for n in range(1, 2001)]
+    assert "R001" in runs
+    assert "R050" in runs.split("Not shown")[-1]
 
 
 async def test_read_knowledge_state_via_subprocess(
@@ -477,7 +635,7 @@ async def test_read_knowledge_state_via_subprocess(
             "update_knowledge_state", {"title": "Subprocess finding", "evidence": "p<0.05"}
         )
         response = await mcp.call_tool("read_knowledge_state", {"query": "subprocess"})
-        assert "F001: Subprocess finding" in _text(response)
+        assert re.search(r"^F001 · iteration \d+ · Subprocess finding$", _text(response), re.M)
 
 
 # ----- Conditional registration tests -----

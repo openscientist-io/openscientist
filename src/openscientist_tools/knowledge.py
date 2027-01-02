@@ -10,8 +10,10 @@ in-process regardless of the env state.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from uuid import UUID
 
+from openscientist.database import async_session_local
+from openscientist.knowledge_query import Kind, read_recorded
 from openscientist.knowledge_state import HYPOTHESIS_OUTCOMES, HYPOTHESIS_STATUSES, KnowledgeState
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
@@ -25,60 +27,46 @@ _STATUS_EMOJI = {
 }
 
 
-def _finding_entry(finding: Mapping[str, object]) -> str:
-    return f"- {finding['id']}: {finding['title']}\n  Evidence: {finding['evidence']}"
+async def read_knowledge_state(
+    kind: Kind | None = None,
+    ids: list[str] | None = None,
+    iteration: int | None = None,
+    status: str = "",
+    query: str = "",
+    cursor: int = 0,
+) -> str:
+    """Read what this job has recorded: findings, hypotheses, literature,
+    iteration summaries, the owner's feedback, and runs (code runs, document
+    reads and structure tools).
 
+    A listing gives one short line per item, a page at a time, with the total.
+    The full record comes only for the ids you ask: a paper's whole abstract, a
+    finding's interpretation and citations with their validation status, a
+    run's code, output, error and traceback.
 
-def _hypothesis_entry(hypothesis: Mapping[str, object]) -> str:
-    entry = f"- {hypothesis['id']} [{hypothesis['status']}]: {hypothesis['statement']}"
-    result = hypothesis["result"]
-    if isinstance(result, Mapping) and (
-        parts := [str(value) for value in result.values() if value]
-    ):
-        entry += f"\n  Result: {' | '.join(parts)}"
-    return entry
-
-
-def _paper_entry(paper: Mapping[str, object]) -> str:
-    return f"- {paper['id']} PMID:{paper['pmid']}: {paper['title']}"
-
-
-_SECTIONS: tuple[tuple[str, str, Callable[[Mapping[str, object]], str]], ...] = (
-    ("Findings", "findings", _finding_entry),
-    ("Hypotheses", "hypotheses", _hypothesis_entry),
-    ("Literature", "literature", _paper_entry),
-)
-
-
-async def read_knowledge_state(query: str = "") -> str:
-    """List the findings, hypotheses and literature recorded for this job.
-
-    Call it before recording a finding to check whether it is already recorded,
-    since the iteration summary shows only the latest findings.
+    Call it before recording a finding, to check that it is not recorded
+    already, and before rerunning an analysis.
 
     Args:
-        query: Words that each must appear in an item as listed, such as a
-            title, a status or a PMID, case-insensitive. Empty lists everything.
-
-    Returns:
-        Findings with their evidence, hypotheses with status and result, and
-        papers with their PMID
+        kind: The kind to list. Without it, the first lines of every kind.
+        ids: Ids to read in full, such as F003, H002, L041, I4 (the summary of
+            iteration 4), O1 or R017. Give them without the other arguments.
+        iteration: Only items of this iteration.
+        status: A hypothesis status, or "succeeded" or "failed" for runs.
+        query: Words that must all appear in an item, case-insensitive.
+        cursor: Where the page starts, as the previous page gives it.
     """
-    ks = await KnowledgeState.load_from_database(STATE.job_id)
-    words = query.lower().split()
-
-    lines: list[str] = []
-    for heading, key, render in _SECTIONS:
-        items = ks.data[key]
-        entries = [
-            entry for entry in map(render, items) if all(word in entry.lower() for word in words)
-        ]
-        if entries:
-            lines.append(f"## {heading} ({len(entries)} of {len(items)})")
-            lines.extend(entries)
-    if not lines:
-        return f"Nothing recorded matches '{query}'." if words else "Nothing recorded yet."
-    return "\n".join(lines)
+    async with async_session_local() as session:
+        return await read_recorded(
+            session,
+            UUID(STATE.job_id),
+            kind=kind,
+            ids=ids or (),
+            iteration=iteration,
+            status=status,
+            query=query,
+            cursor=cursor,
+        )
 
 
 async def update_knowledge_state(

@@ -13,7 +13,7 @@ from contextlib import nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -481,6 +481,40 @@ async def test_a_long_result_shows_only_its_first_2000_characters(
     await _open_iteration(client, 1)
     results = [code.content for code in _of_type(client, ui.code) if code.content.startswith("r")]
     assert results == [RESULT[:2000] + "..."] * 50
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_shows_its_error_and_traceback(
+    database: Forwarder,
+    test_engine: AsyncEngine,
+    long_log_job: dict[str, str],
+    served_page: ServedPage,
+) -> None:
+    job_id = UUID(long_log_job["job_id"])
+    async with AsyncSession(test_engine) as db:
+        db.add(
+            AnalysisLog(
+                job_id=job_id,
+                iteration=2,
+                step_number=1,
+                action_type="execute_code",
+                description="Divide",
+                input_data={"code": "1/0"},
+                success=False,
+                output=AnalysisLogOutput(
+                    job_id=job_id,
+                    output="",
+                    error="ZeroDivisionError: division by zero",
+                    traceback="Traceback (most recent call last):\n  line 1",
+                ),
+            )
+        )
+        await db.commit()
+    client = await _served(served_page, long_log_job)
+    await _open_iteration(client, 2)
+    codes = [code.content for code in _of_type(client, ui.code)]
+    assert "ZeroDivisionError: division by zero" in codes
+    assert "Traceback (most recent call last):\n  line 1" in codes
 
 
 @pytest.mark.asyncio

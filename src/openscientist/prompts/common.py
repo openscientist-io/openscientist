@@ -285,8 +285,8 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 **search_pubmed** - Search scientific literature
 
 - `query`: Search terms (e.g., `"hypothermia neuroprotection metabolomics"`)
-- Returns: titles, full abstracts, PMIDs
-- Full abstracts are returned so you can extract exact quotes for citations
+- Returns: titles, abstracts, PMIDs and the id of each paper
+- An abstract longer than 1,500 characters is cut and says so. Read it whole with `read_knowledge_state` and the paper's id before quoting from the part cut off
 {{AIRGAP_SEARCH_NOTE}}
 **update_knowledge_state** - Record a confirmed finding
 
@@ -300,11 +300,13 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
   - `explanation`: Brief explanation of why this quote supports the finding
   Snippets are validated against stored abstracts. Use exact text from the abstract.
 
-**read_knowledge_state** - List what this job has recorded
+**read_knowledge_state** - Read what this job has recorded
 
-- `query`: Words that must all appear in an item as listed, such as a title, a status or a PMID (optional, empty lists everything)
-- Returns: findings with their evidence, hypotheses with status and result, papers with their PMID
-- The iteration summary shows only the latest findings, so call this before recording a finding to check that it is not recorded already""")
+- `kind`: `findings`, `hypotheses`, `literature`, `summaries`, `feedback` (the owner's) or `runs` (code runs, document reads and structure tools). Without it, the first lines of every kind
+- `iteration`, `status` (a hypothesis status, or `succeeded` or `failed` for runs) and `query` (words that must all appear) narrow the list
+- `cursor`: where the next page starts, as the previous page says
+- `ids`: ids such as `F003`, `H002`, `L041`, `I4`, `O1` or `R017`, to read their full record: a paper's whole abstract, a finding's interpretation and citations with their validation status, a run's code, output, error and traceback
+- The iteration summary only counts what is recorded, so call this before recording a finding to check that it is not recorded already, and before rerunning an analysis""")
 
     # Hypothesis tools (conditional)
     if use_hypotheses:

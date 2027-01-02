@@ -190,13 +190,23 @@ def _render_named_code(name: str, content: str, language: str) -> None:
         )
 
 
+def _preview(text: object) -> str:
+    value = str(text)
+    return value[:RESULT_PREVIEW_CHARS] + ("..." if len(value) > RESULT_PREVIEW_CHARS else "")
+
+
 def _render_action_card(entry: dict[str, Any]) -> None:
     """The action's row, with its details behind an expand when it has any."""
     fields = _action_fields(entry)
     code = entry.get("code") if "execute_code" in entry.get("action", "") else None
     inline = _inline_output(entry)
     output = entry.get("output") if inline is None else None
-    expands = bool(fields or code or output is not None)
+    failure = [
+        (name, entry[key])
+        for name, key in (("Error", "error"), ("Traceback", "traceback"))
+        if entry.get(key)
+    ]
+    expands = bool(fields or code or output is not None or failure)
 
     row = ui.element("details" if expands else "div").classes("group w-full").mark("action-row")
     with row:
@@ -217,11 +227,9 @@ def _render_action_card(entry: dict[str, Any]) -> None:
                     "Code", str(code), language if isinstance(language, str) else "python"
                 )
             if output is not None:
-                text = str(output)
-                preview = text[:RESULT_PREVIEW_CHARS]
-                _render_named_code(
-                    "Output", preview + ("..." if len(text) > RESULT_PREVIEW_CHARS else ""), "text"
-                )
+                _render_named_code("Output", _preview(output), "text")
+            for name, text in failure:
+                _render_named_code(name, _preview(text), "text")
 
 
 async def _render_action_cards(cards: ui.column, entries: list[dict[str, Any]]) -> None:

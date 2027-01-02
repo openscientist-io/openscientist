@@ -246,48 +246,32 @@ class KnowledgeState:
         return None
 
     def get_summary(self) -> str:
-        """Get a text summary of current state for prompts."""
-        summary_parts = [
-            f"# Knowledge Graph Summary (Iteration {self.data['iteration']})",
-            "",
-            "## Research Question",
-            self.data["config"]["research_question"],
-            "",
-            "## Data",
-            f"- Files: {self.data['data_summary'].get('files', [])}",
-            "",
-            "## Progress",
-            f"- Hypotheses tested: {len([h for h in self.data['hypotheses'] if h['status'] != 'pending'])}",
-            f"- Findings confirmed: {len(self.data['findings'])}",
-            f"- Literature reviewed: {len(self.data['literature'])}",
-            "",
-        ]
-
-        # Recent findings
-        if self.data["findings"]:
-            summary_parts.append("## Recent Findings")
-            summary_parts.extend(
-                f"- **{finding['title']}**: {finding['evidence']}"
-                for finding in self.data["findings"][-3:]
-            )
-            summary_parts.append("")
-
-        pending = [h for h in self.data["hypotheses"] if h["status"] == "pending"]
-        if pending:
-            summary_parts.append("## Pending Hypotheses")
-            summary_parts.extend(f"- {hyp['id']}: {hyp['statement']}" for hyp in pending[-3:])
-            summary_parts.append("")
-
-        rejected = [h for h in self.data["hypotheses"] if h["status"] == "rejected"]
-        if rejected:
-            summary_parts.append("## Rejected Hypotheses (avoid repeating)")
-            summary_parts.extend(
-                f"- {hyp['id']}: {hyp['statement']} - {hyp.get('result', {}).get('conclusion', 'No conclusion')}"
-                for hyp in rejected[-3:]
-            )
-            summary_parts.append("")
-
-        return "\n".join(summary_parts)
+        """Get a text summary of current state for prompts, counting what is
+        recorded so that its size does not grow with the job."""
+        hypotheses = self.data["hypotheses"]
+        statuses = ", ".join(
+            f"{sum(h['status'] == status for h in hypotheses)} {status.replace('_', ' ')}"
+            for status in HYPOTHESIS_STATUSES
+        )
+        return "\n".join(
+            [
+                f"# Knowledge Graph Summary (Iteration {self.data['iteration']})",
+                "",
+                "## Research Question",
+                self.data["config"]["research_question"],
+                "",
+                "## Data",
+                f"- Files: {self.data['data_summary'].get('files', [])}",
+                "",
+                "## Recorded so far",
+                f"- Findings: {len(self.data['findings'])}",
+                f"- Hypotheses: {len(hypotheses)} ({statuses})",
+                f"- Papers: {len(self.data['literature'])}",
+                f"- Iteration summaries: {len(self.data['iteration_summaries'])}",
+                f"- Owner feedback: {len(self.data['feedback_history'])}",
+                "",
+            ]
+        )
 
     def get_report_outline(self, *, budget_chars: int | None = None) -> str:
         """Get an outline of accumulated knowledge for the report prompt.

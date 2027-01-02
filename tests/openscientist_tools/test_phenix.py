@@ -21,12 +21,14 @@ from openscientist.database.models.job import Job
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.settings import TOOLS_ENV, TOOLS_MOUNT, phenix_installation_ok
 from openscientist_tools import phenix as phenix_module
+from openscientist_tools.knowledge import read_knowledge_state
 from openscientist_tools.phenix import (
     compare_structures,
     parse_alphafold_confidence,
     run_phenix_tool,
 )
 from openscientist_tools.state import STATE
+from tests.bound_job import bound_job
 from tests.stored_log import last_logged_entry
 
 PHENIX_REQUIRED = pytest.mark.skipif(
@@ -310,21 +312,23 @@ async def test_compare_structures_resolves_job_files(
 
 
 @pytest.mark.parametrize("filename", ["model.pdb", "provenance/model.pdb"])
-def test_parse_alphafold_confidence_resolves_job_files(state_job_dir: Path, filename: str) -> None:
+async def test_parse_alphafold_confidence_resolves_job_files(
+    state_job_dir: Path, patched_ks_persistence: KnowledgeState, filename: str
+) -> None:
     model_path = state_job_dir / (filename if "/" in filename else f"data/{filename}")
     _write_pdb(model_path, [(1, 95.0)])
     pae_path = state_job_dir / "provenance" / "pae.json"
     pae_path.parent.mkdir(exist_ok=True)
     pae_path.write_text(json.dumps([{"predicted_aligned_error": [[0.0]]}]))
 
-    result = parse_alphafold_confidence(filename, "provenance/pae.json")
+    result = await parse_alphafold_confidence(filename, "provenance/pae.json")
 
     assert "Residues analyzed: 1" in result
     assert "PAE data loaded: 1 entries" in result
 
 
 async def test_phenix_tools_refuse_paths_outside_job(
-    monkeypatch: pytest.MonkeyPatch, state_job_dir: Path
+    monkeypatch: pytest.MonkeyPatch, state_job_dir: Path, patched_ks_persistence: KnowledgeState
 ) -> None:
     outside = state_job_dir.parent / "outside.pdb"
     _write_pdb(outside, [(1, 95.0)])
@@ -338,8 +342,8 @@ async def test_phenix_tools_refuse_paths_outside_job(
     for filename in ("../outside.pdb", str(outside), "provenance/outside.pdb"):
         assert (await run_phenix_tool("phenix.clashscore", [filename])).startswith("❌")
         assert (await compare_structures(filename, "model.pdb")).startswith("❌")
-        assert parse_alphafold_confidence(filename).startswith("❌")
-        assert parse_alphafold_confidence("model.pdb", filename).startswith("❌")
+        assert (await parse_alphafold_confidence(filename)).startswith("❌")
+        assert (await parse_alphafold_confidence("model.pdb", filename)).startswith("❌")
     assert calls == []
 
 
@@ -358,25 +362,29 @@ async def test_compare_structures_refuses_out_of_data_name(
     assert result.startswith("❌")
 
 
-def test_parse_alphafold_confidence_refuses_out_of_data_name(state_job_dir: Path) -> None:
+async def test_parse_alphafold_confidence_refuses_out_of_data_name(
+    state_job_dir: Path, patched_ks_persistence: KnowledgeState
+) -> None:
     _write_pdb(state_job_dir / "outside.pdb", [(1, 95.0), (2, 92.0)])
-    result = parse_alphafold_confidence("../outside.pdb")
+    result = await parse_alphafold_confidence("../outside.pdb")
     assert result.startswith("❌")
     assert "Residues analyzed" not in result
 
 
-def test_parse_alphafold_confidence_refuses_dash_prefixed_name(
-    state_job_dir: Path,
+async def test_parse_alphafold_confidence_refuses_dash_prefixed_name(
+    state_job_dir: Path, patched_ks_persistence: KnowledgeState
 ) -> None:
     _write_pdb(state_job_dir / "data" / "-model.pdb", [(1, 95.0)])
-    result = parse_alphafold_confidence("-model.pdb")
+    result = await parse_alphafold_confidence("-model.pdb")
     assert result.startswith("❌")
     assert "Residues analyzed" not in result
 
 
-def test_parse_alphafold_confidence_refuses_pae_traversal(state_job_dir: Path) -> None:
+async def test_parse_alphafold_confidence_refuses_pae_traversal(
+    state_job_dir: Path, patched_ks_persistence: KnowledgeState
+) -> None:
     _write_pdb(state_job_dir / "data" / "model.pdb", [(1, 95.0)])
-    result = parse_alphafold_confidence("model.pdb", pae_json="../pae.json")
+    result = await parse_alphafold_confidence("model.pdb", pae_json="../pae.json")
     assert result.startswith("❌")
 
 
@@ -403,13 +411,15 @@ async def test_compare_structures_appends_rmsd_interpretation(
     assert "RMSD 1-2 Å" in result
 
 
-def test_parse_alphafold_confidence_extracts_plddt(state_job_dir: Path) -> None:
+async def test_parse_alphafold_confidence_extracts_plddt(
+    state_job_dir: Path, patched_ks_persistence: KnowledgeState
+) -> None:
     _write_pdb(
         state_job_dir / "data" / "model.pdb",
         [(1, 95.0), (2, 92.0), (3, 88.0), (4, 75.0)],
     )
 
-    result = parse_alphafold_confidence("model.pdb")
+    result = await parse_alphafold_confidence("model.pdb")
     assert "Residues analyzed: 4" in result
     assert "Average pLDDT: 87.5" in result
     assert "Min pLDDT: 75.0" in result
@@ -417,22 +427,44 @@ def test_parse_alphafold_confidence_extracts_plddt(state_job_dir: Path) -> None:
     assert "✅ No low confidence regions detected" in result
 
 
-def test_parse_alphafold_confidence_with_pae_json(state_job_dir: Path) -> None:
+async def test_parse_alphafold_confidence_with_pae_json(
+    state_job_dir: Path, patched_ks_persistence: KnowledgeState
+) -> None:
     _write_pdb(state_job_dir / "data" / "model.pdb", [(1, 95.0), (2, 92.0)])
     (state_job_dir / "data" / "pae.json").write_text(json.dumps({"a": 1, "b": 2, "c": 3}))
 
-    result = parse_alphafold_confidence("model.pdb", pae_json="pae.json")
+    result = await parse_alphafold_confidence("model.pdb", pae_json="pae.json")
     assert "PAE data loaded: 3 entries" in result
 
 
-def test_parse_alphafold_confidence_low_confidence_ranges(state_job_dir: Path) -> None:
+async def test_parse_alphafold_confidence_low_confidence_ranges(
+    state_job_dir: Path, patched_ks_persistence: KnowledgeState
+) -> None:
     _write_pdb(
         state_job_dir / "data" / "model.pdb",
         [(1, 95.0), (2, 50.0), (3, 60.0), (4, 65.0), (5, 90.0), (6, 40.0)],
     )
 
-    result = parse_alphafold_confidence("model.pdb")
+    result = await parse_alphafold_confidence("model.pdb")
     assert "Low confidence regions (<70): 2-4, 6-6" in result
+
+
+async def test_parse_alphafold_confidence_is_logged_as_a_run(
+    monkeypatch: pytest.MonkeyPatch, state_job_dir: Path, _apply_migrations_once: None
+) -> None:
+    _write_pdb(state_job_dir / "data" / "model.pdb", [(1, 95.0), (2, 50.0)])
+    async with bound_job(monkeypatch):
+        await parse_alphafold_confidence("model.pdb")
+        await parse_alphafold_confidence("absent.pdb")
+        listing = await read_knowledge_state(kind="runs")
+        details = await read_knowledge_state(ids=["R001", "R002"])
+    assert (
+        "R001 · iteration 1 · parse_alphafold_confidence · succeeded · "
+        "AlphaFold confidence of model.pdb"
+    ) in listing
+    assert "R002 · iteration 1 · parse_alphafold_confidence · failed" in listing
+    assert "Average pLDDT: 72.5" in details
+    assert "File not found: absent.pdb" in details
 
 
 # ----- Full-call subprocess + real-DB tests, gated on Phenix install -----
