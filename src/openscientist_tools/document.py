@@ -12,7 +12,7 @@ from openscientist_tools.state import STATE
 
 @mcp.tool()
 def read_document(file_path: str) -> str:
-    """Read text content from a PDF, Word, or Excel document.
+    """Read text content from a PDF, Word (.docx) or Excel (.xlsx) document, or a text file.
 
     Only regular files inside the job directory are readable. Absolute
     paths must stay inside it and relative paths resolve to

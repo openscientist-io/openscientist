@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_TITLE_LENGTH = 100
 _MIN_TITLE_LENGTH = 3
+_STATUS_MAX_CHARS = 80
 
 
 def _validate_title(title: str) -> str | None:
@@ -31,15 +32,18 @@ async def set_status(message: str) -> str:
     """Update the agent's current status message (shown in the UI).
 
     Args:
-        message: Status message (max 80 characters, e.g., 'Running PCA on expression data')
+        message: Status message (max 80 characters, longer ones are cut, e.g.,
+            'Running PCA on expression data')
 
     Returns:
-        Confirmation
+        Confirmation, saying when the message was cut
     """
-    trimmed = message[:80]
+    trimmed = message[:_STATUS_MAX_CHARS]
     ks = await KnowledgeState.load_from_database(STATE.job_id)
     ks.set_agent_status(trimmed)
     await ks.save_to_database(STATE.job_id)
+    if len(message) > _STATUS_MAX_CHARS:
+        return f"✅ Status updated, cut to {_STATUS_MAX_CHARS} characters: {trimmed}"
     return f"✅ Status updated: {trimmed}"
 
 

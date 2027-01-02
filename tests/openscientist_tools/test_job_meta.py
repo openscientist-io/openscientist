@@ -81,13 +81,13 @@ async def test_set_status_updates_ks_and_returns_message(
     assert patched_ks_persistence.data["agent_status"] == "Running PCA on expression data"
 
 
-async def test_set_status_truncates_at_80_chars(
+async def test_set_status_says_it_cut_a_message_at_80_chars(
     patched_ks_persistence: KnowledgeState,
 ) -> None:
     long_message = "x" * 150
     result = await set_status(long_message)
     trimmed = "x" * 80
-    assert result == f"✅ Status updated: {trimmed}"
+    assert result == f"✅ Status updated, cut to 80 characters: {trimmed}"
     assert patched_ks_persistence.data["agent_status"] == trimmed
 
 
