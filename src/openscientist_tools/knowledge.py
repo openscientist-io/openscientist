@@ -163,6 +163,7 @@ async def update_hypothesis(
     Args:
         hypothesis_id: Hypothesis ID (e.g., 'H001')
         status: New status - must be one of:
+                - "pending" - not yet tested
                 - "testing" - currently being tested
                 - "supported" - evidence supports the hypothesis
                 - "partially_supported" - evidence supports part of the hypothesis

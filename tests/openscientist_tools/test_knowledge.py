@@ -225,6 +225,16 @@ def test_job_doc_teaches_only_what_update_hypothesis_accepts() -> None:
     assert arguments <= parameters.keys()
 
 
+def test_update_hypothesis_statuses_are_listed_in_full_in_the_tool_words() -> None:
+    doc = generate_job_claude_md(use_hypotheses=True)
+    entry = doc.split("**update_hypothesis**", 1)[1].split("\n**", 1)[0]
+    (status_line,) = (line for line in entry.splitlines() if line.startswith("- `status`"))
+    assert set(re.findall(r'`"(\w+)"`', status_line)) == set(HYPOTHESIS_STATUSES)
+    described = re.findall(r'^\s*- "(\w+)"', update_hypothesis.__doc__ or "", flags=re.MULTILINE)
+    assert set(described) == set(HYPOTHESIS_STATUSES)
+    assert "refuted" not in doc
+
+
 @pytest.mark.parametrize("status", ["partially_supported", "inconclusive"])
 async def test_update_hypothesis_records_a_tested_outcome(
     monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None, status: str

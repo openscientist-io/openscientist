@@ -277,7 +277,7 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 - `language="r"`: Runs R in a fresh process. Python stays the default. Choose R for mixed models (`lme4`, `lmerTest`, `glmmTMB`, `emmeans`), survival curves (`survival`, `survminer`), meta-analysis and forest plots (`metafor`), multiple imputation (`mice`), permutation tests (`coin`), differential expression (`DESeq2`, `limma`, `edgeR`), and `ggplot2` figures. No other packages can be installed.
   - `data` is a tibble of the PRIMARY data file (CSV, TSV, TXT, Excel, Parquet or JSON), otherwise `NULL`. `data_files[[i]]$path` is the path of each uploaded file. Read a Parquet file with the predefined `read_parquet(path)`. R does not read `.h5ad` or Feather here, so use Python for those.
   - A `ggplot` printed at top level, or any base R plot, is saved and embedded in the report automatically, so do not call `ggsave()` or `png()`. Set its size in inches with `options(repr.plot.width = 7, repr.plot.height = 5)`. Name no colours for groups, so the default ones apply, which match the Python figures. For a mean with its 95% confidence interval use `stat_summary(fun.data = ggpubr::mean_ci)`, since `mean_cl_normal` and `mean_cl_boot` need a package that is not installed.
-- `language="rust"`: Compiles and runs Rust via `rustc`. Use for performance-critical computation.
+- `language="rust"`: Compiles and runs Rust with `cargo run`. Use for performance-critical computation.
 - `language="sparql"`: Runs a SPARQL SELECT query. Include `# ENDPOINT: <url>` in the query.
 - Always set `description` to explain what you're investigating; it appears alongside saved plots.
 - `replaces`: File name of a flawed figure this run redraws. It is deleted once the new one is saved.
@@ -317,7 +317,7 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
 **update_hypothesis** - Record test results for a hypothesis
 
 - `hypothesis_id`: ID returned by `add_hypothesis` (e.g., `"H001"`)
-- `status`: `"testing"`, `"supported"`, `"partially_supported"`, `"rejected"`, or `"inconclusive"`
+- `status`: `"pending"`, `"testing"`, `"supported"`, `"partially_supported"`, `"rejected"`, or `"inconclusive"`
 - `result_summary`: Brief description of the test result
 - `p_value`: Statistical p-value as text (e.g., `"p=0.003"`)
 - `effect_size`: Effect size as text (e.g., `"Cohen's d=0.8"`)
@@ -527,7 +527,7 @@ types you may encounter (genomics, metabolomics, data-science, etc.).
 
 ❌ **DON'T:**
 
-- Repeat hypotheses that were already refuted
+- Repeat hypotheses that were already rejected
 - Cherry-pick results or p-hack
 - Ignore negative findings
 - Make claims without statistical evidence
@@ -561,7 +561,7 @@ Write the report to `./final_report.md` (a relative path, do NOT use absolute pa
 
 1. Summary (answer to the research question)
 2. Key findings (with statistical evidence)
-3. Supported and refuted hypotheses
+3. Supported and rejected hypotheses
 4. Limitations and future directions
 
 Then call `set_consensus_answer` with a 1–3 sentence direct answer.
