@@ -324,6 +324,7 @@ async def _add_catalog_version(
         dataset, version = await _new_dataset(session, entry["slug"], text, measure, admin_id)
     else:
         version = await _next_version(session, dataset.id, measure, admin_id)
+    dataset.kind = entry["kind"]
     return CatalogRegistration(version.id, dataset.name, version.number, added=True)
 
 
@@ -813,6 +814,7 @@ class JobDatasetRow:
 
     slug: str
     name: str
+    kind: str | None
     version: int
     latest: int
 
@@ -829,7 +831,7 @@ async def job_dataset_rows(
         .scalar_subquery()
     )
     listed = (
-        select(Dataset.slug, Dataset.name, DatasetVersion.number, latest)
+        select(Dataset.slug, Dataset.name, Dataset.kind, DatasetVersion.number, latest)
         .join(DatasetVersion, DatasetVersion.dataset_id == Dataset.id)
         .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
         .where(JobDataset.job_id == job_id)

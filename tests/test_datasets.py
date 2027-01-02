@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, insert, select, text
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -209,6 +209,26 @@ async def test_a_job_page_names_the_version_only_when_a_newer_one_exists(
             f"Version 1, read-only at /datasets/{atlas_slug}",
         ),
         cohort_slug: ("Mouse liver atlas", f"Version 1, read-only at /datasets/{cohort_slug}"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_job_page_shows_each_dataset_with_the_icon_of_its_kind(people: _People) -> None:
+    slugs = {kind: _unique(kind or "upload") for kind in ("genome", "ontology", "files", None)}
+    for kind, slug in slugs.items():
+        dataset = await _register(people, slug, _unique(f"{slug}-v1"))
+        async with get_admin_session() as session:
+            await session.execute(update(Dataset).where(Dataset.id == dataset).values(kind=kind))
+            await grant_dataset(session, dataset, people.alice, people.admin)
+    job = await _job_of(people.alice)
+
+    page = await load_job_dataset_page(str(job), str(people.alice), "", 0, 10)
+    icons = {row["slug"]: row["icon"] for row in page.rows}
+    assert icons == {
+        slugs["genome"]: "sym_o_genetics",
+        slugs["ontology"]: "account_tree",
+        slugs["files"]: "table_chart",
+        slugs[None]: "dataset",
     }
 
 

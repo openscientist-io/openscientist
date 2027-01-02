@@ -46,6 +46,7 @@ class CatalogListing(TypedDict):
     release: str
     licence: str
     source_url: str
+    kind: str
     download_bytes: int
     disk_bytes: int
     state: str
@@ -101,6 +102,7 @@ def listing(
         "release": entry.release,
         "licence": entry.licence,
         "source_url": entry.source_url,
+        "kind": entry.kind.value,
         "download_bytes": entry.download_bytes,
         "disk_bytes": entry.disk_bytes,
         "state": state,
