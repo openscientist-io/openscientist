@@ -24,7 +24,9 @@ def _ks() -> KnowledgeState:
 
 
 def test_the_initial_prompt_namespaces_our_instructions() -> None:
-    prompt = build_initial_prompt(_QUESTION, 10, ["d.csv"], _ks(), tool_prefix=_PREFIX)
+    prompt = build_initial_prompt(
+        _QUESTION, 10, ["d.csv"], _ks(), tool_prefix=_PREFIX, use_hypotheses=False
+    )
     assert f"`{_PREFIX}search_pubmed`" in prompt
     assert f"`{_PREFIX}save_iteration_summary`" in prompt
 
@@ -32,7 +34,9 @@ def test_the_initial_prompt_namespaces_our_instructions() -> None:
 def test_the_initial_prompt_leaves_the_research_question_alone() -> None:
     """The question is the scientist's text. Rewriting a tool name inside it
     puts a question to the model that nobody asked."""
-    prompt = build_initial_prompt(_QUESTION, 10, ["d.csv"], _ks(), tool_prefix=_PREFIX)
+    prompt = build_initial_prompt(
+        _QUESTION, 10, ["d.csv"], _ks(), tool_prefix=_PREFIX, use_hypotheses=False
+    )
     assert _QUESTION in prompt
 
 
@@ -73,7 +77,9 @@ def test_the_consensus_prompt_namespaces_only_its_own_instruction() -> None:
 
 def test_an_empty_prefix_changes_nothing() -> None:
     """Claude and codex call the tools bare."""
-    prompt = build_initial_prompt(_QUESTION, 10, ["d.csv"], _ks(), tool_prefix="")
+    prompt = build_initial_prompt(
+        _QUESTION, 10, ["d.csv"], _ks(), tool_prefix="", use_hypotheses=False
+    )
     assert "`execute_code`" in prompt
     assert _PREFIX not in prompt
 

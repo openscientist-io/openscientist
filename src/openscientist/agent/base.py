@@ -384,6 +384,7 @@ class AbstractAgent[P: Provider](abc.ABC):
             "OPENSCIENTIST_JOB_ID": job_dir.name,
             "OPENSCIENTIST_JOB_DIR": str(job_dir),
             "OPENSCIENTIST_USE_HYPOTHESES": "1" if config.use_hypotheses else "0",
+            "OPENSCIENTIST_CHAT": "1" if config.chat else "0",
         }
         if config.data_file is not None:
             env["OPENSCIENTIST_DATA_FILE"] = str(config.data_file)

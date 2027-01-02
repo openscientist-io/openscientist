@@ -12,6 +12,11 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
 
+from openscientist.agent.base import AgentConfig
+from openscientist.agent.claude_code_agent import ClaudeCodeAgent
+from openscientist.prompts.contract import contract_tools
+from tests.helpers import StubClaudeProvider
+
 
 async def test_ping_listed_and_returns_state_bound_job_id(
     tmp_path: Path,
@@ -31,6 +36,28 @@ async def test_ping_listed_and_returns_state_bound_job_id(
             (block,) = result.content
             assert isinstance(block, TextContent)
             assert block.text == "pong: world from job test-job-001"
+
+
+@pytest.mark.parametrize("chat", [False, True])
+async def test_only_a_discovery_session_loads_the_contract_tools_up_front(
+    tmp_path: Path,
+    server_env: Callable[..., dict[str, str]],
+    server_params: Callable[[dict[str, str]], StdioServerParameters],
+    chat: bool,
+) -> None:
+    agent = ClaudeCodeAgent(
+        AgentConfig(job_dir=tmp_path, chat=chat, use_hypotheses=True), StubClaudeProvider()
+    )
+    env = server_env(tmp_path, **agent._job_env_overlay(tmp_path))
+    async with stdio_client(server_params(env)) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = (await session.list_tools()).tools
+    always_loaded = {
+        tool.name for tool in tools if (tool.meta or {}).get("anthropic/alwaysLoad") is True
+    }
+    assert always_loaded == (set() if chat else set(contract_tools(use_hypotheses=True)))
+    assert "find_drawings" in {tool.name for tool in tools}
 
 
 def test_missing_required_env_var_fails(
