@@ -155,9 +155,13 @@ def _show_datasets_as_grid(table: ui.table) -> None:
     table.add_slot("item", _DATASET_ITEM_SLOT)
 
 
+_DATASET_PREVIEW = 6
+
+
 async def render_job_datasets(load: PageLoader) -> None:
-    """The dataset versions ``load`` pages through by name, each linking to its
-    dataset's page, nothing at all while there are none."""
+    """The first dataset versions ``load`` pages through by name, with a Show
+    more for the others, each linking to its dataset's page, nothing at all
+    while there are none."""
     table = PagedTable(
         load,
         columns=[{"name": "name", "label": "Name", "field": "name", "align": "left"}],
@@ -167,6 +171,7 @@ async def render_job_datasets(load: PageLoader) -> None:
         error_message="Failed to load the job's datasets",
         marker="job-datasets",
         setup=_show_datasets_as_grid,
+        preview=_DATASET_PREVIEW,
     )
     await table.reload()
 
