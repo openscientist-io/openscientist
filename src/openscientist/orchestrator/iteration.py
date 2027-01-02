@@ -402,6 +402,7 @@ def build_report_retry_prompt(
     description: str | None = None,
     file_write_tool: str = "Write",
     context_window_tokens: int,
+    report_rules: str | None = None,
     ended_early: bool = False,
     tool_prefix: str = "",
 ) -> str:
@@ -442,6 +443,7 @@ The full task is restated below so nothing is missing. Follow it exactly.
         description=description,
         file_write_tool=file_write_tool,
         context_window_tokens=context_window_tokens,
+        report_rules=report_rules,
         ended_early=ended_early,
         tool_prefix=tool_prefix,
     )

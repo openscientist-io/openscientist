@@ -1861,6 +1861,24 @@ class TestRunReportTurnIntegration:
         assert skill.description not in ex.prompts[0]
 
     @pytest.mark.asyncio
+    async def test_report_retry_keeps_the_report_rules(self, tmp_path: Path):
+        from openscientist.agent.base import AbstractAgent
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.report import _run_report_turn
+
+        skill = self._shipped_report_rules()
+        writer = SimpleNamespace(prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""))
+        AbstractAgent._write_skill(writer, tmp_path / ".omp/skills", skill)  # type: ignore[arg-type]
+
+        ex = self._executor(tmp_path, {2})
+        ex.skills_subdir = ".omp/skills"
+        _, ok = await _run_report_turn(ex, tmp_path, "Q?", KnowledgeState("j", "Q?", 3), None)  # type: ignore[arg-type]
+
+        assert ok is True
+        assert ex.prompts[1].startswith("Your previous turn did NOT produce the report.")
+        assert ex.prompts[1].rstrip().endswith(skill.content)
+
+    @pytest.mark.asyncio
     async def test_job_without_report_rules_skill_keeps_the_prompt(self, tmp_path: Path):
         from openscientist.knowledge_state import KnowledgeState
         from openscientist.orchestrator.iteration import build_report_prompt

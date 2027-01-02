@@ -268,6 +268,7 @@ async def _run_report_turn(
                 description=description,
                 file_write_tool=file_write_tool,
                 context_window_tokens=budget_tokens,
+                report_rules=report_rules,
                 ended_early=ended_early,
                 tool_prefix=tool_prefix,
             ),
