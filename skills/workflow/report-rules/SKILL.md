@@ -11,6 +11,12 @@ These rules take precedence over the report structure listed above.
 **If this run analysed no data** (no dataset was uploaded or obtained, and the work was literature and reasoning
 only), leave the verdict block out, ignore the rest of these rules, and follow the report structure listed above.
 
+**If the report structure above lists the items the question asks for**, open the report with those sections in
+the order listed, and let the title name what they deliver. The section of an item marked as a test opens with the
+verdict block below, filled in for that item alone, and what follows from its verdict holds inside that section,
+never in the title. The section of any other item gives its answer with no verdict block. In every section, a
+statistical claim is supported only as rule 2 below says, and any other is marked "Exploratory" where it appears.
+
 Otherwise the report must open, directly under the title, with this block, filled in from the knowledge outline.
 Fill it in before you choose the title.
 

@@ -9,15 +9,19 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
 from sqlalchemy import delete, select
 
 from openscientist.database import async_session_local
+from openscientist.database.models.analysis_log import AnalysisLog
 from openscientist.database.models.job import Job
 from openscientist.knowledge_state import KnowledgeState
+from openscientist.requested_items import RequestedItem
 from openscientist_tools.job_meta import (
+    record_requested_items,
     save_iteration_summary,
     set_consensus_answer,
     set_job_title,
@@ -259,3 +263,88 @@ async def test_set_consensus_answer_via_subprocess(
 
         reloaded = await KnowledgeState.load_from_database(str(job_id))
         assert reloaded.data["consensus_answer"] == "The answer is carnosine."
+
+
+async def test_record_requested_items_via_subprocess_records_them_once(
+    tmp_path: Path,
+    server_env: Callable[..., dict[str, str]],
+    server_params: Callable[[dict[str, str]], StdioServerParameters],
+    test_database_url: str,
+    _apply_migrations_once: None,
+) -> None:
+    job_id = uuid4()
+    asked = [
+        {"kind": "deliverable", "label": "a disease picked from MONDO by SPARQL"},
+        {"kind": "test", "label": "whether the segment is lamina-bound"},
+    ]
+    async with _spawned_for_job(
+        server_env, server_params, tmp_path, test_database_url, job_id
+    ) as mcp:
+        first = await mcp.call_tool("record_requested_items", {"items": asked})
+        second = await mcp.call_tool(
+            "record_requested_items",
+            {"items": [{"kind": "deliverable", "label": "whether the segment is lamina-bound"}]},
+        )
+
+        assert _text(first).startswith("✅")
+        assert _text(second).startswith("❌")
+        reloaded = await KnowledgeState.load_from_database(str(job_id))
+        assert [(item.kind, item.label) for item in reloaded.requested_items()] == [
+            (entry["kind"], entry["label"]) for entry in asked
+        ]
+
+
+@pytest_asyncio.fixture
+async def _job_row(
+    _apply_migrations_once: None, monkeypatch: pytest.MonkeyPatch
+) -> AsyncGenerator[UUID, None]:
+    job_id = uuid4()
+    async with async_session_local() as setup:
+        setup.add(
+            Job(
+                id=job_id,
+                research_question="Draw the segment",
+                llm_provider="mock",
+                llm_config={"model": "mock-model-v1"},
+                status="running",
+            )
+        )
+        await setup.commit()
+    monkeypatch.setattr(STATE, "job_id", str(job_id))
+    try:
+        yield job_id
+    finally:
+        async with async_session_local() as cleanup:
+            await cleanup.execute(delete(Job).where(Job.id == job_id))
+            await cleanup.commit()
+
+
+async def test_record_requested_items_is_refused_once_the_agent_has_acted(_job_row: UUID) -> None:
+    async with async_session_local() as session:
+        session.add(
+            AnalysisLog(
+                job_id=_job_row,
+                iteration=1,
+                step_number=1,
+                action_type="execute_code",
+                description="Loaded the data",
+                success=True,
+            )
+        )
+        await session.commit()
+
+    result = await record_requested_items(
+        [RequestedItem(kind="deliverable", label="the segment drawn colour coded")]
+    )
+
+    assert result.startswith("❌")
+    reloaded = await KnowledgeState.load_from_database(str(_job_row))
+    assert reloaded.requested_items() == ()
+
+
+async def test_record_requested_items_refuses_an_empty_list(_job_row: UUID) -> None:
+    result = await record_requested_items([])
+
+    assert result.startswith("❌")
+    reloaded = await KnowledgeState.load_from_database(str(_job_row))
+    assert reloaded.requested_items() == ()

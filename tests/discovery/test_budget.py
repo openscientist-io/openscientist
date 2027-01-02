@@ -68,7 +68,7 @@ def _executor(run: DiscoveryRun, growing: bool = False) -> MagicMock:
     executor.model_profile = SimpleNamespace(context_window_tokens=131_072)
 
     async def run_iteration(prompt: str, reset_session: bool = False) -> IterationResult:
-        if growing:
+        if growing and not prompt.startswith(_REQUEST_OPENING):
             await _proxy_row(run, input_tokens=100_000, output_tokens=50_000, cost=1.0)
         return IterationResult(
             outcome=TurnOutcome.COMPLETED, output="done", tool_calls=1, transcript=[]
@@ -76,6 +76,21 @@ def _executor(run: DiscoveryRun, growing: bool = False) -> MagicMock:
 
     executor.run_iteration = AsyncMock(side_effect=run_iteration)
     return executor
+
+
+_REQUEST_OPENING = "Before the investigation starts"
+_RECORDED = IterationResult(
+    outcome=TurnOutcome.COMPLETED, output="recorded", tool_calls=1, transcript=[]
+)
+
+
+def _iterations(executor: MagicMock) -> int:
+    """The iteration turns the fake ran, leaving out the turn that records what
+    the question asks for."""
+    return sum(
+        not call.args[0].startswith(_REQUEST_OPENING)
+        for call in executor.run_iteration.await_args_list
+    )
 
 
 async def _proxy_row(
@@ -206,7 +221,7 @@ class TestDiscoveryBudgetGate:
         executor = _executor(run)
         result = await _run_discovery(run, executor)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 2  # both iterations
+        assert _iterations(executor) == 2  # both iterations
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] is None
@@ -219,7 +234,7 @@ class TestDiscoveryBudgetGate:
         executor = _executor(run)
         result = await _run_discovery(run, executor)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 0  # the check runs before any iteration
+        assert _iterations(executor) == 0  # the check runs before any iteration
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] is not None
@@ -235,7 +250,7 @@ class TestDiscoveryBudgetGate:
             executor = _executor(run, growing=True)
             result = await _run_discovery(run, executor)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 1
+        assert _iterations(executor) == 1
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] is not None
@@ -249,7 +264,7 @@ class TestDiscoveryBudgetGate:
             executor = _executor(run, growing=True)
             result = await _run_discovery(run, executor)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 1
+        assert _iterations(executor) == 1
         row = await _row(run)
         assert row["stop_note"] is not None
         assert row["stop_note"] == "The project reached its 24-hour cost limit."
@@ -269,7 +284,7 @@ class TestDiscoveryBudgetGate:
             await _set_status(run, "running")
             result = await asyncio.wait_for(task, timeout=60.0)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 1  # iteration 1
+        assert _iterations(executor) == 1  # iteration 1
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] is not None
@@ -294,7 +309,7 @@ class TestDiscoveryBudgetGate:
         executor = _executor(run)
         result = await _run_discovery(run, executor)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 0  # no iteration ran
+        assert _iterations(executor) == 0  # no iteration ran
         row = await _row(run)
         assert row["status"] == "completed"
         assert row["stop_note"] is not None
@@ -313,7 +328,7 @@ class TestDiscoveryBudgetGate:
         started = time.monotonic()
         result = await _run_discovery(run, executor)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 0  # no iteration ran
+        assert _iterations(executor) == 0  # no iteration ran
         assert time.monotonic() - started < 10.0  # not after the two-minute window
         row = await _row(run)
         assert row["status"] == "completed"
@@ -329,6 +344,8 @@ class TestDiscoveryBudgetGate:
         executor = _executor(run)
 
         async def refused_turn(prompt: str, reset_session: bool = False) -> IterationResult:
+            if prompt.startswith(_REQUEST_OPENING):
+                return _RECORDED
             await _proxy_row(run, input_tokens=100_000, output_tokens=50_000, cost=1.0)
             return IterationResult(
                 outcome=TurnOutcome.FAILED,
@@ -341,9 +358,33 @@ class TestDiscoveryBudgetGate:
         executor.run_iteration = AsyncMock(side_effect=refused_turn)
         result = await _run_discovery(run, executor)
         assert result["status"] == "completed"
-        assert executor.run_iteration.await_count == 1
+        assert _iterations(executor) == 1
         row = await _row(run)
         assert row["status"] == "completed"
+        assert row["stop_note"] == ("Job cost limit of $0.50 reached: the job has spent $1.00.")
+
+    async def test_a_refused_request_turn_stops_the_run_before_iteration_1(
+        self, run: DiscoveryRun, ask_via_broker: None, admin_settings_reader: None
+    ) -> None:
+        await set_admin_settings_row(run.engine, max_job_cost_usd=0.5)
+        executor = _executor(run)
+
+        async def refused_request(prompt: str, reset_session: bool = False) -> IterationResult:
+            assert prompt.startswith(_REQUEST_OPENING), "no iteration may follow the refusal"
+            await _proxy_row(run, input_tokens=100_000, output_tokens=50_000, cost=1.0)
+            return IterationResult(
+                outcome=TurnOutcome.FAILED,
+                output="",
+                tool_calls=1,
+                transcript=[],
+                error="API Error: 400 Job cost limit of $0.50 reached",
+            )
+
+        executor.run_iteration = AsyncMock(side_effect=refused_request)
+        result = await _run_discovery(run, executor)
+        assert result["status"] == "completed"
+        assert _iterations(executor) == 0
+        row = await _row(run)
         assert row["stop_note"] == ("Job cost limit of $0.50 reached: the job has spent $1.00.")
 
     async def test_a_job_stopped_by_its_cost_limit_writes_its_report_past_agent_plot_metadata(
@@ -373,6 +414,8 @@ class TestDiscoveryBudgetGate:
                 return IterationResult(
                     outcome=TurnOutcome.COMPLETED, output="done", tool_calls=0, transcript=[]
                 )
+            if prompt.startswith(_REQUEST_OPENING):
+                return _RECORDED
             await _proxy_row(run, input_tokens=100_000, output_tokens=50_000, cost=1.0)
             return IterationResult(
                 outcome=TurnOutcome.FAILED,
@@ -528,7 +571,7 @@ class TestDiscoveryBudgetGate:
         ):
             result = await run_discovery_async(run.job_dir)
         assert result["status"] == "cancelled"
-        assert executor.run_iteration.await_count == 0  # no iteration ran
+        assert _iterations(executor) == 0  # no iteration ran
         row = await _row(run)
         assert row["status"] == "cancelled"
         assert row["stop_note"] is None

@@ -16,12 +16,17 @@ from uuid import uuid4
 
 import pytest
 
-from openscientist.agent.base import TurnOutcome
+from openscientist.agent.base import IterationResult, TurnOutcome
 from openscientist.orchestrator import (
     get_version_metadata,
     increment_ks_iteration,
 )
 from openscientist.settings import clear_settings_cache
+
+# The turn before iteration 1 that records what the question asks for.
+_REQUEST_TURN = IterationResult(
+    outcome=TurnOutcome.COMPLETED, output="recorded", tool_calls=1, transcript=[]
+)
 
 # ─── get_version_metadata ─────────────────────────────────────────────
 
@@ -281,6 +286,7 @@ class TestDiscoveryCancellationAndFailure:
         mock_executor.warm_model_profile = AsyncMock()
         mock_executor.run_iteration = AsyncMock(
             side_effect=[
+                _REQUEST_TURN,
                 IterationResult(
                     outcome=TurnOutcome.COMPLETED,
                     output="iteration 1 complete",
@@ -333,7 +339,7 @@ class TestDiscoveryCancellationAndFailure:
             result = await run_discovery_async(job_dir)
 
         assert result["status"] == "cancelled"
-        assert mock_executor.run_iteration.await_count == 1
+        assert mock_executor.run_iteration.await_count == 2
         mock_report_phase.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -364,6 +370,7 @@ class TestDiscoveryCancellationAndFailure:
         mock_executor.warm_model_profile = AsyncMock()
         mock_executor.run_iteration = AsyncMock(
             side_effect=[
+                _REQUEST_TURN,
                 IterationResult(
                     outcome=TurnOutcome.COMPLETED,
                     output="iteration 1 complete",
@@ -606,7 +613,7 @@ class TestDiscoveryCompletion:
             IterationResult(
                 outcome=TurnOutcome.COMPLETED, output="iteration done", tool_calls=0, transcript=[]
             )
-            for _ in range(3)
+            for _ in range(4)
         ]
 
         with (
@@ -652,7 +659,7 @@ class TestDiscoveryCompletion:
 
         # Every iteration ran, the persisted iteration counter advanced, and the
         # result the caller sees carries the knowledge state's own progress.
-        assert mock_executor.return_value.run_iteration.await_count == 3
+        assert mock_executor.return_value.run_iteration.await_count == 4
         assert mock_increment.await_count == 2
         assert result == {
             "job_id": job_id,
@@ -1057,6 +1064,97 @@ class TestBuildReportPrompt:
         assert "findings confirmed" not in ruled
         assert "synthesize findings into a coherent" not in ruled
         assert "only if the verdict below is" in ruled
+
+    _SEGMENT_QUESTION = (
+        "Pick a disease from MONDO by SPARQL, read its genomic segment from hg38, draw it "
+        "colour coded by nucleotide and say where the segment sits in the nucleus."
+    )
+    _SEGMENT_ITEMS = (
+        "a disease picked from MONDO by SPARQL",
+        "its genomic segment read from hg38",
+        "the segment drawn colour coded by nucleotide",
+        "where the segment sits in the nucleus",
+    )
+
+    @staticmethod
+    def _structure(prompt: str) -> str:
+        return prompt[prompt.index("2. **Report structure:**") : prompt.index("3. **Formatting:**")]
+
+    def test_a_request_to_test_keeps_the_verdict_prompt(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "Do the groups differ?", 10)
+        ks.add_finding("No feature passes correction", "0 of 100")
+        rules = "## Verdict first\n\nState the verdict before the title."
+        unrecorded = build_report_prompt(
+            "Do the groups differ?", ks, context_window_tokens=131072, report_rules=rules
+        )
+
+        ks.data["config"]["requested_items"] = [
+            {"kind": "test", "label": "whether the groups differ"}
+        ]
+        recorded = build_report_prompt(
+            "Do the groups differ?", ks, context_window_tokens=131072, report_rules=rules
+        )
+
+        assert recorded == unrecorded
+
+    def test_a_request_for_deliverables_opens_with_them_in_the_order_asked(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", self._SEGMENT_QUESTION, 10)
+        ks.add_finding("The segment is speckle-proximal in erythroid cells", "p = 0.0167")
+        ks.data["config"]["requested_items"] = [
+            {"kind": "deliverable", "label": label} for label in self._SEGMENT_ITEMS
+        ]
+        rules = "## Verdict first\n\nState the verdict before the title."
+
+        prompt = build_report_prompt(
+            self._SEGMENT_QUESTION, ks, context_window_tokens=131072, report_rules=rules
+        )
+        structure = self._structure(prompt)
+
+        first_section = structure.splitlines()[1]
+        assert "in this order" in first_section
+        positions = [structure.index(label) for label in self._SEGMENT_ITEMS]
+        assert positions == sorted(positions)
+        assert "**Summary**" not in structure
+        assert "Mechanistic Model" not in structure
+        assert "verdict" not in structure.lower()
+        # The rules still govern every statistical claim the report makes.
+        assert prompt.rstrip().endswith("State the verdict before the title.")
+        assert "1 findings recorded" in prompt
+
+    def test_a_test_among_deliverables_carries_its_verdict_in_its_own_section(self):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_report_prompt
+
+        ks = KnowledgeState("j1", "Draw the segment and test whether it is lamina-bound.", 10)
+        ks.data["config"]["requested_items"] = [
+            {"kind": "deliverable", "label": "the segment drawn colour coded"},
+            {"kind": "test", "label": "whether the segment is lamina-bound"},
+        ]
+        rules = "## Verdict first\n\nState the verdict before the title."
+
+        prompt = build_report_prompt(
+            "Draw the segment and test whether it is lamina-bound.",
+            ks,
+            context_window_tokens=131072,
+            report_rules=rules,
+        )
+        structure = self._structure(prompt)
+
+        drawing, test = (
+            next(line for line in structure.splitlines() if label in line)
+            for label in ("the segment drawn colour coded", "whether the segment is lamina-bound")
+        )
+        assert structure.index(drawing) < structure.index(test)
+        assert "verdict" not in drawing.lower()
+        assert "verdict block opens this section" in test
+        assert "only if the verdict of a test above is" in structure
+        assert "**Summary**" not in structure
 
     def test_uses_concise_outline(self):
         from openscientist.knowledge_state import KnowledgeState

@@ -211,6 +211,12 @@ class Job(UUIDv7Mixin, Base):
         comment="Consensus answer to the research question if one was reached",
     )
 
+    requested_items: Mapped[list[dict[str, str]] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="What the research question asks for, in order, each a deliverable or a test",
+    )
+
     # Relationships
     owner: Mapped["User | None"] = relationship(back_populates="jobs")
 

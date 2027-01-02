@@ -23,6 +23,7 @@ from openscientist.job.status import status_update_statement
 from openscientist.job.types import FailedPhase
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.prompts.common import WRITING_STYLE, namespace_tool_mentions
+from openscientist.requested_items import RequestedItem
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +212,9 @@ def build_report_prompt(
 
     Args:
         research_question: The research question that drives the agent.
-        ks: KnowledgeState for the job, providing the report outline.
+        ks: KnowledgeState for the job, providing the report outline and the
+            items the question asks for. A request with a deliverable among
+            them opens the report with each item in the order asked.
         job_dir: Absolute path to the job directory.  When provided the prompt
             tells the agent the exact file path to write (the write tool
             requires an absolute path).
@@ -284,6 +287,16 @@ def build_report_prompt(
         mechanism_section = """- **Mechanistic Model/Interpretation**: only if the verdict below is
      SIGNAL DETECTED, and built only from supported claims"""
         rules_section = f"\n\n---\n\n{report_rules.strip()}\n"
+    requested = ks.requested_items()
+    if any(item.kind == "deliverable" for item in requested):
+        opening_sections = _requested_sections(
+            requested, mechanism_section, ruled=report_rules is not None
+        )
+    else:
+        opening_sections = f"""- **Summary** (2-3 paragraphs): the main results for busy readers
+   - **Key Findings**: each finding with its statistical evidence, expanded into
+     full prose paragraphs (not just bullet points from the knowledge state)
+   {mechanism_section}"""
 
     return f"""{opening}
 
@@ -319,10 +332,7 @@ and iteration summaries.
    a multi-iteration investigation.  Every section must contain its actual content.
 
 2. **Report structure:**
-   - **Summary** (2-3 paragraphs): the main results for busy readers
-   - **Key Findings**: each finding with its statistical evidence, expanded into
-     full prose paragraphs (not just bullet points from the knowledge state)
-   {mechanism_section}
+   {opening_sections}
    - **Evidence Base**: the literature behind the findings, with PMID links and how
      each paper supports or challenges your findings
    - **Limitations and Knowledge Gaps**{limitations}
@@ -371,6 +381,59 @@ and iteration summaries.
 It must be a complete, self-contained document, not a summary or index. Writing this
 report is the only task for this step. The consensus answer comes as a separate step.
 {rules_section}"""
+
+
+def _requested_sections(
+    requested: tuple[RequestedItem, ...], mechanism_section: str, *, ruled: bool
+) -> str:
+    """The report sections that open with each requested item in the order asked.
+
+    Under the report rules a test carries its own verdict block, and the
+    mechanism stays only while some test can reach SIGNAL DETECTED.
+    """
+    test_note = " (a test, its verdict block opens this section)" if ruled else " (a test)"
+    items = "\n".join(
+        f"     {number}. {item.label}{test_note if item.kind == 'test' else ''}"
+        for number, item in enumerate(requested, start=1)
+    )
+    sections = f"""- One section for each item the question asks for, opening the report in this order.
+     Head each section with its item, give the item's answer first, and embed the figure
+     that shows it:
+{items}
+   - **Further Findings**: each recorded finding no item above covers, with its
+     statistical evidence"""
+    if not ruled:
+        return f"{sections}\n   {mechanism_section}"
+    if any(item.kind == "test" for item in requested):
+        return f"""{sections}
+   - **Mechanistic Model/Interpretation**: only if the verdict of a test above is
+     SIGNAL DETECTED, and built only from supported claims"""
+    return sections
+
+
+def build_request_prompt(
+    research_question: str, *, description: str | None, tool_prefix: str
+) -> str:
+    """Prompt for the turn before iteration 1 that records what the question asks for.
+
+    It sees the question and the job context alone, so the record cannot
+    follow from any result.
+    """
+    instruction = namespace_tool_mentions(
+        """Call the `record_requested_items` tool once with every item the question asks for, in
+the order the question asks for them. An item is a `test` when it asks whether a claim
+holds or how two or more things compare, and a `deliverable` when it asks for something
+to be produced, such as a figure, a lookup, a sequence or a description. Name each item
+in the question's own words. Calling that tool is the only action for this step.""",
+        tool_prefix,
+    )
+    return f"""Before the investigation starts, record what this research question asks for.
+Use only the question and the job context below, and open, load or analyse no data.
+
+{research_question}
+
+{_format_job_description_section(description)}
+{instruction}"""
 
 
 def build_consensus_prompt(research_question: str, *, tool_prefix: str) -> str:

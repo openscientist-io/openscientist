@@ -360,6 +360,7 @@ def new_from_job_record(job_id: str, job: JobModel) -> KnowledgeState:
             "research_question": job.research_question,
             "max_iterations": job.max_iterations,
             "started_at": job.created_at.isoformat(),
+            "requested_items": job.requested_items,
         },
         "data_summary": job.data_summary or {},
         "iteration": job.current_iteration,

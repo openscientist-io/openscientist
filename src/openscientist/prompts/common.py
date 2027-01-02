@@ -96,6 +96,7 @@ MCP_TOOL_NAMES: tuple[str, ...] = (
     "update_knowledge_state",
     "save_iteration_summary",
     "set_consensus_answer",
+    "record_requested_items",
     "set_job_title",
     "set_status",
     "add_hypothesis",
