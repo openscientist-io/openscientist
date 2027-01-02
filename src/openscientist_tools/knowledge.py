@@ -12,12 +12,17 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from openscientist.knowledge_state import KnowledgeState
+from openscientist.knowledge_state import HYPOTHESIS_OUTCOMES, HYPOTHESIS_STATUSES, KnowledgeState
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
 
-_VALID_STATUSES = ["pending", "testing", "supported", "rejected"]
-_STATUS_EMOJI = {"testing": "🔬", "supported": "✅", "rejected": "❌"}
+_STATUS_EMOJI = {
+    "testing": "🔬",
+    "supported": "✅",
+    "partially_supported": "🟡",
+    "rejected": "❌",
+    "inconclusive": "❔",
+}
 
 
 def _finding_entry(finding: Mapping[str, object]) -> str:
@@ -160,7 +165,9 @@ async def update_hypothesis(
         status: New status - must be one of:
                 - "testing" - currently being tested
                 - "supported" - evidence supports the hypothesis
+                - "partially_supported" - evidence supports part of the hypothesis
                 - "rejected" - evidence contradicts the hypothesis
+                - "inconclusive" - the test could not decide either way
         result_summary: Brief summary of test results
         p_value: P-value from statistical test (as string, e.g., "p=0.003")
         effect_size: Effect size (e.g., "Cohen's d=0.8", "r=0.45")
@@ -169,13 +176,13 @@ async def update_hypothesis(
     Returns:
         Confirmation of update
     """
-    if status not in _VALID_STATUSES:
-        return f"❌ Invalid status '{status}'. Must be one of: {', '.join(_VALID_STATUSES)}"
+    if status not in HYPOTHESIS_STATUSES:
+        return f"❌ Invalid status '{status}'. Must be one of: {', '.join(HYPOTHESIS_STATUSES)}"
 
     ks = await KnowledgeState.load_from_database(STATE.job_id)
 
     updates: dict[str, object] = {"status": status}
-    if status in ("supported", "rejected"):
+    if status in HYPOTHESIS_OUTCOMES:
         updates["tested_at_iteration"] = ks.data["iteration"]
         updates["result"] = {
             "summary": result_summary,

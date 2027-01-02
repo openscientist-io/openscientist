@@ -14,6 +14,9 @@ from openscientist.database.session import SessionOpener
 # definitions before the file-write call is emitted. Applies only when no budget is given.
 _DEFAULT_REPORT_OUTLINE_BUDGET_CHARS = 8000
 
+HYPOTHESIS_OUTCOMES = ("supported", "partially_supported", "rejected", "inconclusive")
+HYPOTHESIS_STATUSES = ("pending", "testing", *HYPOTHESIS_OUTCOMES)
+
 
 class KnowledgeState:
     """Database-backed knowledge state for storing agent state."""
@@ -52,7 +55,7 @@ class KnowledgeState:
             "id": hypothesis_id,
             "iteration_proposed": self.data["iteration"],
             "statement": statement,
-            "status": "pending",  # pending, testing, supported, rejected
+            "status": "pending",
             "proposed_by": proposed_by,
             "tested_at_iteration": None,
             "test_code": None,
@@ -323,13 +326,13 @@ class KnowledgeState:
         ]
 
         all_hyps = self.data["hypotheses"]
-        supported = [h for h in all_hyps if h["status"] == "supported"]
-        rejected = [h for h in all_hyps if h["status"] == "rejected"]
+        outcomes = ", ".join(
+            f"{sum(h['status'] == status for h in all_hyps)} {status.replace('_', ' ')}"
+            for status in HYPOTHESIS_OUTCOMES
+        )
         parts.append("## Progress")
         parts.append(f"- {len(self.data['findings'])} findings confirmed")
-        parts.append(
-            f"- {len(all_hyps)} hypotheses ({len(supported)} supported, {len(rejected)} rejected)"
-        )
+        parts.append(f"- {len(all_hyps)} hypotheses ({outcomes})")
         parts.append(f"- {len(self.data['literature'])} papers reviewed")
         parts.append("")
 

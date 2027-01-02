@@ -448,6 +448,15 @@ class TestGetReportOutline:
         # Uncited paper's abstract SHOULD appear
         assert "Abstract: This abstract should appear" in outline
 
+    def test_report_outline_counts_every_outcome(self, ks):
+        for status in ("supported", "partially_supported", "rejected", "inconclusive", "testing"):
+            ks.update_hypothesis(ks.add_hypothesis(f"Stub {status}"), {"status": status})
+        outline = ks.get_report_outline()
+        assert (
+            "- 5 hypotheses (1 supported, 1 partially supported, 1 rejected, 1 inconclusive)"
+            in outline
+        )
+
     def test_report_outline_evidence_included(self, ks):
         ks.add_finding("My Finding", "p < 0.001, d = 0.8")
         outline = ks.get_report_outline()

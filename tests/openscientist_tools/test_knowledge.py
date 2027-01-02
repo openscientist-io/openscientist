@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import os
+import re
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +18,8 @@ from sqlalchemy import delete
 
 from openscientist.database import async_session_local
 from openscientist.database.models.job import Job
-from openscientist.knowledge_state import KnowledgeState
+from openscientist.knowledge_state import HYPOTHESIS_STATUSES, KnowledgeState
+from openscientist.prompts import generate_job_claude_md
 from openscientist_tools.knowledge import (
     add_hypothesis,
     read_knowledge_state,
@@ -199,7 +202,64 @@ async def test_update_hypothesis_invalid_status(
 ) -> None:
     result = await update_hypothesis(hypothesis_id="H001", status="bogus")
     assert result.startswith("❌ Invalid status 'bogus'")
-    assert "pending, testing, supported, rejected" in result
+    assert "pending, testing, supported, partially_supported, rejected, inconclusive" in result
+
+
+def test_job_doc_teaches_only_what_update_hypothesis_accepts() -> None:
+    doc = generate_job_claude_md(use_hypotheses=True)
+    entry = doc.split("**update_hypothesis**", 1)[1].split("\n**", 1)[0]
+    (status_line,) = (line for line in entry.splitlines() if line.startswith("- `status`"))
+    (example_call,) = (line for line in doc.splitlines() if "update_hypothesis(" in line)
+    statuses = {
+        *re.findall(r'`"(\w+)"`', status_line),
+        *re.findall(r'status="(\w+)"', example_call),
+        *re.findall(r'Update hypothesis to `"(\w+)"`', doc),
+    }
+    assert statuses
+    assert statuses <= set(HYPOTHESIS_STATUSES)
+    parameters = inspect.signature(update_hypothesis).parameters
+    arguments = {
+        *re.findall(r"^- `(\w+)`:", entry, flags=re.MULTILINE),
+        *re.findall(r'(\w+)="', example_call),
+    }
+    assert arguments <= parameters.keys()
+
+
+@pytest.mark.parametrize("status", ["partially_supported", "inconclusive"])
+async def test_update_hypothesis_records_a_tested_outcome(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None, status: str
+) -> None:
+    job_id = uuid4()
+    async with async_session_local() as setup:
+        setup.add(
+            Job(
+                id=job_id,
+                research_question="hypothesis outcome test",
+                llm_provider="mock",
+                llm_config={"model": "mock-model-v1"},
+                status="pending",
+            )
+        )
+        await setup.commit()
+    try:
+        seeded = await KnowledgeState.load_from_database(str(job_id))
+        seeded.add_hypothesis(statement="Cold induces carnosine")
+        await seeded.save_to_database(str(job_id))
+        monkeypatch.setattr(STATE, "job_id", str(job_id))
+
+        result = await update_hypothesis(
+            hypothesis_id="H001", status=status, result_summary="mixed", conclusion="unclear"
+        )
+
+        assert result.endswith(f"Hypothesis H001 updated to '{status}'")
+        (entry,) = (await KnowledgeState.load_from_database(str(job_id))).data["hypotheses"]
+        assert entry["status"] == status
+        assert entry["result"]["summary"] == "mixed"
+        assert entry["result"]["conclusion"] == "unclear"
+    finally:
+        async with async_session_local() as cleanup:
+            await cleanup.execute(delete(Job).where(Job.id == job_id))
+            await cleanup.commit()
 
 
 async def test_update_hypothesis_nonexistent_id_returns_error(
@@ -233,7 +293,13 @@ async def test_update_hypothesis_supported_includes_emoji_and_result(
 
 @pytest.mark.parametrize(
     "status,emoji",
-    [("testing", "🔬"), ("supported", "✅"), ("rejected", "❌")],
+    [
+        ("testing", "🔬"),
+        ("supported", "✅"),
+        ("partially_supported", "🟡"),
+        ("rejected", "❌"),
+        ("inconclusive", "❔"),
+    ],
 )
 async def test_update_hypothesis_status_emoji_map(
     patched_ks_persistence: KnowledgeState,
