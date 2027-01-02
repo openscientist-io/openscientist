@@ -38,6 +38,7 @@ from openscientist.orchestrator.iteration import (
     _get_job_status,
     build_initial_prompt,
     build_iteration_prompt,
+    build_request_prompt,
     get_stop_request,
     increment_ks_iteration,
     set_ks_iteration,
@@ -364,8 +365,17 @@ async def _run_primary_discovery_loop(
         tool_prefix=executor.prompt_fragments().mcp_tool_prefix,
     )
 
-    logger.info("Iteration 1/%d: Starting session", max_iterations)
     await _before_iteration(job_id, 1, max_iterations)
+    if not ks.requested_items():
+        await _record_requested_items(
+            executor,
+            runtime["research_question"],
+            runtime.get("description"),
+            job_id=job_id,
+            max_iterations=max_iterations,
+            provenance_dir=provenance_dir,
+        )
+    logger.info("Iteration 1/%d: Starting session", max_iterations)
     result = await _run_turn(
         executor,
         initial_prompt,
@@ -458,6 +468,44 @@ async def _run_primary_discovery_loop(
         )
 
     logger.info("Discovery loop completed")
+
+
+async def _record_requested_items(
+    executor: AbstractAgent[Provider],
+    research_question: str,
+    description: str | None,
+    *,
+    job_id: str,
+    max_iterations: int,
+    provenance_dir: Path,
+) -> None:
+    """Run the turn that records what the question asks for, in its own session
+    before iteration 1. A job it records nothing for reports as a test.
+
+    Raises:
+        _FinishEarlyError: The turn failed on a budget limit, or the job was
+            asked to stop during it.
+    """
+    prompt = build_request_prompt(
+        research_question,
+        description=description,
+        tool_prefix=executor.prompt_fragments().mcp_tool_prefix,
+    )
+    logger.info("Recording what the research question asks for")
+    result = await _run_turn(
+        executor,
+        prompt,
+        reset_session=True,
+        job_id=job_id,
+        iteration=1,
+        max_iterations=max_iterations,
+    )
+    _save_transcript(provenance_dir / f"request{TRANSCRIPT_SUFFIX}", result.transcript)
+    if result.outcome is TurnOutcome.FAILED:
+        limit = await _reached_limit(job_id)
+        if limit is not None:
+            raise _FinishEarlyError(limit)
+        logger.warning("The turn recording what the question asks for failed: %s", result.error)
 
 
 async def _load_runtime_context(job_dir: Path) -> dict[str, Any]:

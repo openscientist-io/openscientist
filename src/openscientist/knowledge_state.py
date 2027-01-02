@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openscientist.database.session import SessionOpener
+from openscientist.requested_items import RequestedItem
 
 # Bound for the run's facts and the literature abstracts in the report prompt.
 # Dumping every abstract overflows the model's context window and drops the tool
@@ -29,6 +30,7 @@ class KnowledgeState:
                 "research_question": research_question,
                 "max_iterations": max_iterations,
                 "started_at": datetime.now(UTC).isoformat(),
+                "requested_items": None,
             },
             "data_summary": {},
             "iteration": 1,
@@ -42,6 +44,14 @@ class KnowledgeState:
             "agent_status_updated_at": None,  # When status was last updated
             "consensus_answer": None,  # Consensus answer to research question (if reached)
         }
+
+    def requested_items(self) -> tuple[RequestedItem, ...]:
+        """What the research question asks for, in order, or nothing when it
+        was never recorded."""
+        return tuple(
+            RequestedItem.model_validate(item)
+            for item in self.data["config"].get("requested_items") or ()
+        )
 
     def set_data_summary(self, summary: dict[str, Any]) -> None:
         """Set data summary (files, samples, features, etc.)."""

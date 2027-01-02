@@ -49,7 +49,7 @@ class _Agent:
             if self.hold_report:
                 await self._wait_for_release()
             (self.job_dir / "final_report.md").write_text("# Report\n")
-        elif not self.report_turns:
+        elif not self.report_turns and not prompt.startswith("Before the investigation starts"):
             self.iteration_prompts.append(prompt)
             if len(self.iteration_prompts) == self.hold:
                 await self._wait_for_release()

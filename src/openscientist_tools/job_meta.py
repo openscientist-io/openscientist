@@ -1,5 +1,5 @@
 """Standalone job-metadata tools (`set_status`, `set_job_title`,
-`save_iteration_summary`, `set_consensus_answer`)."""
+`save_iteration_summary`, `set_consensus_answer`, `record_requested_items`)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from uuid import UUID
 from openscientist.database.models.job import Job as JobModel
 from openscientist.database.session import async_session_local
 from openscientist.knowledge_state import KnowledgeState
+from openscientist.requested_items import RequestedItem
+from openscientist.requested_items import record_requested_items as record_on_job
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
 
@@ -112,3 +114,25 @@ async def set_consensus_answer(answer: str) -> str:
     ks.data["consensus_answer"] = answer.strip()
     await ks.save_to_database(STATE.job_id)
     return "✅ Consensus answer set"
+
+
+@mcp.tool()
+async def record_requested_items(items: list[RequestedItem]) -> str:
+    """Record what the research question asks for, once, before any other action.
+
+    Call this only when asked to.
+
+    Args:
+        items: Every item the question asks for, in the order asked. `kind` is
+            `test` for a claim to test or a comparison, and `deliverable` for
+            something to produce, such as a figure, a lookup, a sequence or a
+            description. `label` names the item in the question's own words.
+
+    Returns:
+        Confirmation
+    """
+    if not items:
+        return "❌ List at least one item the question asks for."
+    if not await record_on_job(UUID(STATE.job_id), items):
+        return "❌ What the question asks for is already recorded, or the investigation has begun."
+    return f"✅ Recorded {len(items)} requested items"
