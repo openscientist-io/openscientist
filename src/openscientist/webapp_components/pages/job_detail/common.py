@@ -144,9 +144,10 @@ async def load_job_dataset_page(
         [
             {
                 "slug": row.slug,
-                "name": row.name,
-                "version": row.version,
-                "title": f"Read-only at /datasets/{row.slug}",
+                "label": row.name
+                if row.version == row.latest
+                else f"{row.name}, version {row.version}",
+                "title": f"Version {row.version}, read-only at /datasets/{row.slug}",
             }
             for row in rows
         ],

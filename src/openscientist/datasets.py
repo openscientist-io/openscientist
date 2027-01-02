@@ -814,6 +814,7 @@ class JobDatasetRow:
     slug: str
     name: str
     version: int
+    latest: int
 
 
 async def job_dataset_rows(
@@ -821,8 +822,14 @@ async def job_dataset_rows(
 ) -> tuple[list[JobDatasetRow], int]:
     """One page by name of the dataset versions the job uses that RLS shows
     ``user_id``, and the total."""
+    latest = (
+        select(func.max(DatasetVersion.number))
+        .where(DatasetVersion.dataset_id == Dataset.id)
+        .correlate(Dataset)
+        .scalar_subquery()
+    )
     listed = (
-        select(Dataset.slug, Dataset.name, DatasetVersion.number)
+        select(Dataset.slug, Dataset.name, DatasetVersion.number, latest)
         .join(DatasetVersion, DatasetVersion.dataset_id == Dataset.id)
         .join(JobDataset, JobDataset.dataset_version_id == DatasetVersion.id)
         .where(JobDataset.job_id == job_id)

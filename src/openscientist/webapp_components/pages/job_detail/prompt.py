@@ -144,7 +144,7 @@ _DATASET_ITEM_SLOT = f"""
 <div class="q-pa-xs">
   <a class="{_LINK_CLASSES}" :href="'/dataset/' + props.row.slug" :title="props.row.title">
     <q-icon name="dataset" {_LINK_ICON_ATTRIBUTES} />
-    <span v-text="props.row.name + ', version ' + props.row.version"></span>
+    <span v-text="props.row.label"></span>
   </a>
 </div>
 """
