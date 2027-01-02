@@ -23,6 +23,7 @@ from openscientist.job.status import status_update_statement
 from openscientist.job.types import FailedPhase
 from openscientist.knowledge_state import KnowledgeState
 from openscientist.prompts.common import WRITING_STYLE, namespace_tool_mentions
+from openscientist.prompts.contract import contract_tools
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ def build_initial_prompt(
     description: str | None = None,
     *,
     tool_prefix: str,
+    use_hypotheses: bool,
 ) -> str:
     """Build the prompt for iteration 1.
 
@@ -100,10 +102,11 @@ def build_initial_prompt(
             "No data files provided. You may use literature search and computational methods."
         )
 
+    tools = ", ".join(
+        f"`{name}` ({role})" for name, role in contract_tools(use_hypotheses=use_hypotheses).items()
+    )
     instructions = namespace_tool_mentions(
-        """Tools (MCP): `execute_code` (analysis, stats, plots), `search_pubmed` (literature),
-`update_knowledge_state` (record a finding with its evidence), `save_iteration_summary`
-(end-of-iteration recap), `set_status` (optional progress label).
+        f"""Tools (MCP): {tools}, `set_status` (optional progress label).
 
 An iteration is not complete until you run analysis and record it:
 1. Plan briefly, then call `execute_code` and/or `search_pubmed` this turn.

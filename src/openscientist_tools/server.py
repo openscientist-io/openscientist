@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import Tool
 
+from openscientist.prompts.contract import contract_tools
 from openscientist_tools.state import STATE
 
-mcp = FastMCP("openscientist-tools")
+_ALWAYS_LOADED = frozenset() if STATE.chat else frozenset(contract_tools(use_hypotheses=True))
+
+
+class _ToolServer(FastMCP):
+    async def list_tools(self) -> list[Tool]:
+        """Mark the contract tools of a discovery session for Claude Code to load at session start."""
+        tools = await super().list_tools()
+        for tool in tools:
+            if tool.name in _ALWAYS_LOADED:
+                tool.meta = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
+        return tools
+
+
+mcp = _ToolServer("openscientist-tools")
 
 
 @mcp.tool()

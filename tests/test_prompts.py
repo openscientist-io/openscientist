@@ -254,7 +254,9 @@ class TestWritingStyle:
             "system": agent.system_prompt(),
             "discovery doc": agent.job_doc(use_hypotheses=True, phenix_available=True),
             "chat doc": agent.chat_doc(),
-            "initial": build_initial_prompt("Q", 3, ["d.csv"], ks, tool_prefix=""),
+            "initial": build_initial_prompt(
+                "Q", 3, ["d.csv"], ks, tool_prefix="", use_hypotheses=False
+            ),
             "iteration": build_iteration_prompt(2, 3, ks, "More on Y", tool_prefix=""),
             "report": _report_prompt(),
             "report retry": build_report_retry_prompt("Q", ks, context_window_tokens=131072),

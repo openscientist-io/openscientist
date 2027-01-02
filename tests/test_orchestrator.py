@@ -1238,7 +1238,9 @@ class TestBuildInitialPrompt:
         ks = KnowledgeState("j1", "Why X?", 10)
         ks.set_data_summary({"files": ["data.csv"], "file_type": "csv", "file_size_mb": 1.5})
 
-        prompt = build_initial_prompt("Why X?", 10, ["data.csv"], ks, tool_prefix="")
+        prompt = build_initial_prompt(
+            "Why X?", 10, ["data.csv"], ks, tool_prefix="", use_hypotheses=False
+        )
         assert "Why X?" in prompt
         assert "data.csv" in prompt
         assert "iteration 1 of 10" in prompt
@@ -1253,9 +1255,23 @@ class TestBuildInitialPrompt:
 
         ks = KnowledgeState("j1", "Lit only?", 5)
 
-        prompt = build_initial_prompt("Lit only?", 5, [], ks, tool_prefix="")
+        prompt = build_initial_prompt("Lit only?", 5, [], ks, tool_prefix="", use_hypotheses=False)
         assert "No data files" in prompt
         assert "literature search" in prompt
+
+    @pytest.mark.parametrize("use_hypotheses", [False, True])
+    def test_names_the_tools_loaded_at_session_start(self, use_hypotheses: bool):
+        from openscientist.knowledge_state import KnowledgeState
+        from openscientist.orchestrator.iteration import build_initial_prompt
+        from openscientist.prompts.common import MCP_TOOL_NAMES
+        from openscientist.prompts.contract import contract_tools
+
+        ks = KnowledgeState("j1", "Why X?", 10)
+        prompt = build_initial_prompt(
+            "Why X?", 10, [], ks, tool_prefix="", use_hypotheses=use_hypotheses
+        )
+        named = {name for name in MCP_TOOL_NAMES if f"`{name}`" in prompt}
+        assert named - {"set_status"} == set(contract_tools(use_hypotheses=use_hypotheses))
 
     def test_includes_job_description(self):
         from openscientist.knowledge_state import KnowledgeState
@@ -1269,6 +1285,7 @@ class TestBuildInitialPrompt:
             ks,
             description="Prioritize longitudinal cohort evidence.",
             tool_prefix="",
+            use_hypotheses=False,
         )
         assert "Additional job context" in prompt
         assert "Prioritize longitudinal cohort evidence." in prompt
@@ -1281,7 +1298,9 @@ class TestBuildInitialPrompt:
         from openscientist.orchestrator.iteration import build_initial_prompt
 
         ks = KnowledgeState("j1", "Why X?", 10)
-        prompt = build_initial_prompt("Why X?", 10, ["data.csv"], ks, tool_prefix="")
+        prompt = build_initial_prompt(
+            "Why X?", 10, ["data.csv"], ks, tool_prefix="", use_hypotheses=False
+        )
         assert "not progress" in prompt
         assert "not complete until" in prompt
         assert "your very first tool call must be set_status" not in prompt.lower()
@@ -1351,7 +1370,7 @@ class TestBuildIterationPrompt:
         ks = KnowledgeState("j1", "Q?", 10)
         for prompt in (
             build_iteration_prompt(3, 10, ks, tool_prefix=""),
-            build_initial_prompt("Q?", 10, [], ks, tool_prefix=""),
+            build_initial_prompt("Q?", 10, [], ks, tool_prefix="", use_hypotheses=False),
         ):
             assert "in summaries" not in prompt
             assert "Refer to" not in prompt

@@ -362,6 +362,7 @@ async def _run_primary_discovery_loop(
         ks,
         description=runtime.get("description"),
         tool_prefix=executor.prompt_fragments().mcp_tool_prefix,
+        use_hypotheses=runtime["use_hypotheses"],
     )
 
     logger.info("Iteration 1/%d: Starting session", max_iterations)
