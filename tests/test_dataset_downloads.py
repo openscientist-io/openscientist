@@ -184,12 +184,13 @@ async def test_a_finished_download_registers_a_new_dataset_with_no_grants(
 
     dataset = await _live_dataset(entry["slug"])
     assert dataset is not None
-    assert (dataset.name, dataset.description, dataset.agent_notes, dataset.created_by) == (
-        entry["name"],
-        entry["description"],
-        entry["agent_notes"],
-        admin,
-    )
+    assert (
+        dataset.name,
+        dataset.description,
+        dataset.agent_notes,
+        dataset.kind,
+        dataset.created_by,
+    ) == (entry["name"], entry["description"], entry["agent_notes"], "ontology", admin)
     [version] = await _versions(dataset.id)
     assert (version.source_key, version.size_bytes, version.number) == (
         entry["key"],
@@ -225,7 +226,8 @@ async def test_a_finished_download_becomes_the_next_version_of_the_live_dataset_
     settled = await _download(download_id)
     assert (settled.state, settled.dataset_version_id) == ("registered", second.id)
     dataset = await _live_dataset(entry["slug"])
-    assert dataset is not None and dataset.name == "Older MONDO"
+    assert dataset is not None
+    assert (dataset.name, dataset.kind) == ("Older MONDO", "ontology")
 
 
 @pytest.mark.asyncio

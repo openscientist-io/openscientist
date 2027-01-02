@@ -150,6 +150,7 @@ class DatasetMeasureResponse(TypedDict):
 
 
 CatalogState = Literal["absent", "downloading", "failed", "present"]
+DatasetKind = Literal["files", "files-tree", "genome", "ontology"]
 
 
 class CatalogEntry(TypedDict):
@@ -161,6 +162,7 @@ class CatalogEntry(TypedDict):
     release: str
     licence: str
     source_url: str
+    kind: DatasetKind
     download_bytes: int
     disk_bytes: int
     state: CatalogState

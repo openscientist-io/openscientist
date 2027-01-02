@@ -217,6 +217,7 @@ def test_every_entry_is_absent_on_a_fresh_source(launcher: _Launcher) -> None:
         "release": "2026-12-15",
         "licence": "Public domain",
         "source_url": entry.source_url,
+        "kind": "files",
         "download_bytes": 202_011_395 + 611_564,
         "disk_bytes": entry.disk_bytes,
         "state": "absent",

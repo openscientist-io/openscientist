@@ -47,6 +47,11 @@ class Dataset(UUIDv7Mixin, Base):
         server_default="",
         comment="File formats, loading and caveats, which the agent reads when needed",
     )
+    kind: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        comment="Catalog kind (files, files-tree, genome, ontology), null when registered by hand",
+    )
     created_by: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),

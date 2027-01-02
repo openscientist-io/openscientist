@@ -135,6 +135,14 @@ async def load_attachment_page(
     return TablePage(rows, total)
 
 
+_KIND_ICONS: dict[str | None, str] = {
+    "genome": "sym_o_genetics",
+    "ontology": "account_tree",
+    "files": "table_chart",
+    "files-tree": "table_chart",
+}
+
+
 async def load_job_dataset_page(
     job_id: str, user_id: str, _search: str, offset: int, limit: int
 ) -> TablePage:
@@ -144,6 +152,7 @@ async def load_job_dataset_page(
         [
             {
                 "slug": row.slug,
+                "icon": _KIND_ICONS.get(row.kind, "dataset"),
                 "label": row.name
                 if row.version == row.latest
                 else f"{row.name}, version {row.version}",

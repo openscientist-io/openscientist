@@ -31,6 +31,7 @@ def catalog_entry(
         "release": "v2026-12-01",
         "licence": "CC BY 4.0",
         "source_url": "https://example.org/mondo.owl",
+        "kind": "ontology",
         "download_bytes": 255_221_836,
         "disk_bytes": 700_000_000,
         "state": state,
