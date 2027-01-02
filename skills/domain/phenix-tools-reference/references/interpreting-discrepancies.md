@@ -1,8 +1,3 @@
----
-name: interpreting-discrepancies
-description: Framework for explaining structural differences between experimental and predicted structures
----
-
 # Interpreting Structural Discrepancies
 
 When experimental and AlphaFold structures disagree, systematic investigation reveals whether differences are errors, biology, or methodology.

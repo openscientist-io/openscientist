@@ -192,3 +192,10 @@ run_phenix_tool(
 4. Avoid large refinement jobs that are likely to hit the 5-minute timeout.
 5. Check `phenix.pdbtools` before writing custom PDB manipulation code.
 6. Use `phenix.pdb_as_cif` or `phenix.cif_as_pdb` for format conversion.
+
+## References
+
+- [references/validation-metrics.md](references/validation-metrics.md) explains the Phenix validation scores and their thresholds.
+- [references/comparing-structures.md](references/comparing-structures.md) aligns and compares experimental and predicted structures.
+- [references/alphafold-confidence.md](references/alphafold-confidence.md) reads AlphaFold pLDDT and PAE.
+- [references/interpreting-discrepancies.md](references/interpreting-discrepancies.md) explains where experimental and predicted structures differ.

@@ -1,8 +1,3 @@
----
-name: alphafold-confidence
-description: Interpreting AlphaFold pLDDT and PAE confidence metrics
----
-
 # AlphaFold Confidence Metrics
 
 AlphaFold provides per-residue confidence scores that indicate prediction reliability. Understanding these metrics is essential for interpreting structure comparisons.

@@ -1,8 +1,3 @@
----
-name: validation-metrics
-description: Understanding Phenix validation scores for structure quality
----
-
 # Phenix Validation Metrics
 
 Phenix provides various validation tools to assess protein structure quality. Understanding these metrics helps evaluate both experimental and predicted structures.
