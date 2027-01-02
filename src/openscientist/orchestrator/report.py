@@ -176,13 +176,12 @@ def _report_rules_skill(executor: AbstractAgent[Provider], job_dir: Path) -> str
     """
     if executor.skills_subdir is None:
         return None
-    root = job_dir / executor.skills_subdir
-    for path in (root / "workflow--report-rules.md", root / "workflow--report-rules" / "SKILL.md"):
-        if path.is_file():
-            text = path.read_text(encoding="utf-8")
-            start = text.find("\n## ")
-            return text[start + 1 :] if start >= 0 else text
-    return None
+    path = job_dir / executor.skills_subdir / "workflow--report-rules" / "SKILL.md"
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8")
+    start = text.find("\n## ")
+    return text[start + 1 :] if start >= 0 else text
 
 
 async def _run_report_turn(

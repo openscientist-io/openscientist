@@ -388,7 +388,7 @@ Take the parts of this recipe you need and adapt the names in it:
         parts.append("""
 ### Structural Biology Tools (Phenix is available)
 
-**IMPORTANT:** For structural biology tasks (validation, comparison, refinement, map analysis), **always use `run_phenix_tool`** instead of `execute_code`. Phenix is installed and available. Do NOT write custom Python to parse PDB files or compute validation metrics. Use Phenix, which is the gold standard. Drawing a structure with PyMOL in `execute_code` is allowed, but every metric you report comes from Phenix. Read the bundled `domain--phenix-tools-reference.md` skill in `.claude/skills/` for the full list of available commands.
+**IMPORTANT:** For structural biology tasks (validation, comparison, refinement, map analysis), **always use `run_phenix_tool`** instead of `execute_code`. Phenix is installed and available. Do NOT write custom Python to parse PDB files or compute validation metrics. Use Phenix, which is the gold standard. Drawing a structure with PyMOL in `execute_code` is allowed, but every metric you report comes from Phenix. Read the bundled `domain--phenix-tools-reference` skill in `.claude/skills/` for the full list of available commands.
 
 **run_phenix_tool** - Execute any Phenix command-line tool
 
@@ -436,26 +436,27 @@ Use the correct tool for each file type:
 ### Skills (MUST USE)
 
 Your `.claude/skills/` directory contains **workflow** and **domain** skills.
+Each skill is the `SKILL.md` in a directory named after the skill.
 These skills encode the project's methodology, so follow them as requirements.
 
 **Workflow skills** (category `workflow`) govern how you work at each phase:
 
 | Skill | When to apply |
 |-------|---------------|
-| `workflow--hypothesis-generation.md` | Before formulating any hypothesis |
-| `workflow--prioritization.md` | When choosing what to investigate next |
-| `workflow--result-interpretation.md` | After every statistical test |
-| `workflow--stopping-criteria.md` | Before the final ~30 % of iterations |
+| `workflow--hypothesis-generation` | Before formulating any hypothesis |
+| `workflow--prioritization` | When choosing what to investigate next |
+| `workflow--result-interpretation` | After every statistical test |
+| `workflow--stopping-criteria` | Before the final ~30 % of iterations |
 
 **Domain skills** (category `domain`) contain analysis strategies specific to data
 types you may encounter (genomics, metabolomics, data-science, etc.).
 
 **Required workflow:**
 1. **Iteration 1:** Read ALL workflow skills and any domain skill that matches your data.
-2. **Every hypothesis:** Follow the process in `workflow--hypothesis-generation.md`.
-3. **Every result:** Apply the checklist in `workflow--result-interpretation.md`.
-4. **Choosing next step:** Use `workflow--prioritization.md` to decide what to investigate next.
-5. **Late phase:** Consult `workflow--stopping-criteria.md` to decide when to write the final report.
+2. **Every hypothesis:** Follow the process in `workflow--hypothesis-generation`.
+3. **Every result:** Apply the checklist in `workflow--result-interpretation`.
+4. **Choosing next step:** Use `workflow--prioritization` to decide what to investigate next.
+5. **Late phase:** Consult `workflow--stopping-criteria` to decide when to write the final report.
 
 ## Your Approach
 
@@ -468,10 +469,10 @@ types you may encounter (genomics, metabolomics, data-science, etc.).
 
 ### 2. Generate Hypotheses
 
-- **Follow the process in `workflow--hypothesis-generation.md`**
+- **Follow the process in `workflow--hypothesis-generation`**
 - Search literature to understand the domain
 - Formulate specific, testable hypotheses
-- **Use `workflow--prioritization.md`** to decide what to investigate next""")
+- **Use `workflow--prioritization`** to decide what to investigate next""")
 
     if use_hypotheses:
         parts.append("- **Use `add_hypothesis` to formally record each hypothesis before testing**")
@@ -490,7 +491,7 @@ types you may encounter (genomics, metabolomics, data-science, etc.).
     parts.append("""
 ### 4. Interpret Results
 
-**Apply `workflow--result-interpretation.md`** after every statistical test.
+**Apply `workflow--result-interpretation`** after every statistical test.
 """)
 
     if use_hypotheses:
@@ -550,7 +551,7 @@ types you may encounter (genomics, metabolomics, data-science, etc.).
 
 **Late phase (final ~30% of iterations):**
 
-- **Consult `workflow--stopping-criteria.md`** to decide when you have enough evidence
+- **Consult `workflow--stopping-criteria`** to decide when you have enough evidence
 - Consolidate findings
 - Test remaining high-priority hypotheses
 - Write `./final_report.md` and call `set_consensus_answer`

@@ -812,7 +812,7 @@ class TestIncrementKsIteration:
 
 
 class TestWriteSkillsToClaudeDir:
-    """ClaudeCodeAgent writes CLAUDE.md plus flat skill files into .claude/."""
+    """ClaudeCodeAgent writes CLAUDE.md plus skill directories into .claude/."""
 
     def _make_skill(self, *, name, category, slug, description=None, content="Skill content."):
         skill = MagicMock()
@@ -853,13 +853,9 @@ class TestWriteSkillsToClaudeDir:
         )
         await self._prepare(tmp_path, [skill])
 
-        skills_dir = tmp_path / ".claude" / "skills"
-        assert skills_dir.is_dir()
-        md_file = skills_dir / "analysis--hypothesis-generation.md"
-        assert md_file.exists()
+        md_file = tmp_path / ".claude" / "skills" / "analysis--hypothesis-generation" / "SKILL.md"
         content = md_file.read_text(encoding="utf-8")
-        assert "# Hypothesis Generation" in content
-        assert "*Category: analysis*" in content
+        assert 'name: "analysis--hypothesis-generation"' in content
         assert "How to form hypotheses" in content
         assert "Step 1:" in content
 
@@ -882,10 +878,8 @@ class TestWriteSkillsToClaudeDir:
         )
         await self._prepare(tmp_path, [skill])
 
-        md_file = tmp_path / ".claude" / "skills" / "workflow--stopping-criteria.md"
-        assert md_file.exists()
+        md_file = tmp_path / ".claude" / "skills" / "workflow--stopping-criteria" / "SKILL.md"
         content = md_file.read_text(encoding="utf-8")
-        assert "# Stopping Criteria" in content
         assert "Stop when done." in content
 
     @pytest.mark.asyncio
@@ -907,9 +901,10 @@ class TestWriteSkillsToClaudeDir:
         await self._prepare(tmp_path, skills)
 
         skills_dir = tmp_path / ".claude" / "skills"
-        assert len(list(skills_dir.glob("*.md"))) == 2
-        assert (skills_dir / "cat1--skill-a.md").exists()
-        assert (skills_dir / "cat2--skill-b.md").exists()
+        assert sorted(path.parent.name for path in skills_dir.glob("*/SKILL.md")) == [
+            "cat1--skill-a",
+            "cat2--skill-b",
+        ]
 
 
 # ─── create_job ───────────────────────────────────────────────────────
@@ -1837,18 +1832,12 @@ class TestRunReportTurnIntegration:
         self, tmp_path: Path, skills_subdir: str
     ):
         from openscientist.agent.base import AbstractAgent
-        from openscientist.agent.claude_code_agent import ClaudeCodeAgent
         from openscientist.knowledge_state import KnowledgeState
         from openscientist.orchestrator.report import _run_report_turn
 
         skill = self._shipped_report_rules()
         writer = SimpleNamespace(prompt_fragments=lambda: SimpleNamespace(mcp_tool_prefix=""))
-        write = (
-            ClaudeCodeAgent._write_skill
-            if skills_subdir == ".claude/skills"
-            else AbstractAgent._write_skill
-        )
-        write(writer, tmp_path / skills_subdir, skill)  # type: ignore[arg-type]
+        AbstractAgent._write_skill(writer, tmp_path / skills_subdir, skill)  # type: ignore[arg-type]
 
         ex = self._executor(tmp_path, {1})
         ex.skills_subdir = skills_subdir
