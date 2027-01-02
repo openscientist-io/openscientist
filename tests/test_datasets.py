@@ -49,6 +49,7 @@ from openscientist.datasets import (
     version_directories,
 )
 from openscientist.job_container.launcher_client import DatasetMeasureResponse
+from openscientist.webapp_components.pages.job_detail.common import load_job_dataset_page
 
 
 @dataclass(frozen=True)
@@ -174,13 +175,41 @@ async def test_a_job_lists_the_versions_it_uses_that_the_viewer_sees(people: _Pe
 
     rows, total = await job_dataset_rows(people.alice, job, 0, 10)
     assert total == 2
-    assert [(row.slug, row.version) for row in rows if row.slug == atlas_slug] == [(atlas_slug, 1)]
+    assert [(row.slug, row.version, row.latest) for row in rows if row.slug == atlas_slug] == [
+        (atlas_slug, 1, 2)
+    ]
 
     async with get_admin_session() as session:
         await revoke_dataset(session, cohort, people.alice)
     rows, total = await job_dataset_rows(people.alice, job, 0, 10)
     assert ([row.slug for row in rows], total) == ([atlas_slug], 1)
     assert await job_dataset_rows(people.bob, job, 0, 10) == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_job_page_names_the_version_only_when_a_newer_one_exists(
+    people: _People,
+) -> None:
+    atlas_slug = _unique("atlas")
+    cohort_slug = _unique("cohort")
+    atlas = await _register(people, atlas_slug, _unique("atlas-v1"))
+    cohort = await _register(people, cohort_slug, _unique("cohort-v1"))
+    async with get_admin_session() as session:
+        await grant_dataset(session, atlas, people.alice, people.admin)
+        await grant_dataset(session, cohort, people.alice, people.admin)
+    job = await _job_of(people.alice)
+    async with get_admin_session() as session:
+        await add_version(session, atlas, _measure(_unique("atlas-v2")), people.admin)
+
+    page = await load_job_dataset_page(str(job), str(people.alice), "", 0, 10)
+    shown = {row["slug"]: (row["label"], row["title"]) for row in page.rows}
+    assert shown == {
+        atlas_slug: (
+            "Mouse liver atlas, version 1",
+            f"Version 1, read-only at /datasets/{atlas_slug}",
+        ),
+        cohort_slug: ("Mouse liver atlas", f"Version 1, read-only at /datasets/{cohort_slug}"),
+    }
 
 
 @pytest.mark.asyncio
