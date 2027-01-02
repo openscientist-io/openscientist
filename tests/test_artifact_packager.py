@@ -80,6 +80,26 @@ class TestCreateArtifactsZipFile:
         assert not any(n == ".omp" or n.startswith(".omp/") for n in names)
         assert not any(n == ".omp-home" or n.startswith(".omp-home/") for n in names)
 
+    def test_no_skill_directory_of_any_backend_reaches_the_archive(self, tmp_path):
+        from openscientist.agent.claude_code_agent import ClaudeCodeAgent
+        from openscientist.agent.codex_agent import CodexAgent
+        from openscientist.agent.omp_agent import OmpAgent
+
+        written = []
+        for agent_class in (ClaudeCodeAgent, CodexAgent, OmpAgent):
+            assert agent_class.skills_subdir is not None
+            path = f"{agent_class.skills_subdir}/domain--lake/references/databases.md"
+            (tmp_path / path).parent.mkdir(parents=True)
+            (tmp_path / path).write_text("# Databases")
+            written.append(path)
+        (tmp_path / "report.md").write_text("# Report")
+
+        with _open_zip(tmp_path) as zf:
+            names = zf.namelist()
+        assert names == ["report.md"]
+        for path in written:
+            assert artifact_file(tmp_path, path) is None
+
     def test_chat_turn_files_never_reach_the_archive(self, tmp_path):
         """A chat turn's request and response carry the owner's conversation, so
         neither the archive nor the single-file route may ship them."""

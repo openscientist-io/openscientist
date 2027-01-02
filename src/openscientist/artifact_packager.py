@@ -42,6 +42,8 @@ TRANSCRIPT_SUFFIX = "_transcript.json"
 # per-job MCP config, session transcripts, and the copied omp credential vault.
 _EXCLUDE_DIRS = {
     FIGURE_VIEW_DIR,
+    ".agents",
+    ".claude",
     ".codex",
     ".omp",
     ".omp-home",

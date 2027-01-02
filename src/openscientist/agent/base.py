@@ -339,12 +339,22 @@ class AbstractAgent[P: Provider](abc.ABC):
         from openscientist.prompts.common import apply_mcp_tool_prefix
 
         skill_dir = skills_root / f"{skill.category}--{skill.slug}"
-        skill_dir.mkdir(parents=True, exist_ok=True)
+        if skill_dir.is_dir():
+            shutil.rmtree(skill_dir)
+        skill_dir.mkdir(parents=True)
+        fragments = self.prompt_fragments()
         # Skill bodies name MCP tools bare like the rest of the prompts, so a
         # backend that namespaces them needs the same rewrite. No-op for backends
         # with an empty prefix, which is Claude and codex.
-        body = apply_mcp_tool_prefix(render_skill_md(skill), self.prompt_fragments())
+        body = apply_mcp_tool_prefix(render_skill_md(skill), fragments)
         (skill_dir / "SKILL.md").write_text(body, encoding="utf-8")
+        # A skill built outside the database, such as a dataset's, has no files.
+        for relative, text in (skill.files or {}).items():
+            path = skill_dir / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.suffix == ".md":
+                text = apply_mcp_tool_prefix(text, fragments)
+            path.write_text(text, encoding="utf-8")
 
     def _job_dir(self) -> Path:
         """The absolute job dir. A relative one such as ``jobs/<id>`` would be
