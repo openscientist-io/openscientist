@@ -19,6 +19,8 @@ from openscientist.database.models.analysis_log import AnalysisLog
 from openscientist.database.models.job import Job
 from openscientist.database.session import async_session_local
 
+LABEL_MAX_LENGTH = 300
+
 
 class RequestedItem(BaseModel):
     """One thing the research question asks for."""
@@ -26,7 +28,7 @@ class RequestedItem(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["deliverable", "test"]
-    label: str = Field(min_length=1, max_length=300)
+    label: str = Field(min_length=1, max_length=LABEL_MAX_LENGTH)
 
 
 async def record_requested_items(job_id: UUID, items: Sequence[RequestedItem]) -> bool:

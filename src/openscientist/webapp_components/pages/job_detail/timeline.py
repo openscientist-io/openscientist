@@ -12,6 +12,7 @@ from openscientist.agent.factory import agent_class_for_provider_id
 from openscientist.auth import is_current_user_admin
 from openscientist.budget import format_spend
 from openscientist.job.types import FINISH_EARLY_STATUSES, JobInfo, JobStatus
+from openscientist.requested_items import RequestedItem
 from openscientist.run_environment import run_environment_text
 from openscientist.webapp_components.components.common import (
     STATUS_COLORS,
@@ -39,6 +40,9 @@ from openscientist.webapp_components.pages.job_detail.prompt import (
     render_research_question,
 )
 from openscientist.webapp_components.pages.job_detail.queue import render_queue_panel
+from openscientist.webapp_components.pages.job_detail.requested_items import (
+    render_requested_items,
+)
 from openscientist.webapp_components.utils import (
     is_client_connected,
     session_checked_timer,
@@ -200,6 +204,14 @@ async def _render_research_question_card(context: _JobDetailContext) -> None:
                 else "End or delete job",
             )
         render_research_question(context.job_info.research_question)
+        config = context.ks_data.get("config", {}) if context.ks_data else {}
+        render_requested_items(
+            context.job_id,
+            context.user_id,
+            [RequestedItem.model_validate(item) for item in config.get("requested_items") or ()],
+            can_change=context.is_owner or context.can_edit,
+            report_written=context.job_info.report_regenerable,
+        )
         if context.direct_access:
             await render_attachments(partial(load_attachment_page, context.job_id, context.user_id))
             await render_job_datasets(
