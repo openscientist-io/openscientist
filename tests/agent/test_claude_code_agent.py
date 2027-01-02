@@ -276,7 +276,7 @@ async def test_built_spec_spawns_subprocess_that_lists_all_tools(
             tools = await session.list_tools()
             names = {t.name for t in tools.tools}
 
-    # The standalone server registers all 14 agent tools plus the
+    # The standalone server registers all 15 agent tools plus the
     # `ping` smoke tool. With `use_hypotheses=True` (set on the spec env),
     # add_hypothesis and update_hypothesis are included.
     assert "ping" in names
@@ -288,6 +288,7 @@ async def test_built_spec_spawns_subprocess_that_lists_all_tools(
         "set_job_title",
         "save_iteration_summary",
         "set_consensus_answer",
+        "read_knowledge_state",
         "update_knowledge_state",
         "add_hypothesis",
         "update_hypothesis",

@@ -92,6 +92,7 @@ MCP_TOOL_NAMES: tuple[str, ...] = (
     "read_document",
     "find_drawings",
     "search_pubmed",
+    "read_knowledge_state",
     "update_knowledge_state",
     "save_iteration_summary",
     "set_consensus_answer",
@@ -297,7 +298,13 @@ You are running in an **autonomous discovery loop**. Each iteration, you will:
   - `pmid`: PubMed ID of the cited paper
   - `snippet`: Exact verbatim quote from the paper's abstract that supports this finding
   - `explanation`: Brief explanation of why this quote supports the finding
-  Snippets are validated against stored abstracts. Use exact text from the abstract.""")
+  Snippets are validated against stored abstracts. Use exact text from the abstract.
+
+**read_knowledge_state** - List what this job has recorded
+
+- `query`: Words that must all appear in an item as listed, such as a title, a status or a PMID (optional, empty lists everything)
+- Returns: findings with their evidence, hypotheses with status and result, papers with their PMID
+- The iteration summary shows only the latest findings, so call this before recording a finding to check that it is not recorded already""")
 
     # Hypothesis tools (conditional)
     if use_hypotheses:

@@ -19,6 +19,7 @@ from openscientist.database.models.job import Job
 from openscientist.knowledge_state import KnowledgeState
 from openscientist_tools.knowledge import (
     add_hypothesis,
+    read_knowledge_state,
     update_hypothesis,
     update_knowledge_state,
 )
@@ -59,6 +60,46 @@ async def _spawned_for_job(
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 yield session
+    finally:
+        async with async_session_local() as cleanup:
+            await cleanup.execute(delete(Job).where(Job.id == job_id))
+            await cleanup.commit()
+
+
+@asynccontextmanager
+async def _seeded_job(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[UUID, None]:
+    """A job holding more findings than the iteration summary shows, a tested
+    hypothesis and two papers, bound to `STATE.job_id`."""
+    job_id = uuid4()
+    async with async_session_local() as setup:
+        setup.add(
+            Job(
+                id=job_id,
+                research_question="read tool test",
+                llm_provider="mock",
+                llm_config={"model": "mock-model-v1"},
+                status="pending",
+            )
+        )
+        await setup.commit()
+    try:
+        ks = await KnowledgeState.load_from_database(str(job_id))
+        ks.add_finding(title="Carnosine rises in Cold-adapted cells", evidence="p=0.002, d=1.1")
+        for number in range(2, 6):
+            ks.add_finding(title=f"Marker {number} unchanged", evidence=f"p=0.{number}")
+        ks.data["findings"][1]["biological_interpretation"] = "Unlike cold carnosine levels"
+        ks.add_hypothesis(statement="Cold induces carnosine synthesis")
+        ks.update_hypothesis(
+            "H001",
+            {"status": "supported", "result": {"summary": "CARNS1 up", "conclusion": "holds"}},
+        )
+        ks.add_hypothesis(statement="Heat lowers marker 3")
+        ks.add_literature(pmid="111", title="Carnosine in cold stress", abstract="...")
+        ks.add_literature(pmid="222", title="Heat shock proteins", abstract="...")
+        ks.add_literature(pmid="333", title="Sleep after cold exposure", abstract="...")
+        await ks.save_to_database(str(job_id))
+        monkeypatch.setattr(STATE, "job_id", str(job_id))
+        yield job_id
     finally:
         async with async_session_local() as cleanup:
             await cleanup.execute(delete(Job).where(Job.id == job_id))
@@ -309,6 +350,67 @@ async def test_update_hypothesis_via_subprocess(
         async with async_session_local() as cleanup:
             await cleanup.execute(delete(Job).where(Job.id == job_id))
             await cleanup.commit()
+
+
+async def test_read_knowledge_state_lists_every_recorded_item(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
+) -> None:
+    async with _seeded_job(monkeypatch):
+        result = await read_knowledge_state()
+    assert "F001: Carnosine rises in Cold-adapted cells" in result
+    assert "p=0.002, d=1.1" in result
+    assert "F005: Marker 5 unchanged" in result
+    assert "H001 [supported]: Cold induces carnosine synthesis" in result
+    assert "CARNS1 up" in result
+    assert "holds" in result
+    assert "H002 [pending]: Heat lowers marker 3" in result
+    assert "L001 PMID:111: Carnosine in cold stress" in result
+    assert "L002 PMID:222: Heat shock proteins" in result
+
+
+async def test_read_knowledge_state_keeps_items_holding_every_word(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
+) -> None:
+    async with _seeded_job(monkeypatch):
+        result = await read_knowledge_state(query="cold CARNOSINE")
+    assert "F001" in result
+    assert "H001" in result
+    assert "L001" in result
+    assert "F002" not in result
+    assert "H002" not in result
+    assert "L002" not in result
+    assert "L003" not in result
+
+
+async def test_read_knowledge_state_says_when_nothing_matches(
+    monkeypatch: pytest.MonkeyPatch, _apply_migrations_once: None
+) -> None:
+    async with _seeded_job(monkeypatch):
+        result = await read_knowledge_state(query="ketamine")
+    assert result == "Nothing recorded matches 'ketamine'."
+
+
+async def test_read_knowledge_state_via_subprocess(
+    tmp_path: Path,
+    server_env: Callable[..., dict[str, str]],
+    server_params: Callable[[dict[str, str]], StdioServerParameters],
+    test_database_url: str,
+    _apply_migrations_once: None,
+) -> None:
+    """Registered without OPENSCIENTIST_USE_HYPOTHESES, like the writing tool."""
+    job_id = uuid4()
+    async with _spawned_for_job(
+        server_env,
+        server_params,
+        tmp_path,
+        test_database_url,
+        job_id,
+    ) as mcp:
+        await mcp.call_tool(
+            "update_knowledge_state", {"title": "Subprocess finding", "evidence": "p<0.05"}
+        )
+        response = await mcp.call_tool("read_knowledge_state", {"query": "subprocess"})
+        assert "F001: Subprocess finding" in _text(response)
 
 
 # ----- Conditional registration tests -----

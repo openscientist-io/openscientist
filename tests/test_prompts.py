@@ -54,6 +54,14 @@ class TestBackendJobDocs:
         assert "add_hypothesis" in doc
         assert "save_iteration_summary" in doc
 
+    def test_docs_describe_the_knowledge_state_reader(self):
+        for doc in (
+            generate_job_claude_md(use_hypotheses=False, phenix_available=False),
+            CodexAgent.job_doc(use_hypotheses=False, phenix_available=False),
+        ):
+            entry = doc[doc.index("**read_knowledge_state**") :].split("\n\n")[1]
+            assert "`query`" in entry
+
     def test_docs_offer_r_beside_the_default_python(self):
         doc = generate_job_claude_md()
         assert '`language="python"` (default)' in doc

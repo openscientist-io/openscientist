@@ -1,5 +1,5 @@
-"""Standalone knowledge-state tools (`update_knowledge_state`,
-`add_hypothesis`, `update_hypothesis`).
+"""Standalone knowledge-state tools (`read_knowledge_state`,
+`update_knowledge_state`, `add_hypothesis`, `update_hypothesis`).
 
 `add_hypothesis` and `update_hypothesis` are registered only when
 `STATE.use_hypotheses` is true (bound from the
@@ -10,12 +10,70 @@ in-process regardless of the env state.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+
 from openscientist.knowledge_state import KnowledgeState
 from openscientist_tools.server import mcp
 from openscientist_tools.state import STATE
 
 _VALID_STATUSES = ["pending", "testing", "supported", "rejected"]
 _STATUS_EMOJI = {"testing": "🔬", "supported": "✅", "rejected": "❌"}
+
+
+def _finding_entry(finding: Mapping[str, object]) -> str:
+    return f"- {finding['id']}: {finding['title']}\n  Evidence: {finding['evidence']}"
+
+
+def _hypothesis_entry(hypothesis: Mapping[str, object]) -> str:
+    entry = f"- {hypothesis['id']} [{hypothesis['status']}]: {hypothesis['statement']}"
+    result = hypothesis["result"]
+    if isinstance(result, Mapping) and (
+        parts := [str(value) for value in result.values() if value]
+    ):
+        entry += f"\n  Result: {' | '.join(parts)}"
+    return entry
+
+
+def _paper_entry(paper: Mapping[str, object]) -> str:
+    return f"- {paper['id']} PMID:{paper['pmid']}: {paper['title']}"
+
+
+_SECTIONS: tuple[tuple[str, str, Callable[[Mapping[str, object]], str]], ...] = (
+    ("Findings", "findings", _finding_entry),
+    ("Hypotheses", "hypotheses", _hypothesis_entry),
+    ("Literature", "literature", _paper_entry),
+)
+
+
+async def read_knowledge_state(query: str = "") -> str:
+    """List the findings, hypotheses and literature recorded for this job.
+
+    Call it before recording a finding to check whether it is already recorded,
+    since the iteration summary shows only the latest findings.
+
+    Args:
+        query: Words that each must appear in an item as listed, such as a
+            title, a status or a PMID, case-insensitive. Empty lists everything.
+
+    Returns:
+        Findings with their evidence, hypotheses with status and result, and
+        papers with their PMID
+    """
+    ks = await KnowledgeState.load_from_database(STATE.job_id)
+    words = query.lower().split()
+
+    lines: list[str] = []
+    for heading, key, render in _SECTIONS:
+        items = ks.data[key]
+        entries = [
+            entry for entry in map(render, items) if all(word in entry.lower() for word in words)
+        ]
+        if entries:
+            lines.append(f"## {heading} ({len(entries)} of {len(items)})")
+            lines.extend(entries)
+    if not lines:
+        return f"Nothing recorded matches '{query}'." if words else "Nothing recorded yet."
+    return "\n".join(lines)
 
 
 async def update_knowledge_state(
@@ -143,6 +201,7 @@ async def update_hypothesis(
     return f"{emoji} Hypothesis {hypothesis_id} updated to '{status}'"
 
 
+mcp.tool()(read_knowledge_state)
 mcp.tool()(update_knowledge_state)
 
 if STATE.use_hypotheses:
