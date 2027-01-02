@@ -282,6 +282,19 @@ async def test_run_iteration_writes_config_and_agents_md(
     assert config_arg.cwd == str(tmp_path)
 
 
+async def test_codex_waits_for_the_tools_server_before_its_first_request(tmp_path: Path) -> None:
+    # The tools server takes over a second to start, and codex otherwise sends
+    # the first request of a thread without its tools.
+    agent = _agent(tmp_path)
+    mock_codex_cls, _ = _patch_codex(_turn(usage=None))
+
+    with patch("openscientist.agent.codex_agent.AsyncCodex", mock_codex_cls):
+        await agent.run_iteration("go")
+
+    cfg = tomllib.loads((tmp_path / ".codex" / "config.toml").read_text())
+    assert cfg["mcp_servers"]["openscientist-tools"]["required"] is True
+
+
 @pytest.mark.parametrize(("airgapped", "web_search"), [("true", "disabled"), ("false", None)])
 async def test_air_gapped_runs_turn_off_codex_web_search(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, airgapped: str, web_search: str | None
