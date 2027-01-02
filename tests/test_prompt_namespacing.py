@@ -46,6 +46,12 @@ def test_the_iteration_prompt_leaves_feedback_alone() -> None:
     assert f"`{_PREFIX}update_knowledge_state`" in prompt
 
 
+def test_the_iteration_prompt_names_the_knowledge_state_reader() -> None:
+    """A session reset at iteration 6 sees only the summary's latest findings."""
+    prompt = build_iteration_prompt(6, 10, _ks(), tool_prefix=_PREFIX)
+    assert f"`{_PREFIX}read_knowledge_state`" in prompt
+
+
 def test_the_iteration_prompt_tells_the_agent_to_say_it_cannot_stop() -> None:
     """Feedback asking to stop gets an answer instead of being silently ignored."""
     prompt = build_iteration_prompt(
