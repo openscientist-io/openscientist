@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -160,7 +160,9 @@ async def test_the_cost_ledger_totals_every_record_while_the_table_holds_one_pag
         assert table.pagination["rowsNumber"] == 30
 
 
-def _list_table(rows: list[dict[str, Any]], built: list[PagedTable]) -> Callable[[], Any]:
+def _list_table(
+    rows: list[dict[str, Any]], built: list[PagedTable], *, preview: int | None = None
+) -> Callable[[], Awaitable[None]]:
     """A page root holding a paged table over ``rows``, which a test may change
     between loads. A row matches a search when its id holds the text."""
 
@@ -176,6 +178,7 @@ def _list_table(rows: list[dict[str, Any]], built: list[PagedTable]) -> Callable
             search_placeholder="Search ids",
             empty="Nothing listed",
             error_message="Listing failed",
+            preview=preview,
         )
         built.append(table)
         await table.reload()
@@ -278,6 +281,38 @@ async def test_the_pagination_shows_only_while_the_rows_overflow_the_smallest_pa
         await built[0].search("1")
         assert table.pagination["rowsNumber"] == 2
         assert table.props["hide-pagination"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_previewed_table_shows_its_first_rows_and_the_rest_on_request() -> None:
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(9)]
+    async with user_simulation(root=_list_table(rows, [], preview=6)) as browser:
+        await browser.open("/")
+        await browser.should_see("Show 3 more", retries=50)
+        table = _table(browser)
+        assert [row["id"] for row in table.rows] == list(range(6))
+        assert table.props["hide-pagination"] is True
+
+        browser.find("Show 3 more").click()
+        await browser.should_see("Show less")
+        assert [row["id"] for row in table.rows] == list(range(9))
+        assert table.props["hide-pagination"] is True
+
+        browser.find("Show less").click()
+        await browser.should_see("Show 3 more")
+        assert [row["id"] for row in table.rows] == list(range(6))
+
+
+@pytest.mark.asyncio
+async def test_a_previewed_table_whose_rows_fit_offers_no_more() -> None:
+    rows: list[dict[str, Any]] = [{"id": index} for index in range(6)]
+    async with user_simulation(root=_list_table(rows, [], preview=6)) as browser:
+        await browser.open("/")
+        await browser.should_see(kind=ui.table, retries=50)
+        table = _table(browser)
+        await _eventually(lambda: len(table.rows) == 6)
+        await browser.should_not_see("more")
+        await browser.should_not_see("Show less")
 
 
 @pytest.mark.asyncio

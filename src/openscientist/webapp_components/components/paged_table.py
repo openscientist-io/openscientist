@@ -165,6 +165,13 @@ class TickedAction(CountedAction):
         self.show(len(self._keys), always_enabled=self._always_enabled and not rows)
 
 
+@dataclass
+class _Preview:
+    size: int
+    toggle: ui.button
+    collapsed: bool = True
+
+
 def _add_selection_slots(table: ui.table, name_field: str) -> None:
     """Quasar's own tick boxes, with a name for screen readers."""
     checkbox = """
@@ -201,7 +208,9 @@ class PagedTable:
     moves next to the search box. With ``sort`` the table starts in that
     order, and a click on the header of a column marked ``sortable`` reorders
     every page by it. The search box starts with the text ``search``, and
-    ``on_search`` hears every later one."""
+    ``on_search`` hears every later one. With ``preview`` the table shows only
+    its first ``preview`` rows, with a button that shows the others and one that
+    shows only the first again."""
 
     def __init__(
         self,
@@ -223,6 +232,7 @@ class PagedTable:
         sort: TableSort | None = None,
         search: str = "",
         on_search: Callable[[str], None] | None = None,
+        preview: int | None = None,
     ) -> None:
         self._load = load
         self._on_search = on_search
@@ -233,7 +243,7 @@ class PagedTable:
         self._sortable = {column["name"] for column in columns if column.get("sortable")}
         self._page = 1
         self._total = 0
-        self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0]
+        self._rows_per_page = ROWS_PER_PAGE_OPTIONS[0] if preview is None else preview
         self._search = search.strip()
         self._loads = 0
         self._search_box: ui.input | None = None
@@ -270,6 +280,12 @@ class PagedTable:
             setup(self._table)
         self._table.on("request", self._on_request, args=["pagination"])
         self._table.on_pagination_change(self._restore_pagination)
+        self._preview: _Preview | None = None
+        if preview is not None:
+            toggle = ui.button().props("flat dense no-caps")
+            toggle.set_visibility(False)
+            self._preview = _Preview(preview, toggle)
+            toggle.on_click(partial(self._toggle_preview, self._preview))
         self._render_empty = partial(render_empty_state, empty) if isinstance(empty, str) else empty
         self._empty = self._placeholder()
         self._no_match = self._placeholder()
@@ -353,6 +369,11 @@ class PagedTable:
             self._table.selected = ticked
             self._show_ticked()
 
+    async def _toggle_preview(self, preview: _Preview) -> None:
+        preview.collapsed = not preview.collapsed
+        self._rows_per_page = preview.size if preview.collapsed else ROWS_PER_PAGE_OPTIONS[-1]
+        await self.show_first_page()
+
     def _restore_pagination(self) -> None:
         """Put back the loaded page over the initial pagination Quasar emits on mount."""
         pagination = self._pagination(self._page, self._total)
@@ -408,7 +429,15 @@ class PagedTable:
         if pagination != self._table.pagination:
             self._table.pagination = pagination
         # The page controls only clutter a table whose rows fit the smallest page.
-        fits = loaded.total <= ROWS_PER_PAGE_OPTIONS[0]
+        if self._preview is None:
+            fits = loaded.total <= ROWS_PER_PAGE_OPTIONS[0]
+        else:
+            fits = self._preview.collapsed or loaded.total <= self._rows_per_page
+            hidden = loaded.total - self._preview.size
+            self._preview.toggle.set_text(
+                f"Show {hidden} more" if self._preview.collapsed else "Show less"
+            )
+            self._preview.toggle.set_visibility(hidden > 0)
         if self._table.props["hide-pagination"] != fits:
             self._table.props["hide-pagination"] = fits
         self._table.props(remove="loading")
