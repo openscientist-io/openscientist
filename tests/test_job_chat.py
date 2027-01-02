@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from openscientist.agent.base import AbstractAgent, AgentConfig, IterationResult, TurnOutcome
 from openscientist.artifact_packager import artifact_file
-from openscientist.database.models import CostRecord, Job, JobChatMessage, User
+from openscientist.database.models import CostRecord, Job, JobChatMessage, JobDataFile, User
 from openscientist.database.rls import set_current_user
 from openscientist.exceptions import BudgetExceededError
 from openscientist.job_chat import (
@@ -996,7 +996,14 @@ async def test_run_chat_turn_async_writes_reply(temp_jobs_dir: Path):
     job_dir.mkdir()
     request_path, response_path = _chat_turn_files(job_dir, "t1")
     request_path.write_text(
-        json.dumps({"system_prompt": "You are helpful.", "model_override": None, "prompt": "hi"})
+        json.dumps(
+            {
+                "system_prompt": "You are helpful.",
+                "model_override": None,
+                "prompt": "hi",
+                "data_files": [],
+            }
+        )
     )
 
     captured: dict[str, AgentConfig] = {}
@@ -1018,6 +1025,57 @@ async def test_run_chat_turn_async_writes_reply(temp_jobs_dir: Path):
 
 
 @pytest.mark.asyncio
+async def test_chat_tools_receive_the_job_data_files(
+    db_session: AsyncSession, test_job: Job, tmp_path: Path
+) -> None:
+    """The chat agent's tools get the job's uploads, the first as the loaded
+    `data`, as the discovery agent's do."""
+    job_dir = tmp_path / str(test_job.id)
+    (job_dir / "data").mkdir(parents=True)
+    uploads = [job_dir / "data" / "cohort.csv", job_dir / "data" / "counts.tsv"]
+    for upload in uploads:
+        upload.write_text("sample,value\ns1,1\n")
+        db_session.add(
+            JobDataFile(
+                job_id=test_job.id,
+                filename=upload.name,
+                file_path=f"data/{upload.name}",
+                file_type=upload.suffix.lstrip("."),
+                file_size=upload.stat().st_size,
+            )
+        )
+    await db_session.commit()
+    await enable_rls(db_session)
+    await set_current_user(db_session, _sender(test_job))
+
+    tool_env: dict[str, str] = {}
+    result = IterationResult(
+        outcome=TurnOutcome.COMPLETED, output="reply", tool_calls=0, transcript=[]
+    )
+    build = _build_agent_recorder({}, result)
+
+    def build_recording_tool_env(
+        config: AgentConfig, provider: Provider
+    ) -> AbstractAgent[Provider]:
+        agent = build(config, provider)
+        tool_env.update(agent._job_env_overlay(config.job_dir))
+        return agent
+
+    with (
+        patch("openscientist.providers.get_provider", return_value=_ChatProvider()),
+        patch("openscientist.agent.factory.build_agent", build_recording_tool_env),
+    ):
+        request = await _build_chat_request(db_session, test_job.id, "Plot value by sample.")
+        request_path, _response_path = _chat_turn_files(job_dir, "data")
+        request_path.write_text(json.dumps(request))
+        status = await run_chat_turn_async(job_dir, "data", str(test_job.id))
+
+    assert status["status"] == "completed"
+    assert tool_env["OPENSCIENTIST_DATA_FILE"] == str(uploads[0])
+    assert tool_env["OPENSCIENTIST_DATA_FILES"] == os.pathsep.join(map(str, uploads))
+
+
+@pytest.mark.asyncio
 async def test_no_chat_turn_file_is_downloadable_while_the_turn_runs(temp_jobs_dir: Path):
     """The request, the knowledge snapshot and the response of a running chat
     turn sit in the job directory, so no reader may download any of them."""
@@ -1031,6 +1089,7 @@ async def test_no_chat_turn_file_is_downloadable_while_the_turn_runs(temp_jobs_d
                 "model_override": None,
                 "prompt": "hi",
                 "knowledge_state": json.dumps({"data_summary": {"files": ["cohort.csv"]}}),
+                "data_files": [],
             }
         )
     )
@@ -1167,7 +1226,9 @@ async def test_run_chat_turn_async_records_error(temp_jobs_dir: Path):
     job_dir.mkdir()
     request_path, response_path = _chat_turn_files(job_dir, "t1")
     request_path.write_text(
-        json.dumps({"system_prompt": "SP", "model_override": None, "prompt": "hi"})
+        json.dumps(
+            {"system_prompt": "SP", "model_override": None, "prompt": "hi", "data_files": []}
+        )
     )
 
     captured: dict[str, AgentConfig] = {}
@@ -1222,7 +1283,7 @@ async def test_overlapping_jobs_each_get_their_own_reply(
         return agent
 
     async def _request(session, job_id, message):
-        return {"system_prompt": "SP", "model_override": None, "prompt": message}
+        return {"system_prompt": "SP", "model_override": None, "prompt": message, "data_files": []}
 
     runner = MagicMock()
     runner.run_chat_turn.side_effect = _container
