@@ -1,8 +1,3 @@
----
-name: comparing-structures
-description: How to align and compare experimental vs predicted protein structures
----
-
 # Comparing Protein Structures
 
 When comparing experimental and predicted structures, use a systematic approach to identify and interpret differences.

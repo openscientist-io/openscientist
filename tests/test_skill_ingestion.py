@@ -6,6 +6,7 @@ Tests SkillParser for markdown parsing, GitHubSkillIngester for API interactions
 """
 
 import io
+import re
 import tarfile
 import tempfile
 from collections.abc import Mapping
@@ -1012,3 +1013,33 @@ class TestBuiltinSkillsIngestion:
             phenix_reference.description
             == "Reference of available Phenix commands for structural biology analysis"
         )
+
+    @pytest.mark.asyncio
+    async def test_every_builtin_file_reaches_the_agent(self, db_session: AsyncSession):
+        source = SkillSource(
+            name="Built-in Skill Files",
+            source_type="local",
+            path=str(BUILTIN_SKILLS_DIR),
+            is_enabled=True,
+        )
+        db_session.add(source)
+        await db_session.commit()
+        await db_session.refresh(source)
+
+        await LocalSkillIngester().sync_source(db_session, source)
+
+        skills = (await db_session.scalars(select(Skill).where(Skill.source_id == source.id))).all()
+        shipped = {
+            (Path(skill.source_path or "").parent / relative).as_posix()
+            for skill in skills
+            for relative in [*skill.files, "SKILL.md"]
+        }
+        on_disk = {
+            path.relative_to(BUILTIN_SKILLS_DIR).as_posix()
+            for path in BUILTIN_SKILLS_DIR.rglob("*")
+            if path.is_file()
+        }
+        assert on_disk == shipped
+        for skill in skills:
+            for link in re.findall(r"\]\(((?:references|scripts)/[^)]+)\)", skill.content):
+                assert link in skill.files, (skill.slug, link)
