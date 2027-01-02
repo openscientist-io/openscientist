@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, or_, select
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from openscientist.artifact_packager import MAX_ARTIFACT_FILE_SIZE_BYTES
-from openscientist.database.models import Job, JobChatMessage
+from openscientist.database.models import Job, JobChatMessage, JobDataFile
 from openscientist.job_container.identity import apply_job_ownership
 from openscientist.job_files import job_file_exists, read_job_file_text, write_job_file
 from openscientist.knowledge_state import KnowledgeState
@@ -35,6 +35,16 @@ class ChatAdmissionError(RuntimeError):
 
 class ChatResponseTooLargeError(RuntimeError):
     """The chat container's response file exceeds the size the web will read."""
+
+
+class ChatRequest(TypedDict):
+    """What the web writes for the chat container of one turn."""
+
+    system_prompt: str
+    model_override: str | None
+    prompt: str
+    knowledge_state: str | None
+    data_files: list[str]
 
 
 # Each container receives the id of its request and response files.
@@ -355,7 +365,7 @@ async def _build_chat_request(
     session: AsyncSession,
     job_id: UUID,
     message: str,
-) -> dict[str, str | None]:
+) -> ChatRequest:
     """Build the web-side chat request with writing rules after the history."""
     from openscientist.agent.factory import agent_class_for_provider
     from openscientist.providers import get_provider
@@ -411,6 +421,12 @@ Be concise, accurate, and cite specific papers or findings when relevant. Focus 
     prompt_parts.append(f"User: {message}")
     prompt = "\n".join(prompt_parts)
 
+    data_files = await session.scalars(
+        select(JobDataFile.file_path)
+        .where(JobDataFile.job_id == job_id)
+        .order_by(JobDataFile.created_at, JobDataFile.id)
+    )
+
     provider = get_provider()
     agent_cls = agent_class_for_provider(provider)
     return {
@@ -418,6 +434,7 @@ Be concise, accurate, and cite specific papers or findings when relevant. Focus 
         "model_override": agent_cls.chat_model_override(),
         "prompt": prompt,
         "knowledge_state": knowledge_state,
+        "data_files": list(data_files),
     }
 
 
@@ -502,8 +519,11 @@ async def run_chat_turn_async(job_dir: Path, chat_turn: str, job_id: str) -> dic
     job_dir = Path(job_dir)
     request_path, response_path = _chat_turn_files(job_dir, chat_turn)
     request = json.loads(request_path.read_text())
+    data_files = tuple(job_dir / path for path in request["data_files"])
     config = AgentConfig(
         job_dir=job_dir,
+        data_file=data_files[0] if data_files else None,
+        data_files=data_files,
         system_prompt=request["system_prompt"],
         model_override=request.get("model_override"),
         chat=True,
