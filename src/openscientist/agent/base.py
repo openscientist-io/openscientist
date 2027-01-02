@@ -335,7 +335,7 @@ class AbstractAgent[P: Provider](abc.ABC):
 
     def _write_skill(self, skills_root: Path, skill: Skill) -> None:
         """Write one skill as ``<skills_root>/<name>/SKILL.md``, the Agent Skills layout
-        codex and omp discover. Claude overrides for its own."""
+        every backend discovers."""
         from openscientist.prompts.common import apply_mcp_tool_prefix
 
         skill_dir = skills_root / f"{skill.category}--{skill.slug}"

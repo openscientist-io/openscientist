@@ -10,7 +10,6 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from claude_agent_sdk import (
@@ -39,7 +38,6 @@ from openscientist.providers.base import ClaudeCompatible
 from openscientist.transcript import CLAUDE, TranscriptEntry
 
 if TYPE_CHECKING:
-    from openscientist.database.models import Skill
     from openscientist.prompts.common import BackendFragments
 
 logger = logging.getLogger(__name__)
@@ -188,15 +186,6 @@ class ClaudeCodeAgent(AbstractAgent[ClaudeCompatible]):
             )
         except Exception as e:
             logger.warning("Failed to write job CLAUDE.md: %s", e)
-
-    def _write_skill(self, skills_root: Path, skill: Skill) -> None:
-        # Flat ``<name>.md`` with a human header (the claude-agent-sdk layout).
-        skills_root.mkdir(parents=True, exist_ok=True)
-        header = f"# {skill.name}\n*Category: {skill.category}*\n"
-        if skill.description:
-            header += f"\n{skill.description}\n"
-        path = skills_root / f"{skill.category}--{skill.slug}.md"
-        path.write_text(header + "\n" + skill.content, encoding="utf-8")
 
     def apply_runtime_environment(self) -> None:
         # Auth/routing flags for the Claude CLI and the tools subprocess.

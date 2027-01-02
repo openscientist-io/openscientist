@@ -17,9 +17,13 @@ def test_the_dataset_skills_are_replaced_by_the_run_ones(tmp_path: Path) -> None
     agent = ClaudeCodeAgent(AgentConfig(job_dir=tmp_path), StubClaudeProvider())
     skills = tmp_path / ".claude" / "skills"
     skills.mkdir(parents=True)
-    (skills / "dataset--revoked.md").write_text("a dataset this run lost")
-    (skills / "prior-job--hidden.md").write_text("an earlier job this run lost")
-    (skills / "workflow--report-rules.md").write_text("a global skill")
+    for name, text in (
+        ("dataset--revoked", "a dataset this run lost"),
+        ("prior-job--hidden", "an earlier job this run lost"),
+        ("workflow--report-rules", "a global skill"),
+    ):
+        (skills / name).mkdir()
+        (skills / name / "SKILL.md").write_text(text)
     (tmp_path / RUN_SKILLS_FILE).write_text(
         json.dumps(
             [
@@ -44,15 +48,15 @@ def test_the_dataset_skills_are_replaced_by_the_run_ones(tmp_path: Path) -> None
     agent._write_run_skills(skills)
 
     assert sorted(path.name for path in skills.iterdir()) == [
-        "dataset--atlas.md",
-        "prior-job--fibrosis.md",
-        "workflow--report-rules.md",
+        "dataset--atlas",
+        "prior-job--fibrosis",
+        "workflow--report-rules",
     ]
-    assert "`/datasets/atlas`" in (skills / "dataset--atlas.md").read_text()
+    assert "`/datasets/atlas`" in (skills / "dataset--atlas" / "SKILL.md").read_text()
 
     (tmp_path / RUN_SKILLS_FILE).unlink()
     agent._write_run_skills(skills)
-    assert [path.name for path in skills.iterdir()] == ["workflow--report-rules.md"]
+    assert [path.name for path in skills.iterdir()] == ["workflow--report-rules"]
 
 
 def test_a_skill_directory_of_an_earlier_job_this_run_lost_is_removed(tmp_path: Path) -> None:
