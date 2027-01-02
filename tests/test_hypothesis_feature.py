@@ -737,7 +737,7 @@ class TestRenderIterationHypothesesFiltering:
             "statement": f"Hypothesis tested in iter {iter_num}",
             "status": status,
             "iteration_proposed": 1,
-            "iteration_tested": iter_num,
+            "tested_at_iteration": iter_num,
             "result": {"summary": "Confirmed", "conclusion": "Yes."},
         }
 
@@ -746,7 +746,7 @@ class TestRenderIterationHypothesesFiltering:
         return [
             h
             for h in ks_data.get("hypotheses", [])
-            if h.get("iteration_proposed") == iter_num or h.get("iteration_tested") == iter_num
+            if h.get("iteration_proposed") == iter_num or h.get("tested_at_iteration") == iter_num
         ]
 
     def test_proposed_this_iter_included(self) -> None:
@@ -809,14 +809,14 @@ class TestIterationHypothesisCount:
         return sum(
             1
             for h in timeline_ks.get("hypotheses", [])
-            if h.get("iteration_proposed") == iteration or h.get("iteration_tested") == iteration
+            if h.get("iteration_proposed") == iteration or h.get("tested_at_iteration") == iteration
         )
 
     def test_count_correct_for_mixed_hypotheses(self) -> None:
         timeline_ks = {
             "hypotheses": [
                 {"iteration_proposed": 1},  # proposed iter 1
-                {"iteration_proposed": 2, "iteration_tested": 3},  # proposed 2, tested 3
+                {"iteration_proposed": 2, "tested_at_iteration": 3},  # proposed 2, tested 3
                 {"iteration_proposed": 3},  # proposed iter 3
             ]
         }

@@ -34,6 +34,12 @@ class Hypothesis(UUIDv7Mixin, Base):
         comment="Iteration number when hypothesis was generated",
     )
 
+    tested_at_iteration: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        comment="Iteration in which the hypothesis was tested",
+    )
+
     text: Mapped[str] = mapped_column(
         Text,
         nullable=False,

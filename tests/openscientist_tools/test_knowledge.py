@@ -346,6 +346,7 @@ async def test_update_hypothesis_via_subprocess(
         reloaded = await KnowledgeState.load_from_database(str(job_id))
         entry = next(h for h in reloaded.data["hypotheses"] if h["id"] == "H001")
         assert entry["status"] == "supported"
+        assert entry["tested_at_iteration"] == seeded.data["iteration"]
     finally:
         async with async_session_local() as cleanup:
             await cleanup.execute(delete(Job).where(Job.id == job_id))

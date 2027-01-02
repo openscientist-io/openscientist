@@ -39,6 +39,7 @@ from openscientist.database.models import (
     User,
 )
 from openscientist.job.types import JobStatus
+from openscientist.knowledge_state import KnowledgeState
 from openscientist.webapp_components.pages.job_detail import job_detail_page
 from openscientist.webapp_components.pages.job_detail.common import _page_snapshot
 from tests.db_outage import Forwarder
@@ -510,6 +511,30 @@ async def test_a_new_hypothesis_refreshes_the_stats_and_rerenders_its_card(
     await _open_card(client, card2)
     assert _section_label(card2, "Hypotheses") == "Hypotheses (1)"
     assert "The log drives the poll" in _body_text(card2)
+
+
+@pytest.mark.asyncio
+async def test_a_hypothesis_shows_in_the_iteration_that_tested_it(
+    database: Forwarder,
+    running_job: dict[str, str],
+    served_page: ServedPage,
+    test_engine: AsyncEngine,
+) -> None:
+    job = running_job
+    async with AsyncSession(test_engine, expire_on_commit=False) as db:
+        ks = await KnowledgeState.load_from_database(job["job_id"], db)
+        current_iteration = ks.data["iteration"]
+        ks.data["iteration"] = 1
+        hypothesis_id = ks.add_hypothesis("Proposed first, tested second")
+        ks.update_hypothesis(hypothesis_id, {"status": "supported", "tested_at_iteration": 2})
+        ks.data["iteration"] = current_iteration
+        await ks.save_to_database(job["job_id"], db)
+        await db.commit()
+    client = await _build(served_page, job)
+
+    card2 = _card(client, 2)
+    await _open_card(client, card2)
+    assert "Proposed first, tested second" in _body_text(card2)
 
 
 @pytest.mark.asyncio
